@@ -252,7 +252,7 @@ test("ChatGPT review capability works during dispatch and signals the queue with
     releaseDispatch();
     for (let attempt = 0; attempt < 50 && persisted.tasks[0].status !== "awaiting_review"; attempt++) await new Promise(resolve => setTimeout(resolve, 20));
     assert.equal(persisted.tasks[0].status, "awaiting_review");
-    assert.equal(persisted.tasks[0].lastEvent, "ChatGPT requested owner review");
+    assert.equal(persisted.tasks[0].lastEvent, "Owner review requested after the current cycle");
     assert.equal(reviewSignals.has(task.id), false, "the active dispatcher consumes the one-shot review signal");
   } finally {
     releaseDispatch();
