@@ -13,7 +13,7 @@ permissions:
 jobs:
   live-smoke:
     name: Safe Turso write/read/rollback smoke — shared runtime writer
-    if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/fix/apollo-bulletin-readiness-distributed-lease' }}
+    if: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/fix/apollo-bulletin-readiness-distributed-lease') && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
