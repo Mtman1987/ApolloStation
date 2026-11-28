@@ -161,6 +161,7 @@ jobs:
               persistenceReachable: d.persistenceReachable, cronRequired: d.cronRequired,
               cronAuthConfigured: d.cronAuthConfigured, cronExecutionConfirmed: d.cronExecutionConfirmed,
               dispatcherLeaseConfigured: d.dispatcherLeaseConfigured,
+              dispatcherLeaseAvailable: d.dispatcherLeaseAvailable,
               taskControlPersistenceReady: d.taskControlPersistenceReady,
               ownerAuthorizationPolicy: d.ownerAuthorizationPolicy,
               cron: {
