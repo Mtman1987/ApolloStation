@@ -12,3 +12,19 @@ export function isReadinessResponseReady(path, payload) {
   }
   return payload.ready === true;
 }
+
+export function isBulletinInfrastructureReady(payload) {
+  if (!payload || typeof payload !== "object") return false;
+  const browserUsable = payload.browserSessionReady === true ||
+    (payload.browserLoginRequired === true && payload.browserSessionReady === false);
+  return browserUsable &&
+    payload.browserHealthy === true &&
+    payload.browserSessionPersisted === true &&
+    payload.persistenceReachable === true &&
+    payload.cronRequired === true &&
+    payload.cronAuthConfigured === true &&
+    payload.cronExecutionConfirmed === true &&
+    payload.dispatcherLeaseConfigured === true &&
+    payload.dispatcherLeaseAvailable === true &&
+    payload.taskControlPersistenceReady === true;
+}
