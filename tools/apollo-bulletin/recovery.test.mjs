@@ -473,3 +473,109 @@ test("readiness fails when dispatcher lease methods exist but live lease acquisi
     for (const key of keys) { if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key]; }
   }
 });
+
+
+test("cron recovery refuses to overwrite a previously populated queue when its durable row disappears", async () => {
+  const keys=["APOLLO_BULLETIN_USE_HOSTLESS_CRON","APOLLO_BULLETIN_CRON_TOKEN","APOLLO_BULLETIN_ENABLE_BROWSER","APOLLO_BULLETIN_REQUIRE_TURSO"];
+  const previous=Object.fromEntries(keys.map(key=>[key,process.env[key]]));
+  process.env.APOLLO_BULLETIN_USE_HOSTLESS_CRON="1";
+  process.env.APOLLO_BULLETIN_CRON_TOKEN="cron-queue-loss-test";
+  process.env.APOLLO_BULLETIN_ENABLE_BROWSER="0";
+  process.env.APOLLO_BULLETIN_REQUIRE_TURSO="1";
+  let persisted={tasks:[{id:"preserve-this-task",name:"Preserve this task",prompt:"Do not lose me",destination:"test-simulator",status:"scheduled",nextRunAt:Date.now()-1000,schedule:{type:"manual"}}],activity:[],cron:{status:"never",completedTicks:0,failedTicks:0,inFlight:false}};
+  const leases=new Map();let dispatchCalls=0;
+  const store={
+    async loadQueue(){return persisted?structuredClone(persisted):null;},
+    async saveQueue(value){persisted=structuredClone(value);},
+    async loadBrowserState(){return null;},async saveBrowserState(){},
+    async acquireLease(key,ownerId,at,ttlMs){const current=leases.get(key);if(current&&current.expiresAt>at&&current.ownerId!==ownerId)return false;leases.set(key,{ownerId,expiresAt:at+ttlMs});return true;},
+    async releaseLease(key,ownerId){const current=leases.get(key);if(!current||current.ownerId!==ownerId)return false;leases.set(key,{...current,expiresAt:0});return true;}
+  };
+  const app=createBulletinServer({port:0,store,dispatch:async()=>{dispatchCalls++;return{submitted:true,receipt:{reply:"simulated"}};}});
+  try{
+    const address=await app.listen(),origin="http://127.0.0.1:"+address.port;
+    persisted=null;
+    const wake=await fetch(origin+"/api/cron/tick",{method:"POST",headers:{authorization:"Bearer cron-queue-loss-test"}});
+    assert.equal(wake.status,202);
+    for(let i=0;i<100&&persisted?.cron?.status!=="failed";i++)await new Promise(resolve=>setTimeout(resolve,20));
+    assert.equal(persisted.cron.status,"failed");
+    assert.equal(persisted.tasks.length,1);
+    assert.equal(persisted.tasks[0].id,"preserve-this-task");
+    assert.equal(persisted.tasks[0].status,"scheduled");
+    assert.equal(dispatchCalls,0);
+  }finally{
+    await app.close();
+    for(const key of keys){if(previous[key]===undefined)delete process.env[key];else process.env[key]=previous[key];}
+  }
+});
+
+test("review link holds a due scheduled task before any ChatGPT dispatch", async () => {
+  const keys=["APOLLO_BULLETIN_USE_HOSTLESS_CRON","APOLLO_BULLETIN_CRON_TOKEN","APOLLO_BULLETIN_ENABLE_BROWSER"];
+  const previous=Object.fromEntries(keys.map(key=>[key,process.env[key]]));
+  process.env.APOLLO_BULLETIN_USE_HOSTLESS_CRON="1";
+  process.env.APOLLO_BULLETIN_CRON_TOKEN="cron-review-before-send-test";
+  process.env.APOLLO_BULLETIN_ENABLE_BROWSER="0";
+  let persisted=null;const reviewSignals=new Map();let dispatchCalls=0;
+  const store={
+    async loadQueue(){return persisted?structuredClone(persisted):null;},
+    async saveQueue(value){persisted=structuredClone(value);},
+    async loadBrowserState(){return null;},async saveBrowserState(){},
+    async requestReview(taskId,requestedAt){reviewSignals.set(taskId,{requestedAt});return true;},
+    async loadReviewRequests(){return Object.fromEntries(reviewSignals.entries());},
+    async consumeReviewRequest(taskId){const value=reviewSignals.get(taskId)??null;reviewSignals.delete(taskId);return value;}
+  };
+  const app=createBulletinServer({port:0,store,dispatch:async()=>{dispatchCalls++;return{submitted:true,receipt:{reply:"unexpected dispatch"}};}});
+  try{
+    const address=await app.listen(),origin="http://127.0.0.1:"+address.port;
+    const created=await fetch(origin+"/api/tasks",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({name:"Review before send",prompt:"Wait for owner approval",destination:"chatgpt",conversationUrl:"https://chatgpt.com/c/review-before-send",scheduleType:"manual"})});
+    assert.equal(created.status,201);
+    const {task}=await created.json();
+    persisted.tasks[0].status="scheduled";
+    persisted.tasks[0].nextRunAt=Date.now()-1000;
+    const reviewPath=new URL(task.reviewUrl).pathname.replace(/^\/bulletin/,"");
+    const review=await fetch(origin+reviewPath);
+    assert.equal(review.status,200);
+    const wake=await fetch(origin+"/api/cron/tick",{method:"POST",headers:{authorization:"Bearer cron-review-before-send-test"}});
+    assert.equal(wake.status,202);
+    for(let i=0;i<100&&persisted?.cron?.status!=="completed";i++)await new Promise(resolve=>setTimeout(resolve,20));
+    assert.equal(persisted.cron.status,"completed");
+    assert.equal(persisted.tasks[0].status,"awaiting_review");
+    assert.equal(persisted.tasks[0].nextRunAt,null);
+    assert.equal(dispatchCalls,0);
+    assert.equal(reviewSignals.size,0);
+  }finally{
+    await app.close();
+    for(const key of keys){if(previous[key]===undefined)delete process.env[key];else process.env[key]=previous[key];}
+  }
+});
+
+test("pause and review links fail closed when the durable task queue disappears", async () => {
+  const keys=["APOLLO_BULLETIN_USE_HOSTLESS_CRON","APOLLO_BULLETIN_ENABLE_BROWSER"];
+  const previous=Object.fromEntries(keys.map(key=>[key,process.env[key]]));
+  process.env.APOLLO_BULLETIN_USE_HOSTLESS_CRON="1";
+  process.env.APOLLO_BULLETIN_ENABLE_BROWSER="0";
+  const reviewKey="123e4567-e89b-42d3-a456-426614174000";
+  let persisted={tasks:[{id:"stale-task",name:"Stale task",status:"scheduled",nextRunAt:Date.now()+60_000,reviewKey}],activity:[]};
+  let controlWrites=0,reviewWrites=0;
+  const store={
+    async loadQueue(){return persisted?structuredClone(persisted):null;},
+    async saveQueue(value){persisted=structuredClone(value);},
+    async loadBrowserState(){return null;},async saveBrowserState(){},
+    async requestTaskControl(){controlWrites++;return true;},
+    async requestReview(){reviewWrites++;return true;}
+  };
+  const app=createBulletinServer({port:0,store});
+  try{
+    const address=await app.listen(),origin="http://127.0.0.1:"+address.port;
+    persisted=null;
+    const pause=await fetch(origin+"/api/tasks/stale-task/pause",{method:"POST"});
+    assert.equal(pause.status,503);
+    const review=await fetch(origin+"/review/"+reviewKey);
+    assert.equal(review.status,503);
+    assert.equal(controlWrites,0);
+    assert.equal(reviewWrites,0);
+  }finally{
+    await app.close();
+    for(const key of keys){if(previous[key]===undefined)delete process.env[key];else process.env[key]=previous[key];}
+  }
+});
