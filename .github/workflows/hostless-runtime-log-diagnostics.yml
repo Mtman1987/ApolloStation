@@ -1,17 +1,9 @@
 name: Hostless runtime log diagnostics
-# Check current Node 2 release after disabling automatic Git deployments.
-# Also capture the Node 2-only launcher port/bind retry and app-level start command; check whether the new command passes readiness.
+# Snapshot Node 1 and Node 2 after production releases, with scheduled/manual diagnostics.
 
 on:
   schedule:
     - cron: '17 */6 * * *' # Every six hours, offset from common cron boundaries
-  push:
-    branches: [main]
-    paths:
-      - ".github/workflows/hostless-runtime-log-diagnostics.yml"
-      - ".github/workflows/hostless-three-node-deploy.yml"
-      - ".github/workflows/hostless-node2-retry.yml"
-      - ".github/workflows/hostless-node2-fast-deploy.yml"
   workflow_dispatch:
     inputs:
       target:
@@ -35,6 +27,7 @@ on:
   workflow_run:
     workflows: ["ApolloStation Hostless two-node release", "ApolloStation Hostless Node 2 retry", "ApolloStation Hostless Node 2 fast deploy"]
     types: [completed]
+    branches: [main]
 
 permissions:
   contents: read
@@ -43,6 +36,7 @@ permissions:
 
 jobs:
   collect:
+    if: ${{ github.event_name != 'workflow_run' || (github.event.workflow_run.event != 'pull_request' && github.event.workflow_run.head_branch == 'main') }}
     name: Collect ${{ matrix.label }} logs
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -62,21 +56,22 @@ jobs:
       - name: Check out diagnostic sanitizer
         uses: actions/checkout@v4
 
-      - name: Resolve exact Node 2 deployment from the triggering run
+      - name: Resolve exact node deployment from the triggering run
         id: deployment
         if: github.event_name == 'workflow_run'
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}
           REPOSITORY: ${{ github.repository }}
+          NODE_LABEL: ${{ matrix.label }}
         run: |
           set -euo pipefail
           JOBS="$(gh api "repos/$REPOSITORY/actions/runs/$SOURCE_RUN_ID/jobs?per_page=100")"
-          JOB_ID="$(printf '%s' "$JOBS" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s).jobs||[];const x=j.find(v=>v.name.startsWith("Deploy Node 2"));if(x)process.stdout.write(String(x.id));})')"
-          if [ -z "$JOB_ID" ]; then echo "No Node 2 deployment job exists in source run."; exit 0; fi
+          JOB_ID="$(printf '%s' "$JOBS" | NODE_LABEL="$NODE_LABEL" node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s).jobs||[];const x=j.find(v=>v.name.startsWith("Deploy "+process.env.NODE_LABEL));if(x)process.stdout.write(String(x.id));})')"
+          if [ -z "$JOB_ID" ]; then echo "No $NODE_LABEL deployment job exists in source run."; exit 0; fi
           LOG="$(gh run view "$SOURCE_RUN_ID" --job "$JOB_ID" --repo "$REPOSITORY" --log 2>/dev/null || true)"
           DEPLOYMENT_ID="$(printf '%s\\n' "$LOG" | grep -Eo 'Deployment [a-f0-9]{24}:' | tail -n1 | awk '{print $2}' | tr -d ':' || true)"
-          if [ -n "$DEPLOYMENT_ID" ]; then echo "id=$DEPLOYMENT_ID" >> "$GITHUB_OUTPUT"; echo "Resolved exact Node 2 deployment: $DEPLOYMENT_ID"; else echo "Could not extract a deployment ID from the Node 2 job log."; fi
+          if [ -n "$DEPLOYMENT_ID" ]; then echo "id=$DEPLOYMENT_ID" >> "$GITHUB_OUTPUT"; echo "Resolved exact $NODE_LABEL deployment: $DEPLOYMENT_ID"; else echo "Could not extract a deployment ID from the $NODE_LABEL job log."; fi
 
       - name: Install Hostless CLI
         run: |
