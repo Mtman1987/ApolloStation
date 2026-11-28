@@ -579,3 +579,77 @@ test("pause and review links fail closed when the durable task queue disappears"
     for(const key of keys){if(previous[key]===undefined)delete process.env[key];else process.env[key]=previous[key];}
   }
 });
+
+
+test("stop requested during a cycle takes precedence over its completion marker", async () => {
+  const keys=["APOLLO_BULLETIN_USE_HOSTLESS_CRON","APOLLO_BULLETIN_ENABLE_BROWSER"];
+  const previous=Object.fromEntries(keys.map(key=>[key,process.env[key]]));
+  process.env.APOLLO_BULLETIN_USE_HOSTLESS_CRON="1";
+  process.env.APOLLO_BULLETIN_ENABLE_BROWSER="0";
+  let persisted=null,origin="";const controls=new Map();let dispatchCalls=0;
+  const store={
+    async loadQueue(){return persisted?structuredClone(persisted):null;},
+    async saveQueue(value){persisted=structuredClone(value);},
+    async loadBrowserState(){return null;},async saveBrowserState(){},
+    async requestTaskControl(taskId,action,requestedAt){controls.set(taskId,{action,requestedAt});return true;},
+    async consumeTaskControl(taskId){const value=controls.get(taskId)??null;controls.delete(taskId);return value;}
+  };
+  const app=createBulletinServer({port:0,store,dispatch:async task=>{
+    dispatchCalls++;
+    const stop=await fetch(origin+"/api/tasks/"+task.id+"/stop",{method:"POST"});
+    assert.equal(stop.status,202);
+    await stop.text();
+    return{submitted:true,receipt:{reply:task.completionMarker,completionMarkerObserved:true}};
+  }});
+  try{
+    const address=await app.listen();origin="http://127.0.0.1:"+address.port;
+    const created=await fetch(origin+"/api/tasks",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({name:"Stop at completion",prompt:"Finish this task",destination:"chatgpt",conversationUrl:"https://chatgpt.com/c/stop-at-completion",scheduleType:"manual"})});
+    assert.equal(created.status,201);const {task}=await created.json();
+    const run=await fetch(origin+"/api/tasks/"+task.id+"/run",{method:"POST"});assert.equal(run.status,200);await run.text();
+    for(let i=0;i<100&&persisted?.tasks[0]?.status!=="stopped";i++)await new Promise(resolve=>setTimeout(resolve,20));
+    assert.equal(dispatchCalls,1);
+    assert.equal(persisted.tasks[0].status,"stopped");
+    assert.match(persisted.tasks[0].lastEvent,/Stopped after the current cycle/);
+    assert.equal(controls.size,0);
+  }finally{
+    await app.close();
+    for(const key of keys){if(previous[key]===undefined)delete process.env[key];else process.env[key]=previous[key];}
+  }
+});
+
+test("review link opened during a simulator cycle pauses it after that cycle", async () => {
+  const keys=["APOLLO_BULLETIN_USE_HOSTLESS_CRON","APOLLO_BULLETIN_ENABLE_BROWSER"];
+  const previous=Object.fromEntries(keys.map(key=>[key,process.env[key]]));
+  process.env.APOLLO_BULLETIN_USE_HOSTLESS_CRON="1";
+  process.env.APOLLO_BULLETIN_ENABLE_BROWSER="0";
+  let persisted=null,origin="";const reviewSignals=new Map();let dispatchCalls=0;
+  const store={
+    async loadQueue(){return persisted?structuredClone(persisted):null;},
+    async saveQueue(value){persisted=structuredClone(value);},
+    async loadBrowserState(){return null;},async saveBrowserState(){},
+    async requestReview(taskId,requestedAt){reviewSignals.set(taskId,{requestedAt});return true;},
+    async loadReviewRequests(){return Object.fromEntries(reviewSignals.entries());},
+    async consumeReviewRequest(taskId){const value=reviewSignals.get(taskId)??null;reviewSignals.delete(taskId);return value;}
+  };
+  const app=createBulletinServer({port:0,store,dispatch:async task=>{
+    dispatchCalls++;
+    const path=new URL(task.reviewUrl).pathname.replace(/^\/bulletin/,"");
+    const review=await fetch(origin+path);
+    assert.equal(review.status,200);await review.text();
+    return{submitted:true,receipt:{reply:"simulated cycle complete"}};
+  }});
+  try{
+    const address=await app.listen();origin="http://127.0.0.1:"+address.port;
+    const created=await fetch(origin+"/api/tasks",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({name:"Simulator review",prompt:"Run a safe simulation",destination:"test-simulator",scheduleType:"manual"})});
+    assert.equal(created.status,201);const {task}=await created.json();
+    const run=await fetch(origin+"/api/tasks/"+task.id+"/run",{method:"POST"});assert.equal(run.status,200);await run.text();
+    for(let i=0;i<100&&persisted?.tasks[0]?.status!=="awaiting_review";i++)await new Promise(resolve=>setTimeout(resolve,20));
+    assert.equal(dispatchCalls,1);
+    assert.equal(persisted.tasks[0].status,"awaiting_review");
+    assert.equal(persisted.tasks[0].nextRunAt,null);
+    assert.equal(reviewSignals.size,0);
+  }finally{
+    await app.close();
+    for(const key of keys){if(previous[key]===undefined)delete process.env[key];else process.env[key]=previous[key];}
+  }
+});
