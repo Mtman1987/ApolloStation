@@ -28,12 +28,19 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: package-lock.json
-      - name: Install workspace dependencies
-        run: npm ci --prefer-offline --no-audit --no-fund --no-progress
-      - name: Verify shared writer credentials are present without printing values
+      - name: Detect optional shared writer credential
+        id: writer
         run: |
-          test -n "$TURSO_DATABASE_URL" || { echo "::error::TURSO_DATABASE_URL is missing"; exit 1; }
-          test -n "$TURSO_AUTH_TOKEN" || { echo "::error::Existing shared TURSO_AUTH_TOKEN writer secret is missing; read-only node tokens are not substituted"; exit 1; }
-          echo "Shared Turso writer credential is present; value suppressed."
+          if [ -n "$TURSO_AUTH_TOKEN" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+            echo "Shared writer credential is present; value suppressed."
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No GitHub shared-writer secret is configured. The deployed Bulletin readiness probe verifies the Hostless runtime credential directly."
+          fi
+      - name: Install workspace dependencies
+        if: steps.writer.outputs.available == 'true'
+        run: npm ci --prefer-offline --no-audit --no-fund --no-progress
       - name: Run isolated synthetic Turso persistence test
+        if: steps.writer.outputs.available == 'true'
         run: node --test tests/turso-live-runtime.test.mjs
