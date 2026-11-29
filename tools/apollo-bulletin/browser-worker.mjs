@@ -2,6 +2,7 @@ import { mkdir, access } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { chromium as playwrightChromium } from "playwright";
 import { localBrowserPath } from "../../scripts/setup-local-browser.mjs";
+import { hasStandaloneCompletionMarker } from "./completion-marker.mjs";
 
 const DEFAULT_TEST_ORIGIN = process.env.APOLLO_BROWSER_ALLOWED_ORIGIN || process.env.APOLLO_BULLETIN_PUBLIC_URL || "https://apollo-node-1.hostless.app";
 const OPENAI_HOSTS = ["chatgpt.com", "auth.openai.com", "openai.com"];
@@ -255,8 +256,7 @@ export class ApolloChatGptBrowserWorker {
       const fullReply = (await response.innerText()).trim();
       if (!fullReply) throw new Error("ChatGPT response was empty; manual review required");
       // Detect the marker before bounding the receipt text; long responses must not hide completion.
-      const completionMarkerObserved = typeof task.completionMarker === "string" &&
-        fullReply.split(/\r?\n/).some(line => line.trim() === task.completionMarker);
+      const completionMarkerObserved = hasStandaloneCompletionMarker(fullReply, task.completionMarker);
       const reply = fullReply.slice(0, 12000);
       const receipt = { provider: "chatgpt-visible-ui", submittedAt, receivedAt: this.now(), conversationUrl: targetUrl, reply, completionMarkerObserved };
       this.lastReceipt = receipt;
