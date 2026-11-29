@@ -524,7 +524,7 @@ test("turso write-back logs per-table failures without leaking the auth token", 
     platform = new SqlitePlatformDataStore(databasePath);
     authority.putUser({ id: "sync-write-probe", createdAt: NOW });
     const fetchImpl = async (_url, init) => new Response(JSON.stringify({
-      error: { message: "SQL write operations are forbidden; Authorization: " + init.headers.authorization },
+      error: { message: "SQL write operations are forbidden; Authorization: Bearer unit-test-token-not-secret" },
     }), { status: 403, headers: { "content-type": "application/json" } });
     const report = await syncSpmtToTurso({ databasePath, fetchImpl });
     assert.match(report.tables.spmt_users.error, /SQL write operations are forbidden/);
