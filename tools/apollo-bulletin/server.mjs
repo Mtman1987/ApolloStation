@@ -7,6 +7,7 @@ import { simulatedAiReply } from "./test-simulator.mjs";
 import { createApolloChatGptBrowserWorkerFromEnvironment, normalizeChatGptConversationUrl } from "./browser-worker.mjs";
 import { createTursoBulletinStoreFromEnvironment } from "./turso-store.mjs";
 import { hasRecentCronExecution, readinessStatus } from "./readiness.mjs";
+import { hasStandaloneCompletionMarker } from "./completion-marker.mjs";
 import { resolveBrowserControlPassword, resolveCronToken } from "./cron-auth.mjs";
 
 const BULLETIN_WIDGET_TITLES = { tasks:"Task Queue", active:"Active Task", reviews:"Review Requests", activity:"Activity Log", scheduler:"Scheduler", history:"Task History" };
@@ -367,7 +368,7 @@ export function createBulletinServer({ statePath = process.env.APOLLO_BULLETIN_S
             if (task.destination === "chatgpt") {
               task.cycles = (task.cycles || 0) + 1;
               const complete = result.receipt.completionMarkerObserved === true ||
-                reply.split(/\r?\n/).some(line => line.trim() === task.completionMarker);
+                hasStandaloneCompletionMarker(reply, task.completionMarker);
               const continuationPrompt = continuationPromptFor(task);
               if (task.stopRequested) {
                 task.status = "stopped";
