@@ -758,7 +758,7 @@ export function createBulletinServer({ statePath = process.env.APOLLO_BULLETIN_S
             if (typeof persistence?.checkDispatcherLease === "function") {
               try { leaseReady = await persistence.checkDispatcherLease() === true; }
               catch { leaseReady = false; }
-            } else leaseReady = dispatcherLeaseConfigured;
+            } else leaseReady = false;
             return { taskControlPersistenceReady: signalReady, dispatcherLeaseAvailable: leaseReady };
           });
           taskControlPersistenceReady = probes.taskControlPersistenceReady;
