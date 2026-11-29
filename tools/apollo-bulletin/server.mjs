@@ -6,7 +6,7 @@ import { normalizeSchedule, nextScheduledAt, scheduleLabel } from "./schedule.mj
 import { simulatedAiReply } from "./test-simulator.mjs";
 import { createApolloChatGptBrowserWorkerFromEnvironment, normalizeChatGptConversationUrl } from "./browser-worker.mjs";
 import { createTursoBulletinStoreFromEnvironment } from "./turso-store.mjs";
-import { readinessStatus } from "./readiness.mjs";
+import { hasRecentCronExecution, readinessStatus } from "./readiness.mjs";
 import { resolveBrowserControlPassword, resolveCronToken } from "./cron-auth.mjs";
 
 const BULLETIN_WIDGET_TITLES = { tasks:"Task Queue", active:"Active Task", reviews:"Review Requests", activity:"Activity Log", scheduler:"Scheduler", history:"Task History" };
@@ -90,6 +90,7 @@ export function createBulletinServer({ statePath = process.env.APOLLO_BULLETIN_S
     state.cron.completedTicks = Number.isFinite(Number(state.cron.completedTicks)) ? Number(state.cron.completedTicks) : 0;
     state.cron.failedTicks = Number.isFinite(Number(state.cron.failedTicks)) ? Number(state.cron.failedTicks) : 0;
     state.cron.lastTickStartedAt ??= null;
+    state.cron.lastTickHeartbeatAt ??= null;
     state.cron.lastTickCompletedAt ??= null;
     state.cron.lastTickFailedAt ??= null;
     state.cron.lastTickProcessed ??= null;
@@ -98,6 +99,7 @@ export function createBulletinServer({ statePath = process.env.APOLLO_BULLETIN_S
       state.cron.inFlight = false;
       state.cron.status = "interrupted";
       state.cron.lastTickFailedAt = now();
+      state.cron.lastTickHeartbeatAt = null;
       state.cron.failedTicks += 1;
       log("hostless-cron-tick-interrupted", null);
       recoveredCron = true;
@@ -232,12 +234,15 @@ export function createBulletinServer({ statePath = process.env.APOLLO_BULLETIN_S
               leaseLost = true;
               if (leaseHeartbeatTimer) clearInterval(leaseHeartbeatTimer);
               log("dispatch-lease-lost", null, source);
+            } else if (source === "hostless-cron" && state.cron?.inFlight) {
+              state.cron.lastTickHeartbeatAt = now();
+              await save();
             }
           }).catch(error => {
             leaseLost = true;
             if (leaseHeartbeatTimer) clearInterval(leaseHeartbeatTimer);
             log("dispatch-lease-renewal-failed", null, source);
-            console.warn("[apollo-bulletin] Dispatcher lease renewal failed; this tick will stop without writing stale queue state:", String(error?.message || error));
+            console.warn("[apollo-bulletin] Dispatcher lease renewal or heartbeat persistence failed; this tick will stop without writing stale queue state:", String(error?.message || error));
           });
         }, leaseHeartbeatIntervalMs);
         leaseHeartbeatTimer.unref?.();
@@ -298,6 +303,7 @@ export function createBulletinServer({ statePath = process.env.APOLLO_BULLETIN_S
         state.cron.inFlight = true;
         state.cron.status = "running";
         state.cron.lastTickStartedAt = now();
+        state.cron.lastTickHeartbeatAt = state.cron.lastTickStartedAt;
         state.cron.lastTickProcessed = null;
         log("hostless-cron-tick-started", null);
         await save();
@@ -702,10 +708,7 @@ export function createBulletinServer({ statePath = process.env.APOLLO_BULLETIN_S
           }
         }
         const cronState = persistedQueue?.cron && typeof persistedQueue.cron === "object" ? persistedQueue.cron : state.cron || {};
-        const lastTickCompletedAt = Number(cronState.lastTickCompletedAt);
-        const completedTickFresh = cronState.status === "completed" && Number.isFinite(lastTickCompletedAt) &&
-          lastTickCompletedAt > 0 && lastTickCompletedAt <= now() && now() - lastTickCompletedAt <= 180_000;
-        const cronExecutionConfirmed = completedTickFresh;
+        const cronExecutionConfirmed = hasRecentCronExecution(cronState, now());
         let taskControlPersistenceReady = !cronRequired;
         if (cronRequired && persistenceAvailable && typeof persistence?.checkSignalPersistence === "function") {
           try { taskControlPersistenceReady = await persistence.checkSignalPersistence() === true; }
@@ -726,7 +729,7 @@ export function createBulletinServer({ statePath = process.env.APOLLO_BULLETIN_S
         });
         const cron = {
           configured: cronAuthConfigured, hostlessMode: cronRequired, lastTickStatus: cronState.status || "never",
-          lastTickStartedAt: cronState.lastTickStartedAt ?? null, lastTickCompletedAt: cronState.lastTickCompletedAt ?? null,
+          lastTickStartedAt: cronState.lastTickStartedAt ?? null, lastTickHeartbeatAt: cronState.lastTickHeartbeatAt ?? null, lastTickCompletedAt: cronState.lastTickCompletedAt ?? null,
           lastTickFailedAt: cronState.lastTickFailedAt ?? null, lastTickProcessed: cronState.lastTickProcessed ?? null,
           completedTicks: cronState.completedTicks || 0, failedTicks: cronState.failedTicks || 0, inFlight: Boolean(cronState.inFlight),
         };
