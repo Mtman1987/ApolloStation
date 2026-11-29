@@ -288,3 +288,19 @@ test("current OpenAI /u/login and /u/signup routes are recognized without a logi
   assert.equal(isChatGptLoginRequired("https://auth.openai.com/authorize"), false);
   assert.equal(isChatGptLoginRequired("https://chatgpt.com/c/example"), false);
 });
+
+
+test("browser scrolling moves to the tapped viewport point and bounds wheel deltas", async () => {
+  const worker = fakeWorker();
+  const calls = [];
+  worker.page.mouse = {
+    async move(x, y) { calls.push(["move", x, y]); },
+    async wheel(deltaX, deltaY) { calls.push(["wheel", deltaX, deltaY]); },
+  };
+  const status = await worker.scroll(720, 500, 0, 640);
+  assert.equal(status.healthy, true);
+  assert.deepEqual(calls, [["move", 720, 500], ["wheel", 0, 640]]);
+  await assert.rejects(worker.scroll(1441, 500, 0, 500), /coordinates/);
+  await assert.rejects(worker.scroll(720, 500, 0, 1201), /delta/);
+  await assert.rejects(worker.scroll(720, 500, 0, 0), /delta/);
+});
