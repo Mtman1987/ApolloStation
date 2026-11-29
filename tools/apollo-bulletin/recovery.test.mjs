@@ -731,3 +731,38 @@ test("legacy task review instructions migrate to a non-navigating review marker"
     if (priorCron === undefined) delete process.env.APOLLO_BULLETIN_USE_HOSTLESS_CRON; else process.env.APOLLO_BULLETIN_USE_HOSTLESS_CRON = priorCron;
   }
 });
+
+test("readiness does not infer lease availability from configuration alone", async () => {
+  const keys = ["APOLLO_BULLETIN_REQUIRE_TURSO","APOLLO_BULLETIN_USE_HOSTLESS_CRON","APOLLO_BULLETIN_CRON_TOKEN","APOLLO_BULLETIN_ENABLE_BROWSER"];
+  const previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+  process.env.APOLLO_BULLETIN_REQUIRE_TURSO = "1";
+  process.env.APOLLO_BULLETIN_USE_HOSTLESS_CRON = "1";
+  process.env.APOLLO_BULLETIN_CRON_TOKEN = "lease-readiness-test-token";
+  process.env.APOLLO_BULLETIN_ENABLE_BROWSER = "0";
+  let persisted = { tasks:[], activity:[], cron:{ status:"completed", lastTickCompletedAt:Date.now(), completedTicks:1, failedTicks:0 } };
+  const store = {
+    async loadQueue() { return structuredClone(persisted); },
+    async saveQueue(value) { persisted = structuredClone(value); },
+    async loadBrowserState() { return null; },
+    async saveBrowserState() {},
+    async ping() { return true; },
+    async checkSignalPersistence() { return true; },
+    async acquireLease() { return true; },
+    async releaseLease() { return true; },
+  };
+  const app = createBulletinServer({ port:0, store });
+  try {
+    const address = await app.listen();
+    const response = await fetch("http://127.0.0.1:" + address.port + "/health/ready");
+    const data = await response.json();
+    assert.equal(data.dispatcherLeaseConfigured, true);
+    assert.equal(data.dispatcherLeaseAvailable, false);
+    assert.equal(data.ready, false);
+    assert.equal(response.status, 503);
+  } finally {
+    await app.close();
+    for (const key of keys) {
+      if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key];
+    }
+  }
+});
