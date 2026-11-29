@@ -14,12 +14,28 @@ test("readiness requires configured persistence when policy requires it", () => 
 test("readiness passes when required dependencies are present", () => {
   assert.deepEqual(readinessStatus({ browserRequired: true, browserStarted: true, persistenceRequired: true, persistenceAvailable: true }), { ready: true, statusCode: 200 });
 });
-test("release readiness accepts the SPMT root state contract", () => {
-  assert.equal(isReadinessResponseReady("/health/ready", { live: true, state: "ready", storage: { ready: true } }), true);
-  assert.equal(isReadinessResponseReady("/health/ready", { live: true, state: "degraded", storage: { ready: true } }), true);
-  assert.equal(isReadinessResponseReady("/health/ready", { live: true, state: "degraded", storage: { ready: false } }), false);
-  assert.equal(isReadinessResponseReady("/health/ready", { live: true, state: "unavailable", storage: { ready: true } }), false);
-  assert.equal(isReadinessResponseReady("/health/ready", { ready: false, live: true, state: "ready" }), false);
+test("production root readiness requires both Turso identity hydrate and write-back", () => {
+  const base = {
+    live: true, state: "degraded", runtimeMode: "production", storage: { ready: true },
+    dependencies: [
+      { name: "authority-storage", state: "ready" },
+      { name: "turso-hydrate", state: "ready" },
+      { name: "turso-sync", state: "ready" },
+      { name: "outbound-integrations", state: "degraded" },
+    ],
+  };
+  assert.equal(isReadinessResponseReady("/health/ready", base), true, "optional degraded integrations do not block readiness");
+  assert.equal(isReadinessResponseReady("/health/ready", {
+    ...base, dependencies: base.dependencies.map(item => item.name === "turso-sync" ? { ...item, state: "degraded" } : item),
+  }), false, "a healthy local SQLite store cannot mask failed session write-back");
+  assert.equal(isReadinessResponseReady("/health/ready", {
+    ...base, dependencies: base.dependencies.filter(item => item.name !== "turso-hydrate"),
+  }), false, "missing identity hydrate proof is not ready");
+  assert.equal(isReadinessResponseReady("/health/ready", { ...base, storage: { ready: false } }), false);
+  assert.equal(isReadinessResponseReady("/health/ready", { ...base, state: "unavailable" }), false);
+  assert.equal(isReadinessResponseReady("/health/ready", { ...base, ready: false }), false);
+  assert.equal(isReadinessResponseReady("/health/ready", { ...base, ready: true, dependencies: base.dependencies.map(item => item.name === "turso-sync" ? { ...item, state: "degraded" } : item) }), false);
+  assert.equal(isReadinessResponseReady("/health/ready", { live: true, state: "degraded", storage: { ready: true } }), true, "non-production or legacy health payloads retain the base contract");
 });
 test("readiness requires configured Hostless cron authentication and persisted execution proof", () => {
   const base = { browserRequired: true, browserStarted: true, persistenceRequired: true, persistenceAvailable: true, cronRequired: true, dispatcherLeaseRequired: true };
