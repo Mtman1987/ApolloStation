@@ -27,3 +27,15 @@ test("ignores marker lines in HTML pre/code blocks", () => {
 test("does not accept an unclosed fenced code block", () => {
   assert.equal(hasStandaloneMarker("```text\n" + marker, marker), false);
 });
+
+test("ignores indented Markdown code blocks", () => {
+  assert.equal(hasStandaloneMarker("    " + marker, marker), false);
+  assert.equal(hasStandaloneMarker("\t" + marker, marker), false);
+});
+test("handles nested HTML pre/code blocks without leaking their state", () => {
+  assert.equal(hasStandaloneMarker("<pre><code>\n" + marker + "\n</code>\n" + marker + "\n</pre>", marker), false);
+  assert.equal(hasStandaloneMarker("<pre><code>\n" + marker + "\n</code></pre>\n" + marker, marker), true);
+});
+test("does not let HTML inside a fenced code block suppress a later real marker", () => {
+  assert.equal(hasStandaloneMarker("```html\n<pre>\n```\n" + marker, marker), true);
+});
