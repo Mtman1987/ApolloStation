@@ -1,0 +1,46 @@
+name: Turso live write capability diagnostic
+
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: ["ApolloStation Hostless two-node release"]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  live-smoke:
+    name: Safe Turso write/read/rollback smoke — shared runtime writer
+    if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/fix/apollo-bulletin-readiness-distributed-lease' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL || vars.TURSO_DATABASE_URL || 'libsql://apollo-persistence-spike-mtman1987.aws-us-east-1.turso.io' }}
+      TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+      REQUIRED_TOKEN: "true"
+      APOLLO_TURSO_LIVE_TEST: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Detect optional shared writer credential
+        id: writer
+        run: |
+          if [ -n "$TURSO_AUTH_TOKEN" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+            echo "Shared writer credential is present; value suppressed."
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No GitHub shared-writer secret is configured. The deployed Bulletin readiness probe verifies the Hostless runtime credential directly."
+          fi
+      - name: Install workspace dependencies
+        if: steps.writer.outputs.available == 'true'
+        run: npm ci --prefer-offline --no-audit --no-fund --no-progress
+      - name: Run isolated synthetic Turso persistence test
+        if: steps.writer.outputs.available == 'true'
+        run: node --test tests/turso-live-runtime.test.mjs
