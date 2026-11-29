@@ -1,3 +1,24 @@
+export function createReadinessProbeCache({ now = () => Date.now(), ttlMs = 10_000 } = {}) {
+  if (typeof now !== "function" || !Number.isFinite(ttlMs) || ttlMs < 0) throw new TypeError("Invalid readiness probe cache configuration");
+  let cachedAt = -Infinity;
+  let cachedValue;
+  let pending = null;
+  return async function run(probe) {
+    if (typeof probe !== "function") throw new TypeError("A readiness probe function is required");
+    const current = now();
+    if (cachedValue !== undefined && current >= cachedAt && current - cachedAt < ttlMs) return cachedValue;
+    if (pending) return pending;
+    const operation = Promise.resolve().then(probe).then(value => {
+      cachedAt = now();
+      cachedValue = value;
+      return value;
+    });
+    pending = operation;
+    try { return await operation; }
+    finally { if (pending === operation) pending = null; }
+  };
+}
+
 export function readinessStatus({ browserRequired = false, browserStarted = false, browserSessionReady = browserStarted, persistenceRequired = false, persistenceAvailable = false, cronRequired = false, cronAuthConfigured = false, cronExecutionConfirmed = false, dispatcherLeaseRequired = false, dispatcherLeaseAvailable = false, taskControlPersistenceRequired = false, taskControlPersistenceReady = false } = {}) {
   const ready = (!browserRequired || browserSessionReady) && (!persistenceRequired || persistenceAvailable) && (!cronRequired || (cronAuthConfigured && cronExecutionConfirmed)) && (!dispatcherLeaseRequired || dispatcherLeaseAvailable) && (!taskControlPersistenceRequired || taskControlPersistenceReady);
   return { ready, statusCode: ready ? 200 : 503 };
@@ -30,16 +51,22 @@ export function isBulletinInfrastructureReady(payload) {
   if (!payload || typeof payload !== "object") return false;
   const browserUsable = payload.browserSessionReady === true ||
     (payload.browserLoginRequired === true && payload.browserSessionReady === false);
-  return browserUsable &&
+  return payload.browserRequired === true &&
+    browserUsable &&
     payload.browserHealthy === true &&
     payload.browserSessionPersisted === true &&
+    payload.persistenceRequired === true &&
+    payload.persistenceAvailable === true &&
     payload.persistenceReachable === true &&
     payload.cronRequired === true &&
     payload.cronAuthConfigured === true &&
     payload.cronExecutionConfirmed === true &&
+    payload.dispatcherLeaseRequired === true &&
     payload.dispatcherLeaseConfigured === true &&
     payload.dispatcherLeaseAvailable === true &&
-    payload.taskControlPersistenceReady === true;
+    payload.taskControlPersistenceRequired === true &&
+    payload.taskControlPersistenceReady === true &&
+    payload.ownerAuthorizationPolicy === "platform-owner-session";
 }
 
 export function hasRecentCronExecution(cronState, now = Date.now(), freshnessMs = 180_000) {
