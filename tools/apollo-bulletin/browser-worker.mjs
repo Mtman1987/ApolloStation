@@ -7,7 +7,7 @@ const DEFAULT_TEST_ORIGIN = process.env.APOLLO_BROWSER_ALLOWED_ORIGIN || process
 const OPENAI_HOSTS = ["chatgpt.com", "auth.openai.com", "openai.com"];
 const AUTH_PROVIDER_HOSTS = new Set(["accounts.google.com", "appleid.apple.com", "login.microsoftonline.com", "login.live.com"]);
 export function isAllowedChatGptBrowserHost(hostname) {
-  const host = String(hostname || "").toLowerCase().replace(/\\.$/, "");
+  const host = String(hostname || "").toLowerCase();
   return OPENAI_HOSTS.some(domain => host === domain || host.endsWith("." + domain)) || AUTH_PROVIDER_HOSTS.has(host);
 }
 
