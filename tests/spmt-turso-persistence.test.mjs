@@ -507,3 +507,34 @@ test("turso sync and hydrate stay disabled without credentials", async () => {
     if (previousNode !== undefined) process.env.NODE1_TURSO_AUTH_TOKEN = previousNode;
   }
 });
+
+
+test("turso write-back logs per-table failures without leaking the auth token", async () => {
+  const root = mkdtempSync(join(tmpdir(), "spmt-turso-write-error-"));
+  const databasePath = join(root, "apollo.sqlite");
+  const previousUrl = process.env.TURSO_DATABASE_URL, previousToken = process.env.TURSO_AUTH_TOKEN;
+  process.env.TURSO_DATABASE_URL = "libsql://fake-turso.invalid";
+  process.env.TURSO_AUTH_TOKEN = "unit-test-token-not-secret";
+  const errors = [];
+  const originalError = console.error;
+  console.error = (...values) => errors.push(values.join(" "));
+  let authority, platform;
+  try {
+    authority = new SqliteAuthorityStore(databasePath);
+    platform = new SqlitePlatformDataStore(databasePath);
+    authority.putUser({ id: "sync-write-probe", createdAt: NOW });
+    const fetchImpl = async (_url, init) => new Response(JSON.stringify({
+      error: { message: "SQL write operations are forbidden; Authorization: " + init.headers.authorization },
+    }), { status: 403, headers: { "content-type": "application/json" } });
+    const report = await syncSpmtToTurso({ databasePath, fetchImpl });
+    assert.match(report.tables.spmt_users.error, /SQL write operations are forbidden/);
+    assert.ok(errors.some(line => line.includes("spmt_users") && line.includes("SQL write operations are forbidden")));
+    assert.doesNotMatch(JSON.stringify(report) + errors.join("\n"), /unit-test-token-not-secret/);
+  } finally {
+    console.error = originalError;
+    authority?.close(); platform?.close();
+    if (previousUrl === undefined) delete process.env.TURSO_DATABASE_URL; else process.env.TURSO_DATABASE_URL = previousUrl;
+    if (previousToken === undefined) delete process.env.TURSO_AUTH_TOKEN; else process.env.TURSO_AUTH_TOKEN = previousToken;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
