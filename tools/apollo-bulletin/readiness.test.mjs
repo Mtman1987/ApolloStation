@@ -33,6 +33,8 @@ test("production root readiness requires both Turso identity hydrate and write-b
   }), false, "missing identity hydrate proof is not ready");
   assert.equal(isReadinessResponseReady("/health/ready", { ...base, storage: { ready: false } }), false);
   assert.equal(isReadinessResponseReady("/health/ready", { ...base, state: "unavailable" }), false);
+  assert.equal(isReadinessResponseReady("/health/ready", { ...base, ready: true, state: "unavailable" }), false);
+  assert.equal(isReadinessResponseReady("/health/ready", { ...base, ready: true, live: false }), false);
   assert.equal(isReadinessResponseReady("/health/ready", { ...base, ready: false }), false);
   assert.equal(isReadinessResponseReady("/health/ready", { ...base, ready: true, dependencies: base.dependencies.map(item => item.name === "turso-sync" ? { ...item, state: "degraded" } : item) }), false);
   assert.equal(isReadinessResponseReady("/health/ready", { live: true, state: "degraded", storage: { ready: true } }), true, "non-production or legacy health payloads retain the base contract");
