@@ -399,7 +399,7 @@ export function createBulletinServer({ statePath = process.env.APOLLO_BULLETIN_S
             if (task.destination === "chatgpt") {
               task.cycles = (task.cycles || 0) + 1;
               const complete = result.receipt.completionMarkerObserved === true ||
-                hasStandaloneCompletionMarker(reply, task.completionMarker);
+                hasStandaloneMarker(reply, task.completionMarker);
               const continuationPrompt = continuationPromptFor(task);
               if (task.stopRequested) {
                 task.status = "stopped";
