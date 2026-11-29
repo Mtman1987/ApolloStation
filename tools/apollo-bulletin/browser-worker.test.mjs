@@ -163,7 +163,8 @@ test("browser startup restores the stored ChatGPT session state from Turso", asy
 
 test("completion marker is detected before a long assistant reply is truncated for storage", async () => {
   const marker = "APOLLO_BULLETIN_COMPLETE_LONG_REPLY";
-  const fullReply = "Progress detail. ".repeat(900) + "\n" + marker;
+  const reviewMarker = "APOLLO_BULLETIN_REVIEW_LONG_REPLY";
+  const fullReply = "Progress detail. ".repeat(900) + "\n" + reviewMarker + "\n" + marker;
   const targetUrl = "https://chatgpt.com/c/long-reply-marker";
   const response = { async waitFor() {}, async innerText() { return fullReply; } };
   const composer = {
@@ -198,11 +199,13 @@ test("completion marker is detected before a long assistant reply is truncated f
     prompt: "Complete the task",
     conversationUrl: targetUrl,
     completionMarker: marker,
+    reviewMarker,
   });
   assert.equal(result.submitted, true);
   assert.equal(result.receipt.reply.length, 12000);
   assert.equal(result.receipt.reply.includes(marker), false, "the marker is beyond the stored receipt limit");
   assert.equal(result.receipt.completionMarkerObserved, true);
+  assert.equal(result.receipt.reviewMarkerObserved, true);
   assert.equal(worker.busy, false);
 });
 
