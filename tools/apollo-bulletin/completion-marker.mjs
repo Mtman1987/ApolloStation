@@ -1,4 +1,4 @@
-export function hasStandaloneCompletionMarker(reply, marker) {
+export function hasStandaloneMarker(reply, marker) {
   if (typeof reply !== "string" || typeof marker !== "string" || !marker.trim()) return false;
   const expected = marker.trim();
   let fence = null;
