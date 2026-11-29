@@ -248,8 +248,8 @@ jobs:
           (github.event_name == 'push' ||
            (github.event_name == 'workflow_dispatch' && inputs.deploy == true)) }}
     runs-on: ubuntu-latest
-    # The deployment script waits up to twenty minutes after Hostless accepts the trigger.
-    # Leave two extra minutes for checkout, preflight, and deployment read-back.
+    # Hostless API status polling is capped at ten minutes. The job also allows for
+    # the bounded CLI wait, trigger retries, live readiness polling, and setup.
     timeout-minutes: 22
     environment: production
     concurrency:
@@ -458,6 +458,7 @@ jobs:
             if (last) throw new Error("Live readiness failed for " + path + ": " + JSON.stringify(last));
           }
           const probes = [
+            { path: "/v1/auth/session/check", method: "GET", expected: 401 },
             { path: "/bulletin/api/tasks", method: "GET", expected: 401 },
             { path: "/bulletin/browser", method: "GET", expected: 401 },
             { path: "/bulletin/api/browser/status", method: "GET", expected: 401 },
