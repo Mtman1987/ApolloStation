@@ -139,6 +139,7 @@ test("Hostless cron readiness requires a persisted completed tick, not only a co
     async saveBrowserState() {},
     async ping() { return true; },
     async checkSignalPersistence() { return true; },
+    async checkDispatcherLease() { return true; },
     async acquireLease(key, ownerId, at, ttlMs) {
       const current = leases.get(key);
       if (current && current.expiresAt > at && current.ownerId !== ownerId) return false;
@@ -259,6 +260,7 @@ test("an in-flight cron tick is not execution proof until its result is persiste
     async saveBrowserState() {},
     async ping() { return true; },
     async checkSignalPersistence() { return true; },
+    async checkDispatcherLease() { return true; },
     async acquireLease(key, ownerId, at, ttlMs) {
       const current = leases.get(key);
       if (current && current.expiresAt > at && current.ownerId !== ownerId) return false;
@@ -412,6 +414,7 @@ test("readiness fails when the durable queue row disappears despite a recent in-
     async saveBrowserState() {},
     async ping() { return true; },
     async checkSignalPersistence() { return true; },
+    async checkDispatcherLease() { return true; },
     async acquireLease(key, ownerId, at, ttlMs) {
       const current = leases.get(key);
       if (current && current.expiresAt > at && current.ownerId !== ownerId) return false;
@@ -455,6 +458,7 @@ test("readiness fails when dispatcher lease methods exist but live lease acquisi
     async saveBrowserState() {},
     async ping() { return true; },
     async checkSignalPersistence() { return true; },
+    async checkDispatcherLease() { return true; },
     async acquireLease() { return true; },
     async releaseLease() { return true; },
     async checkDispatcherLease() { return false; },
@@ -747,6 +751,7 @@ test("readiness does not infer lease availability from configuration alone", asy
     async saveBrowserState() {},
     async ping() { return true; },
     async checkSignalPersistence() { return true; },
+    async checkDispatcherLease() { return true; },
     async acquireLease() { return true; },
     async releaseLease() { return true; },
   };
