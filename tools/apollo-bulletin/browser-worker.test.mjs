@@ -332,13 +332,58 @@ test("browser navigation allows only the exact supported OAuth provider hosts", 
 test("manual browser controls cannot interfere with an active task dispatch", async () => {
   const worker = new ApolloChatGptBrowserWorker({});
   worker.busy = true;
-  for (const action of [
-    worker.navigate("https://chatgpt.com/"),
-    worker.click(10, 10),
-    worker.scroll(10, 10, 0, 100),
-    worker.type("do not type during dispatch"),
-    worker.press("Enter"),
-  ]) {
-    await assert.rejects(action, error => error.statusCode === 409 && /manual controls are temporarily locked/.test(error.message));
+  const rejected = error => error.statusCode === 409 && /manual controls are temporarily locked/.test(error.message);
+  await assert.rejects(worker.navigate("https://chatgpt.com/"), rejected);
+  await assert.rejects(worker.click(10, 10), rejected);
+  await assert.rejects(worker.scroll(10, 10, 0, 100), rejected);
+  await assert.rejects(worker.type("do not type during dispatch"), rejected);
+  await assert.rejects(worker.press("Enter"), rejected);
+});
+
+test("browser session is persisted again after an OAuth navigation finishes", async () => {
+  const previous = process.env.HMO_TEST_BROWSER_PATH;
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const directory = await mkdtemp(join(tmpdir(), "apollo-bulletin-oauth-session-"));
+  process.env.HMO_TEST_BROWSER_PATH = process.execPath;
+  let currentUrl = "about:blank", cookieValue = "before-oauth", navigationHandler;
+  const mainFrame = {};
+  const saved = [];
+  const page = {
+    isClosed: () => false,
+    url: () => currentUrl,
+    title: async () => "ChatGPT",
+    goto: async url => { currentUrl = url; },
+    getByRole: () => ({ first: () => ({ isVisible: async () => false }) }),
+    on: (event, handler) => { if (event === "framenavigated") navigationHandler = handler; },
+    mainFrame: () => mainFrame,
+    waitForLoadState: async state => { assert.equal(state, "domcontentloaded"); },
+  };
+  const context = {
+    pages: () => [page],
+    browser: () => ({ isConnected: () => true }),
+    storageState: async () => ({ cookies: [{ name:"oauth-session", value:cookieValue, domain:"chatgpt.com", path:"/" }], origins:[] }),
+    close: async () => {},
+  };
+  const worker = new ApolloChatGptBrowserWorker({
+    profilePath: join(directory, "profile"),
+    launch: async () => context,
+    sessionStore: { async loadBrowserState() { return null; }, async saveBrowserState(state) { saved.push(state); } },
+  });
+  try {
+    await worker.start();
+    await worker.openLogin();
+    cookieValue = "after-oauth";
+    currentUrl = "https://chatgpt.com/";
+    navigationHandler(mainFrame);
+    await Promise.allSettled([...worker.sessionNavigationTasks]);
+    await worker.sessionPersistTail;
+    assert.ok(saved.some(state => state.cookies[0]?.value === "after-oauth"));
+    assert.equal((await worker.status()).sessionPersistenceReady, true);
+  } finally {
+    await worker.close();
+    await rm(directory, { recursive:true, force:true });
+    if (previous === undefined) delete process.env.HMO_TEST_BROWSER_PATH; else process.env.HMO_TEST_BROWSER_PATH = previous;
   }
 });
