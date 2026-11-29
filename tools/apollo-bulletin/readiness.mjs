@@ -6,6 +6,7 @@ export function readinessStatus({ browserRequired = false, browserStarted = fals
 export function isReadinessResponseReady(path, payload) {
   if (!payload || typeof payload !== "object") return false;
   if (path === "/health/ready") {
+    if (payload.live === false || payload.state === "unavailable") return false;
     const baseReady = typeof payload.ready === "boolean"
       ? payload.ready
       : payload.live === true && ["ready", "degraded"].includes(payload.state);
