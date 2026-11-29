@@ -6,8 +6,8 @@ import { normalizeSchedule, nextScheduledAt, scheduleLabel } from "./schedule.mj
 import { simulatedAiReply } from "./test-simulator.mjs";
 import { createApolloChatGptBrowserWorkerFromEnvironment, normalizeChatGptConversationUrl } from "./browser-worker.mjs";
 import { createTursoBulletinStoreFromEnvironment } from "./turso-store.mjs";
-import { hasRecentCronExecution, readinessStatus } from "./readiness.mjs";
-import { hasStandaloneCompletionMarker } from "./completion-marker.mjs";
+import { createReadinessProbeCache, hasRecentCronExecution, readinessStatus } from "./readiness.mjs";
+import { hasStandaloneMarker } from "./completion-marker.mjs";
 import { resolveBrowserControlPassword, resolveCronToken } from "./cron-auth.mjs";
 
 const BULLETIN_WIDGET_TITLES = { tasks:"Task Queue", active:"Active Task", reviews:"Review Requests", activity:"Activity Log", scheduler:"Scheduler", history:"Task History" };
@@ -27,6 +27,34 @@ function normalizeQueueState(value) {
   value.browserMessages ||= [];
   value.cron ||= {};
   return value;
+}
+function createReviewMarker() { return "APOLLO_BULLETIN_REVIEW_" + randomUUID().replaceAll("-", "").slice(0, 16); }
+function reviewMarkerInstruction(task) {
+  const ownerLink = task.reviewUrl
+    ? "The owner can open this review URL from Bulletin: " + task.reviewUrl
+    : "The owner can use the Review Requests tab in Bulletin.";
+  return "If owner review is needed, do not navigate away from this conversation. Include this exact marker alone on its own line and stop: " + task.reviewMarker + ". " + ownerLink;
+}
+function ensureReviewMarker(task) {
+  if (!task || typeof task !== "object") return false;
+  let changed = false;
+  if (typeof task.reviewMarker !== "string" || !/^APOLLO_BULLETIN_REVIEW_[a-f0-9]{16}$/i.test(task.reviewMarker)) {
+    task.reviewMarker = createReviewMarker();
+    changed = true;
+  }
+  const instruction = reviewMarkerInstruction(task);
+  const updatePrompt = value => {
+    const current = String(value ?? "");
+    const updated = current.replace(/If owner review is needed, open this task review URL once and stop; do not continue or resend: https?:\/\/[^\s]+/g, instruction);
+    if (updated !== current) return updated;
+    if (current.includes(task.reviewMarker)) return current;
+    return current + "\n\n" + instruction;
+  };
+  const basePrompt = updatePrompt(task.basePrompt || task.prompt || "");
+  if (basePrompt !== task.basePrompt) { task.basePrompt = basePrompt; changed = true; }
+  const prompt = updatePrompt(task.prompt || task.basePrompt || "");
+  if (prompt !== task.prompt) { task.prompt = prompt; changed = true; }
+  return changed;
 }
 function bulletinWidgetHtml(kind) {
   const title=BULLETIN_WIDGET_TITLES[kind];
@@ -60,6 +88,7 @@ export function createBulletinServer({ statePath = process.env.APOLLO_BULLETIN_S
   let mutationTail = Promise.resolve();
   let resolveActiveTickDone = null;
   const persistence = store ?? createTursoBulletinStoreFromEnvironment();
+  const readinessProbeCache = createReadinessProbeCache({ now, ttlMs: 10_000 });
   if (process.env.APOLLO_BULLETIN_REQUIRE_TURSO === "1" && !persistence) throw new Error("Apollo Bulletin requires TURSO_DATABASE_URL or SHARED_TURSO_DATABASE_URL and TURSO_AUTH_TOKEN or NODE1_TURSO_AUTH_TOKEN");
   async function deliver(task) {
     if (task.destination === "test-simulator") return { submitted: true, receipt: simulatedAiReply(task, (task.simulatedRunCount || 0) + 1), reason: "Task simulator receipt recorded" };
@@ -86,6 +115,8 @@ export function createBulletinServer({ statePath = process.env.APOLLO_BULLETIN_S
       try { state = normalizeQueueState(JSON.parse(await readFile(statePath, "utf8"))); }
       catch (e) { if (e.code !== "ENOENT") throw e; state = normalizeQueueState({ tasks: [], activity: [] }); }
     }
+    let migratedReviewMarkers = false;
+    for (const task of state.tasks) migratedReviewMarkers = ensureReviewMarker(task) || migratedReviewMarkers;
     state.cron.status ||= "never";
     state.cron.inFlight = Boolean(state.cron.inFlight);
     state.cron.completedTicks = Number.isFinite(Number(state.cron.completedTicks)) ? Number(state.cron.completedTicks) : 0;
@@ -116,7 +147,7 @@ export function createBulletinServer({ statePath = process.env.APOLLO_BULLETIN_S
       log("dispatch-interrupted-restart-no-retry", task.id, task.lastEvent);
       recovered += 1;
     }
-    if (recovered || recoveredCron) await save();
+    if (recoverInterrupted && (recovered || recoveredCron || migratedReviewMarkers)) await save();
   }
   async function loadForStartup() {
     const leaseRequired = typeof persistence?.acquireLease === "function" && typeof persistence?.releaseLease === "function";
@@ -135,8 +166,8 @@ export function createBulletinServer({ statePath = process.env.APOLLO_BULLETIN_S
       }
     }
   }
-  function publicTask(task) { const { prompt, basePrompt, completionMarker, reviewKey, reviewRequested, ...visible } = task; return visible; }
-  function continuationPromptFor(task) { return "Continue the existing task in this exact conversation. Read the prior work, current TODO/checkpoint, and handoff. Resume from the first unfinished step; do not repeat completed work. Keep the handoff current and validate changes. If genuinely complete, include this exact marker alone on its own line: " + task.completionMarker + ". If blocked or owner review is needed, explain the blocker and stop without claiming completion."; }
+  function publicTask(task) { const { prompt, basePrompt, completionMarker, reviewMarker, reviewKey, reviewRequested, ...visible } = task; return visible; }
+  function continuationPromptFor(task) { return "Continue the existing task in this exact conversation. Read the prior work, current TODO/checkpoint, and handoff. Resume from the first unfinished step; do not repeat completed work. Keep the handoff current and validate changes. If genuinely complete, include this exact marker alone on its own line: " + task.completionMarker + ". If owner review is needed, do not navigate away from this conversation. Include this exact marker alone on its own line and stop: " + task.reviewMarker + ". The owner can open this review URL from Bulletin: " + task.reviewUrl; }
   function log(event, taskId, detail) { state.activity.push({ at: now(), event, taskId, ...(detail ? { detail } : {}) }); state.activity = state.activity.slice(-300); }
   async function withQueueMutation(mutator) {
     let releaseMutation;
@@ -353,7 +384,7 @@ export function createBulletinServer({ statePath = process.env.APOLLO_BULLETIN_S
           task.reviewRequested = false;
           const reply = String(result?.receipt?.reply || "");
           const reviewRequested = persistedReviewRequest || localReviewRequest ||
-            (result?.submitted && (reply.includes(task.reviewUrl) || /owner review required|blocked pending owner/i.test(reply)));
+            (result?.submitted && (result?.receipt?.reviewMarkerObserved === true || hasStandaloneMarker(reply, task.reviewMarker)));
 
           if (result?.submitted && (!result.receipt || typeof result.receipt.reply !== "string" || !result.receipt.reply.trim())) {
             task.status = "dispatch-uncertain";
@@ -391,9 +422,12 @@ export function createBulletinServer({ statePath = process.env.APOLLO_BULLETIN_S
                 const occurrenceCycles = task.cycles;
                 if (["interval","weekly","monthly"].includes(task.schedule?.type)) {
                   const priorMarker = task.completionMarker;
+                  const priorReviewMarker = task.reviewMarker;
                   const nextMarker = "APOLLO_BULLETIN_COMPLETE_" + randomUUID().replaceAll("-", "").slice(0, 16);
+                  const nextReviewMarker = createReviewMarker();
                   task.completionMarker = nextMarker;
-                  task.basePrompt = String(task.basePrompt || task.prompt || "").replace(priorMarker, nextMarker);
+                  task.reviewMarker = nextReviewMarker;
+                  task.basePrompt = String(task.basePrompt || task.prompt || "").replace(priorMarker, nextMarker).replace(priorReviewMarker, nextReviewMarker);
                   task.prompt = task.basePrompt;
                   task.totalCycles = (task.totalCycles || 0) + occurrenceCycles;
                   task.cycles = 0;
@@ -591,8 +625,9 @@ export function createBulletinServer({ statePath = process.env.APOLLO_BULLETIN_S
         const id = randomUUID(); const reviewKey = randomUUID(); const reviewUrl = (process.env.APOLLO_BULLETIN_PUBLIC_URL || "https://apollo-node-1.hostless.app") + "/bulletin/review/" + reviewKey;
         const maxCycles = Number(input.maxCycles ?? 8); if (!Number.isInteger(maxCycles) || maxCycles < 1 || maxCycles > 100) return send(400, { error: "Max cycles must be a whole number from 1 to 100" });
         const completionMarker = "APOLLO_BULLETIN_COMPLETE_" + randomUUID().replaceAll("-", "").slice(0, 16);
-        const basePrompt = input.prompt.trim() + "\n\nAPOLLO BULLETIN HANDOFF: Keep the task documentation, TODO/checkpoint, and handoff current. Report completed work, remaining work, validation evidence, and blockers. Do not claim completion without updating the handoff. If owner review is needed, open this task review URL once and stop; do not continue or resend: " + reviewUrl + "\n\nWhen (and only when) the requested work is genuinely complete, include this exact marker alone on its own line: " + completionMarker;
-        const publicOrigin = process.env.APOLLO_BULLETIN_PUBLIC_URL || "https://apollo-node-1.hostless.app"; const task = { id, name: input.name.trim(), basePrompt, completionMarker, maxCycles, cycles: 0, prompt: basePrompt, conversationUrl: destination === "test-simulator" ? publicOrigin + "/bulletin/fake-chatgpt" : conversationUrl, schedule, scheduleLabel: scheduleLabel(schedule), destination, status: schedule.type === "manual" ? "paused" : "scheduled", nextRunAt: runAt, createdAt: now(), reviewUrl, lastEvent: "Created" };
+        const reviewMarker = createReviewMarker();
+        const basePrompt = input.prompt.trim() + "\n\nAPOLLO BULLETIN HANDOFF: Keep the task documentation, TODO/checkpoint, and handoff current. Report completed work, remaining work, validation evidence, and blockers. Do not claim completion without updating the handoff. If owner review is needed, do not navigate away from this conversation. Include this exact marker alone on its own line and stop: " + reviewMarker + ". The owner can open this review URL from Bulletin: " + reviewUrl + "\n\nWhen (and only when) the requested work is genuinely complete, include this exact marker alone on its own line: " + completionMarker;
+        const publicOrigin = process.env.APOLLO_BULLETIN_PUBLIC_URL || "https://apollo-node-1.hostless.app"; const task = { id, name: input.name.trim(), basePrompt, completionMarker, reviewMarker, maxCycles, cycles: 0, prompt: basePrompt, conversationUrl: destination === "test-simulator" ? publicOrigin + "/bulletin/fake-chatgpt" : conversationUrl, schedule, scheduleLabel: scheduleLabel(schedule), destination, status: schedule.type === "manual" ? "paused" : "scheduled", nextRunAt: runAt, createdAt: now(), reviewUrl, lastEvent: "Created" };
         task.reviewKey = reviewKey; const mutation = await withQueueMutation(() => { state.tasks.push(task); log("task-created", task.id); return { status: 201, body: { task: publicTask(task) } }; }); if (mutation.busy) return send(503, { error: "Bulletin queue is busy; retry shortly" }); return send(mutation.result.status, mutation.result.body);
       }
       const action = url.pathname.match(/^\/api\/tasks\/([^/]+)\/(run|pause|resume|complete|stop)$/);
@@ -711,16 +746,23 @@ export function createBulletinServer({ statePath = process.env.APOLLO_BULLETIN_S
         const cronState = persistedQueue?.cron && typeof persistedQueue.cron === "object" ? persistedQueue.cron : state.cron || {};
         const cronExecutionConfirmed = hasRecentCronExecution(cronState, now());
         let taskControlPersistenceReady = !cronRequired;
-        if (cronRequired && persistenceAvailable && typeof persistence?.checkSignalPersistence === "function") {
-          try { taskControlPersistenceReady = await persistence.checkSignalPersistence() === true; }
-          catch { taskControlPersistenceReady = false; }
-        }
         let dispatcherLeaseAvailable = !cronRequired;
         if (cronRequired && persistenceAvailable) {
-          if (typeof persistence?.checkDispatcherLease === "function") {
-            try { dispatcherLeaseAvailable = await persistence.checkDispatcherLease() === true; }
-            catch { dispatcherLeaseAvailable = false; }
-          } else dispatcherLeaseAvailable = dispatcherLeaseConfigured;
+          const probes = await readinessProbeCache(async () => {
+            let signalReady = false;
+            if (typeof persistence?.checkSignalPersistence === "function") {
+              try { signalReady = await persistence.checkSignalPersistence() === true; }
+              catch { signalReady = false; }
+            }
+            let leaseReady = false;
+            if (typeof persistence?.checkDispatcherLease === "function") {
+              try { leaseReady = await persistence.checkDispatcherLease() === true; }
+              catch { leaseReady = false; }
+            } else leaseReady = dispatcherLeaseConfigured;
+            return { taskControlPersistenceReady: signalReady, dispatcherLeaseAvailable: leaseReady };
+          });
+          taskControlPersistenceReady = probes.taskControlPersistenceReady;
+          dispatcherLeaseAvailable = probes.dispatcherLeaseAvailable;
         }
         const readiness = readinessStatus({
           browserRequired, browserStarted: browserInfrastructureReady, browserSessionReady, persistenceRequired, persistenceAvailable,
@@ -738,9 +780,9 @@ export function createBulletinServer({ statePath = process.env.APOLLO_BULLETIN_S
           ready: readiness.ready, browser: browserWorker ? (browserSessionReady ? "chromium-session-ready" : browserInfrastructureReady && browserStatus?.loginRequired ? "chromium-login-required" : browserHealthy && !browserSessionPersisted ? "chromium-session-persistence-not-ready" : "browser-not-ready") : "browser-not-started",
           browserRequired, browserHealthy, browserSessionPersisted, browserSessionPersistedAt: browserStatus?.lastSessionPersistedAt ?? null,
           browserSessionReady, browserLoginRequired: browserStatus?.loginRequired ?? null,
-          persistence: persistenceAvailable ? "turso" : persistenceRequired ? "unavailable" : "local-fallback", persistenceRequired, persistenceReachable: persistenceAvailable, persistenceCredentialSource: persistence?.credentialSource || (persistence ? "injected" : null),
+          persistence: persistenceAvailable ? "turso" : persistenceRequired ? "unavailable" : "local-fallback", persistenceRequired, persistenceAvailable, persistenceReachable: persistenceAvailable, persistenceCredentialSource: persistence?.credentialSource || (persistence ? "injected" : null),
           ownerAuthorizationPolicy: "platform-owner-session", ownerActorPinConfigured: Boolean(process.env.APOLLO_BULLETIN_OWNER_ACTOR_ID?.trim()),
-          dispatcherLeaseConfigured, dispatcherLeaseAvailable, taskControlPersistenceRequired: cronRequired, taskControlPersistenceReady,
+          dispatcherLeaseRequired: cronRequired, dispatcherLeaseConfigured, dispatcherLeaseAvailable, taskControlPersistenceRequired: cronRequired, taskControlPersistenceReady,
           cronRequired, cronAuthConfigured, cronExecutionConfirmed, cron,
         });
       }
