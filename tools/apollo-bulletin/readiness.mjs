@@ -6,9 +6,21 @@ export function readinessStatus({ browserRequired = false, browserStarted = fals
 export function isReadinessResponseReady(path, payload) {
   if (!payload || typeof payload !== "object") return false;
   if (path === "/health/ready") {
-    if (typeof payload.ready === "boolean") return payload.ready;
-    if (payload.live !== true || !["ready", "degraded"].includes(payload.state)) return false;
-    return payload.storage?.ready !== false;
+    const baseReady = typeof payload.ready === "boolean"
+      ? payload.ready
+      : payload.live === true && ["ready", "degraded"].includes(payload.state);
+    if (!baseReady || payload.storage?.ready === false) return false;
+    // Production Node 1 authentication depends on Turso restoring existing
+    // identities and writing new sessions back. A green SQLite probe alone
+    // must not mask a failed remote hydrate or write-back.
+    if (payload.runtimeMode === "production") {
+      const dependencies = new Map((Array.isArray(payload.dependencies) ? payload.dependencies : [])
+        .filter(item => item && typeof item.name === "string")
+        .map(item => [item.name, item]));
+      if (dependencies.get("turso-hydrate")?.state !== "ready" ||
+          dependencies.get("turso-sync")?.state !== "ready") return false;
+    }
+    return true;
   }
   return payload.ready === true;
 }
