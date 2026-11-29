@@ -48,9 +48,10 @@ export function hasRecentCronExecution(cronState, now = Date.now(), freshnessMs 
     const timestamp = Number(value);
     return Number.isFinite(timestamp) && timestamp > 0 && timestamp <= now && now - timestamp <= freshnessMs;
   };
-  if (cronState.status === "completed" && isFresh(cronState.lastTickCompletedAt)) return true;
-  if (cronState.status !== "running" || cronState.inFlight !== true) return false;
-  const heartbeat = Number(cronState.lastTickHeartbeatAt);
-  const activeAt = Number.isFinite(heartbeat) && heartbeat > 0 ? heartbeat : cronState.lastTickStartedAt;
-  return isFresh(activeAt);
+  // Only a persisted successful completion is execution proof. A heartbeat
+  // proves that a worker is active, not that the tick finished or its result
+  // survived a restart. During a later in-flight tick, retain the prior
+  // successful completion until it ages out.
+  if (!["completed", "running"].includes(cronState.status)) return false;
+  return isFresh(cronState.lastTickCompletedAt);
 }
