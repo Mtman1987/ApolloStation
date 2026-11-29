@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readinessStatus, isReadinessResponseReady, isBulletinInfrastructureReady } from "./readiness.mjs";
+import { readinessStatus, isReadinessResponseReady, isBulletinInfrastructureReady, createReadinessProbeCache } from "./readiness.mjs";
 
 test("readiness is false when required browser has not started", () => {
   assert.deepEqual(readinessStatus({ browserRequired: true, browserStarted: false, persistenceRequired: false, persistenceAvailable: false }), { ready: false, statusCode: 503 });
@@ -65,7 +65,7 @@ test("required browser readiness waits for a signed-in persisted ChatGPT session
 });
 
 test("deployment infrastructure can be healthy while owner ChatGPT login is pending", () => {
-  const infrastructure = { browserHealthy:true, browserSessionPersisted:true, persistenceReachable:true, cronRequired:true, cronAuthConfigured:true, cronExecutionConfirmed:true, dispatcherLeaseConfigured:true, dispatcherLeaseAvailable:true, taskControlPersistenceReady:true };
+  const infrastructure = { browserRequired:true, browserHealthy:true, browserSessionPersisted:true, persistenceRequired:true, persistenceAvailable:true, persistenceReachable:true, cronRequired:true, cronAuthConfigured:true, cronExecutionConfirmed:true, dispatcherLeaseRequired:true, dispatcherLeaseConfigured:true, dispatcherLeaseAvailable:true, taskControlPersistenceRequired:true, taskControlPersistenceReady:true, ownerAuthorizationPolicy:"platform-owner-session" };
   assert.equal(isBulletinInfrastructureReady({ ...infrastructure, browserSessionReady:false, browserLoginRequired:true }), true);
   assert.equal(isBulletinInfrastructureReady({ ...infrastructure, browserSessionReady:false, browserLoginRequired:false }), false);
   assert.equal(isBulletinInfrastructureReady({ ...infrastructure, browserSessionReady:true, browserLoginRequired:false }), true);
@@ -83,4 +83,35 @@ test("cron execution proof stays fresh during a leased long-running tick", async
   assert.equal(hasRecentCronExecution({ status:"running", inFlight:true, lastTickCompletedAt:now-181_000 }, now), false);
   assert.equal(hasRecentCronExecution({ status:"running", inFlight:false, lastTickStartedAt:now-1_000 }, now), false);
   assert.equal(hasRecentCronExecution({ status:"failed", inFlight:false, lastTickCompletedAt:now-1_000 }, now), false);
+});
+
+test("Bulletin deployment readiness fails closed when the owner-session policy or required persistence flags are absent", () => {
+  const base = { browserRequired:true, browserHealthy:true, browserSessionPersisted:true, browserSessionReady:true, browserLoginRequired:false, persistenceRequired:true, persistenceAvailable:true, persistenceReachable:true, cronRequired:true, cronAuthConfigured:true, cronExecutionConfirmed:true, dispatcherLeaseRequired:true, dispatcherLeaseConfigured:true, dispatcherLeaseAvailable:true, taskControlPersistenceRequired:true, taskControlPersistenceReady:true, ownerAuthorizationPolicy:"platform-owner-session" };
+  assert.equal(isBulletinInfrastructureReady(base), true);
+  assert.equal(isBulletinInfrastructureReady({ ...base, ownerAuthorizationPolicy:"none" }), false);
+  assert.equal(isBulletinInfrastructureReady({ ...base, persistenceAvailable:false }), false);
+  assert.equal(isBulletinInfrastructureReady({ ...base, dispatcherLeaseRequired:false }), false);
+  assert.equal(isBulletinInfrastructureReady({ ...base, taskControlPersistenceRequired:false }), false);
+  assert.equal(isBulletinInfrastructureReady({ ...base, browserRequired:false }), false);
+});
+
+test("readiness persistence probes coalesce concurrent calls and cache for ten seconds", async () => {
+  let now = 1000, calls = 0;
+  const cache = createReadinessProbeCache({ now:() => now, ttlMs:10_000 });
+  const probe = async () => { calls++; await new Promise(resolve => setTimeout(resolve, 5)); return { signal:true, lease:true }; };
+  const [first, concurrent] = await Promise.all([cache(probe), cache(probe)]);
+  assert.deepEqual(first, { signal:true, lease:true });
+  assert.deepEqual(concurrent, first);
+  assert.equal(calls, 1);
+  assert.deepEqual(await cache(async () => { calls++; return { signal:false, lease:false }; }), first);
+  assert.equal(calls, 1);
+  now += 10_000;
+  assert.deepEqual(await cache(async () => { calls++; return { signal:false, lease:false }; }), { signal:false, lease:false });
+  assert.equal(calls, 2);
+});
+
+test("a failed readiness probe is not cached", async () => {
+  const cache = createReadinessProbeCache({ now:() => 1000, ttlMs:10_000 });
+  await assert.rejects(cache(async () => { throw new Error("probe failed"); }), /probe failed/);
+  assert.deepEqual(await cache(async () => ({ signal:true })), { signal:true });
 });
