@@ -85,6 +85,8 @@ export class ApolloChatGptBrowserWorker {
     this.sessionStore = sessionStore;
     this.sessionPersistedAt = null;
     this.sessionPersistenceFailed = false;
+    this.sessionPersistTail = Promise.resolve();
+    this.sessionNavigationTasks = new Set();
   }
 
   async start() {
@@ -101,6 +103,7 @@ export class ApolloChatGptBrowserWorker {
       acceptDownloads: false,
     });
     this.page = this.context.pages()[0] ?? await this.context.newPage();
+    this.#watchSessionNavigation();
     return this.status();
   }
 
@@ -266,19 +269,42 @@ export class ApolloChatGptBrowserWorker {
   }
 
   async close() {
+    await Promise.allSettled([...this.sessionNavigationTasks]);
+    await this.sessionPersistTail;
     if (this.context) await this.context.close();
     this.context = undefined;
     this.page = undefined;
   }
 
+  #watchSessionNavigation() {
+    const page = this.page;
+    if (!page || typeof page.on !== "function" || typeof page.mainFrame !== "function" || typeof page.waitForLoadState !== "function") return;
+    page.on("framenavigated", frame => {
+      if (frame !== page.mainFrame()) return;
+      const task = page.waitForLoadState("domcontentloaded", { timeout: 10_000 })
+        .then(() => this.#persistSession())
+        .catch(error => {
+          this.sessionPersistenceFailed = true;
+          const message = error instanceof Error ? error.message.replace(/Bearer\\s+\\S+/gi, "Bearer [redacted]") : "unknown error";
+          console.warn("[apollo-bulletin] Browser session persistence after navigation failed:", message.slice(0, 200));
+        });
+      this.sessionNavigationTasks.add(task);
+      void task.finally(() => this.sessionNavigationTasks.delete(task));
+    });
+  }
+
   async #persistSession() {
     if (!this.sessionStore?.saveBrowserState || !this.context) return;
-    try {
+    const operation = this.sessionPersistTail.then(async () => {
+      if (!this.context) return;
       const state = await this.context.storageState({ indexedDB: true });
       await this.sessionStore.saveBrowserState(state);
       this.sessionPersistedAt = this.now();
       this.sessionPersistenceFailed = false;
-    } catch (error) {
+    });
+    this.sessionPersistTail = operation.catch(() => {});
+    try { await operation; }
+    catch (error) {
       this.sessionPersistenceFailed = true;
       throw error;
     }
