@@ -81,7 +81,7 @@ const ident = (value: string) => '"' + value.replaceAll('"', '""') + '"';
 function safeSyncError(error: unknown, token?: string): string {
   let message = error instanceof Error ? error.message : String(error);
   if (token) message = message.split(token).join("[redacted]");
-  return message.replace(/Bearer\\s+\\S+/gi, "Bearer [redacted]").slice(0, 200);
+  return message.replace(/Bearer\s+\S+/gi, "Bearer [redacted]").slice(0, 200);
 }
 
 function toTursoValue(value: unknown): TursoValue {
