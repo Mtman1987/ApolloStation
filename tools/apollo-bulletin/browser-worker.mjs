@@ -271,6 +271,8 @@ export class ApolloChatGptBrowserWorker {
   async close() {
     await Promise.allSettled([...this.sessionNavigationTasks]);
     await this.sessionPersistTail;
+    try { await this.#persistSession(); }
+    catch { console.warn("[apollo-bulletin] Final browser session persistence failed during shutdown"); }
     if (this.context) await this.context.close();
     this.context = undefined;
     this.page = undefined;
@@ -285,7 +287,7 @@ export class ApolloChatGptBrowserWorker {
         .then(() => this.#persistSession())
         .catch(error => {
           this.sessionPersistenceFailed = true;
-          const message = error instanceof Error ? error.message.replace(/Bearer\\s+\\S+/gi, "Bearer [redacted]") : "unknown error";
+          const message = error instanceof Error ? error.message.replace(/Bearer\s+\S+/gi, "Bearer [redacted]") : "unknown error";
           console.warn("[apollo-bulletin] Browser session persistence after navigation failed:", message.slice(0, 200));
         });
       this.sessionNavigationTasks.add(task);
