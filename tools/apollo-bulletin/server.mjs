@@ -45,7 +45,7 @@ function bulletinWidgetHtml(kind) {
   return '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+title+'</title><style>*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;background:#0b1220;color:#edf3ff;font:13px system-ui}body{padding:12px;overflow:auto}header{display:flex;justify-content:space-between;align-items:center;gap:8px}h1{font-size:15px;margin:0 0 8px}small{color:#9eacc8}article,form{border:1px solid #293956;background:#111b30;border-radius:10px;padding:10px;margin:8px 0}article p{margin:5px 0;color:#aebbd2;overflow-wrap:anywhere}button,input,textarea,select{font:inherit;min-height:40px;color:inherit;background:#0a1325;border:1px solid #405577;border-radius:7px;padding:7px;max-width:100%}button{cursor:pointer;background:#234879;margin:3px 4px 3px 0}input,textarea,select{width:100%;margin:4px 0}textarea{min-height:76px;resize:vertical}.schedule{display:grid;grid-template-columns:1fr 1fr;gap:8px}.status{color:#8ee6b6}.actions{display:flex;flex-wrap:wrap}.empty{padding:18px;border:1px dashed #405577;border-radius:10px;color:#9eacc8}a{color:#8bd}@media(max-width:420px){body{padding:8px}.schedule{grid-template-columns:1fr}}</style></head><body><header><h1>'+title+'</h1><small id="updated" aria-live="polite">Loading…</small></header>'+form+'<main id="content" aria-live="polite"><div class="empty">Loading Bulletin data…</div></main>'+script+'</body></html>';
 }
 
-export function createBulletinServer({ statePath = process.env.APOLLO_BULLETIN_STATE_PATH || "/tmp/apollo-bulletin/state.json", port = Number(process.env.APOLLO_BULLETIN_PORT || 3210), dispatch, store, now = () => Date.now() } = {}) {
+export function createBulletinServer({ statePath = process.env.APOLLO_BULLETIN_STATE_PATH || "/tmp/apollo-bulletin/state.json", port = Number(process.env.APOLLO_BULLETIN_PORT || 3210), dispatch, store, now = () => Date.now(), leaseHeartbeatIntervalMs = 60_000 } = {}) {
   let state;
   let busy = false;
   let activeTick = false;
@@ -232,8 +232,13 @@ export function createBulletinServer({ statePath = process.env.APOLLO_BULLETIN_S
               if (leaseHeartbeatTimer) clearInterval(leaseHeartbeatTimer);
               log("dispatch-lease-lost", null, source);
             }
-          }).catch(error => console.warn("[apollo-bulletin] Dispatcher lease renewal failed:", String(error?.message || error)));
-        }, 60_000);
+          }).catch(error => {
+            leaseLost = true;
+            if (leaseHeartbeatTimer) clearInterval(leaseHeartbeatTimer);
+            log("dispatch-lease-renewal-failed", null, source);
+            console.warn("[apollo-bulletin] Dispatcher lease renewal failed; this tick will stop without writing stale queue state:", String(error?.message || error));
+          });
+        }, leaseHeartbeatIntervalMs);
         leaseHeartbeatTimer.unref?.();
       }
       activeTick = true;
@@ -314,8 +319,13 @@ export function createBulletinServer({ statePath = process.env.APOLLO_BULLETIN_S
           break;
         }
         try {
+          if (leaseLost) return { processed, busy: true, leaseLost: true };
           log("browser-task-start", task.id, task.destination + " · " + (task.conversationUrl || "default target"));
           const result = await (dispatch ?? deliver)(task);
+          if (leaseLost) {
+            console.error("[apollo-bulletin] Dispatcher lease was lost during delivery; leaving the persisted dispatch intent for no-retry recovery");
+            return { processed, busy: true, leaseLost: true };
+          }
           if (typeof persistence?.consumeTaskControl === "function") {
             try {
               const control = await persistence.consumeTaskControl(task.id);
@@ -462,6 +472,10 @@ export function createBulletinServer({ statePath = process.env.APOLLO_BULLETIN_S
             log(task.status, task.id);
           }
         } catch (e) { task.status = "dispatch-uncertain"; task.lastEvent = String(e.message || e); log("dispatch-error-no-retry", task.id); }
+        if (leaseLost) {
+          console.error("[apollo-bulletin] Dispatcher lease was lost while recording delivery; leaving the persisted dispatch intent for no-retry recovery");
+          return { processed, busy: true, leaseLost: true };
+        }
         await save();
         processed += 1;
         break; // One bounded task per Hostless cron tick.
@@ -471,7 +485,7 @@ export function createBulletinServer({ statePath = process.env.APOLLO_BULLETIN_S
       throw error;
     } finally {
       try {
-        if (source === "hostless-cron" && (leaseAcquired || !leaseRequired)) {
+        if (source === "hostless-cron" && (leaseAcquired || !leaseRequired) && !leaseLost) {
           state.cron.inFlight = false;
           state.cron.lastTickProcessed = processed;
           const previousCron = {
