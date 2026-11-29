@@ -92,7 +92,7 @@ test("reviewed tasks resume with a continuation instead of replaying the origina
   process.env.APOLLO_BULLETIN_USE_HOSTLESS_CRON="1";delete process.env.APOLLO_BULLETIN_ENABLE_BROWSER;delete process.env.APOLLO_BULLETIN_REQUIRE_TURSO;
   let persisted=null;const sentPrompts=[];
   const store={async loadQueue(){return persisted;},async saveQueue(value){persisted=structuredClone(value);},async loadBrowserState(){return null;},async saveBrowserState(){}};
-  const app=createBulletinServer({port:0,store,dispatch:async task=>{sentPrompts.push(task.prompt);return{submitted:true,receipt:{reply:sentPrompts.length===1?"Owner review required":task.completionMarker}};}});
+  const app=createBulletinServer({port:0,store,dispatch:async task=>{sentPrompts.push(task.prompt);return{submitted:true,receipt:{reply:sentPrompts.length===1?task.reviewMarker:task.completionMarker}};}});
   try {
     const address=await app.listen(),origin="http://127.0.0.1:"+address.port;
     const created=await fetch(origin+"/api/tasks",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({name:"Reviewed continuation",prompt:"Inspect and repair the service",destination:"chatgpt",conversationUrl:"https://chatgpt.com/c/review-resume",scheduleType:"manual",maxCycles:1})});
@@ -651,5 +651,83 @@ test("review link opened during a simulator cycle pauses it after that cycle", a
   }finally{
     await app.close();
     for(const key of keys){if(previous[key]===undefined)delete process.env[key];else process.env[key]=previous[key];}
+  }
+});
+
+test("echoing a review URL or saying no review is needed does not pause a task", async () => {
+  const priorCron = process.env.APOLLO_BULLETIN_USE_HOSTLESS_CRON;
+  const priorBrowser = process.env.APOLLO_BULLETIN_ENABLE_BROWSER;
+  const priorRequireTurso = process.env.APOLLO_BULLETIN_REQUIRE_TURSO;
+  process.env.APOLLO_BULLETIN_USE_HOSTLESS_CRON = "1";
+  delete process.env.APOLLO_BULLETIN_ENABLE_BROWSER;
+  delete process.env.APOLLO_BULLETIN_REQUIRE_TURSO;
+  let persisted = null;
+  const store = {
+    async loadQueue() { return persisted; },
+    async saveQueue(value) { persisted = structuredClone(value); },
+    async loadBrowserState() { return null; },
+    async saveBrowserState() {},
+  };
+  const app = createBulletinServer({
+    port: 0,
+    store,
+    dispatch: async task => ({ submitted:true, receipt:{ reply:"No owner review required. The review URL is " + task.reviewUrl } }),
+  });
+  try {
+    const address = await app.listen(), origin = "http://127.0.0.1:" + address.port;
+    const created = await fetch(origin + "/api/tasks", { method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify({
+      name:"Review URL echo", prompt:"Complete a harmless test", destination:"chatgpt",
+      conversationUrl:"https://chatgpt.com/c/review-url-echo", scheduleType:"manual", maxCycles:2,
+    }) });
+    assert.equal(created.status, 201);
+    const { task } = await created.json();
+    assert.equal(Object.hasOwn(task, "reviewMarker"), false, "review marker remains private");
+    const run = await fetch(origin + "/api/tasks/" + task.id + "/run", { method:"POST" });
+    assert.equal(run.status, 200); await run.text();
+    for (let i = 0; i < 50 && persisted?.tasks?.[0]?.status !== "scheduled"; i++) await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(persisted.tasks[0].status, "scheduled");
+    assert.match(persisted.tasks[0].lastEvent, /continuation queued/);
+    assert.ok(persisted.tasks[0].reviewMarker.startsWith("APOLLO_BULLETIN_REVIEW_"));
+  } finally {
+    await app.close();
+    if (priorCron === undefined) delete process.env.APOLLO_BULLETIN_USE_HOSTLESS_CRON; else process.env.APOLLO_BULLETIN_USE_HOSTLESS_CRON = priorCron;
+    if (priorBrowser === undefined) delete process.env.APOLLO_BULLETIN_ENABLE_BROWSER; else process.env.APOLLO_BULLETIN_ENABLE_BROWSER = priorBrowser;
+    if (priorRequireTurso === undefined) delete process.env.APOLLO_BULLETIN_REQUIRE_TURSO; else process.env.APOLLO_BULLETIN_REQUIRE_TURSO = priorRequireTurso;
+  }
+});
+
+test("legacy task review instructions migrate to a non-navigating review marker", async () => {
+  const priorCron = process.env.APOLLO_BULLETIN_USE_HOSTLESS_CRON;
+  process.env.APOLLO_BULLETIN_USE_HOSTLESS_CRON = "1";
+  const reviewUrl = "https://apollo-node-1.hostless.app/bulletin/review/123e4567-e89b-42d3-a456-426614174000";
+  let persisted = {
+    tasks:[{
+      id:"legacy-review-task", name:"Legacy review task", prompt:"Original prompt. If owner review is needed, open this task review URL once and stop; do not continue or resend: " + reviewUrl,
+      basePrompt:"Original prompt. If owner review is needed, open this task review URL once and stop; do not continue or resend: " + reviewUrl,
+      completionMarker:"APOLLO_BULLETIN_COMPLETE_LEGACY", reviewKey:"123e4567-e89b-42d3-a456-426614174000",
+      reviewUrl, destination:"chatgpt", status:"paused", schedule:{type:"manual"}, cycles:0, maxCycles:2,
+    }],
+    activity:[],
+  };
+  const store = {
+    async loadQueue() { return structuredClone(persisted); },
+    async saveQueue(value) { persisted = structuredClone(value); },
+    async loadBrowserState() { return null; },
+    async saveBrowserState() {},
+  };
+  const app = createBulletinServer({ port:0, store, dispatch:async()=>({submitted:false,reason:"unused"}) });
+  try {
+    const address = await app.listen(), origin = "http://127.0.0.1:" + address.port;
+    const response = await fetch(origin + "/api/tasks");
+    assert.equal(response.status, 200);
+    const task = persisted.tasks[0];
+    assert.match(task.reviewMarker, /^APOLLO_BULLETIN_REVIEW_[a-f0-9]{16}$/);
+    assert.doesNotMatch(task.prompt, /open this task review URL once/);
+    assert.match(task.prompt, /do not navigate away from this conversation/);
+    assert.match(task.prompt, new RegExp(task.reviewMarker));
+    assert.equal(Object.hasOwn(await response.json().then(data => data.tasks[0]), "reviewMarker"), false);
+  } finally {
+    await app.close();
+    if (priorCron === undefined) delete process.env.APOLLO_BULLETIN_USE_HOSTLESS_CRON; else process.env.APOLLO_BULLETIN_USE_HOSTLESS_CRON = priorCron;
   }
 });
