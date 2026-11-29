@@ -69,3 +69,15 @@ test("deployment infrastructure can be healthy while owner ChatGPT login is pend
   assert.equal(isBulletinInfrastructureReady({ ...infrastructure, browserSessionReady:true, browserLoginRequired:false }), true);
   assert.equal(isBulletinInfrastructureReady({ ...infrastructure, browserSessionReady:true, browserLoginRequired:false, browserSessionPersisted:false }), false);
 });
+
+test("cron execution proof stays fresh during a leased long-running tick", async () => {
+  const { hasRecentCronExecution } = await import("./readiness.mjs");
+  const now = 2_000_000;
+  assert.equal(hasRecentCronExecution({ status:"completed", lastTickCompletedAt:now-1_000 }, now), true);
+  assert.equal(hasRecentCronExecution({ status:"completed", lastTickCompletedAt:now-181_000 }, now), false);
+  assert.equal(hasRecentCronExecution({ status:"running", inFlight:true, lastTickStartedAt:now-1_000 }, now), true);
+  assert.equal(hasRecentCronExecution({ status:"running", inFlight:true, lastTickStartedAt:now-500_000, lastTickHeartbeatAt:now-1_000 }, now), true);
+  assert.equal(hasRecentCronExecution({ status:"running", inFlight:true, lastTickStartedAt:now-1_000, lastTickHeartbeatAt:now-181_000 }, now), false);
+  assert.equal(hasRecentCronExecution({ status:"running", inFlight:false, lastTickStartedAt:now-1_000 }, now), false);
+  assert.equal(hasRecentCronExecution({ status:"failed", inFlight:false, lastTickCompletedAt:now-1_000 }, now), false);
+});
