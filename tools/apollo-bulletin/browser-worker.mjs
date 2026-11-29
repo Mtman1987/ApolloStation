@@ -4,6 +4,12 @@ import { chromium as playwrightChromium } from "playwright";
 import { localBrowserPath } from "../../scripts/setup-local-browser.mjs";
 
 const DEFAULT_TEST_ORIGIN = process.env.APOLLO_BROWSER_ALLOWED_ORIGIN || process.env.APOLLO_BULLETIN_PUBLIC_URL || "https://apollo-node-1.hostless.app";
+const OPENAI_HOSTS = ["chatgpt.com", "auth.openai.com", "openai.com"];
+const AUTH_PROVIDER_HOSTS = new Set(["accounts.google.com", "appleid.apple.com", "login.microsoftonline.com", "login.live.com"]);
+export function isAllowedChatGptBrowserHost(hostname) {
+  const host = String(hostname || "").toLowerCase().replace(/\\.$/, "");
+  return OPENAI_HOSTS.some(domain => host === domain || host.endsWith("." + domain)) || AUTH_PROVIDER_HOSTS.has(host);
+}
 
 export function normalizeChatGptConversationUrl(value) {
   if (typeof value !== "string" || !value.trim()) throw new Error("An exact ChatGPT conversation URL is required");
@@ -17,11 +23,12 @@ export function normalizeChatGptConversationUrl(value) {
 
 export function isChatGptLoginRequired(url, loginControlVisible = false) {
   if (loginControlVisible) return true;
-  let pathname = "";
-  try { pathname = new URL(url).pathname; } catch { return false; }
+  let parsed;
+  try { parsed = new URL(url); } catch { return false; }
+  if (AUTH_PROVIDER_HOSTS.has(parsed.hostname.toLowerCase())) return true;
   // OpenAI's hosted login uses /u/login/identifier and signup uses
   // /u/signup/identifier; neither contains a literal "log-in" path.
-  return /(?:^|\/)(?:u\/)?(?:login|signup|log-?in|sign-?in)(?:\/|$)/i.test(pathname);
+  return /(?:^|\/)(?:u\/)?(?:login|signup|log-?in|sign-?in)(?:\/|$)/i.test(parsed.pathname);
 }
 
 export function chatGptResponseSettled(quietMs = 4_000) {
@@ -111,7 +118,7 @@ export class ApolloChatGptBrowserWorker {
       const browser = this.context.browser?.();
       if (!browser || typeof browser.isConnected !== "function" || !browser.isConnected()) return false;
       const host = new URL(this.page.url()).hostname.toLowerCase();
-      return ["chatgpt.com", "auth.openai.com", "openai.com"].some(domain => host === domain || host.endsWith("." + domain));
+      return isAllowedChatGptBrowserHost(host);
     } catch {
       return false;
     }
@@ -137,8 +144,9 @@ export class ApolloChatGptBrowserWorker {
   }
 
   async navigate(targetUrl) {
+    this.#assertIdle();
     const target = new URL(targetUrl);
-    if (target.protocol !== "https:" || !["chatgpt.com", "auth.openai.com", "openai.com"].some(host => target.hostname === host || target.hostname.endsWith("." + host))) throw new Error("Browser navigation is limited to ChatGPT and OpenAI sign-in domains");
+    if (target.protocol !== "https:" || !isAllowedChatGptBrowserHost(target.hostname)) throw new Error("Browser navigation is limited to ChatGPT, OpenAI, and supported sign-in provider domains");
     await this.#requirePage().goto(target.href, { waitUntil: "domcontentloaded", timeout: 60_000 });
     await this.#persistSession();
     return this.status();
@@ -150,6 +158,7 @@ export class ApolloChatGptBrowserWorker {
   }
 
   async click(x, y) {
+    this.#assertIdle();
     if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x > 1440 || y > 1000) {
       throw new Error("Browser click coordinates are outside the managed viewport");
     }
@@ -160,6 +169,7 @@ export class ApolloChatGptBrowserWorker {
   }
 
   async scroll(x, y, deltaX = 0, deltaY = 0) {
+    this.#assertIdle();
     if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x > 1440 || y > 1000) {
       throw new Error("Browser scroll coordinates are outside the managed viewport");
     }
@@ -173,6 +183,7 @@ export class ApolloChatGptBrowserWorker {
   }
 
   async type(text) {
+    this.#assertIdle();
     if (typeof text !== "string" || text.length > 4000) throw new Error("Browser input must be text no longer than 4000 characters");
     await this.#requirePage().keyboard.insertText(text);
     await this.#persistSession();
@@ -180,6 +191,7 @@ export class ApolloChatGptBrowserWorker {
   }
 
   async press(key) {
+    this.#assertIdle();
     if (!["Enter", "Tab", "Escape", "Backspace", "ArrowUp", "ArrowDown"].includes(key)) {
       throw new Error("That keyboard action is not allowed in the browser control surface");
     }
@@ -270,6 +282,10 @@ export class ApolloChatGptBrowserWorker {
       this.sessionPersistenceFailed = true;
       throw error;
     }
+  }
+
+  #assertIdle() {
+    if (this.busy) throw Object.assign(new Error("The dedicated ChatGPT browser is processing a Bulletin task; manual controls are temporarily locked"), { statusCode: 409 });
   }
 
   #requirePage() {
