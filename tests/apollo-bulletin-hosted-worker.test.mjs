@@ -602,3 +602,66 @@ test("Bulletin readiness fails when durable pause/stop/review signal persistence
     }
   }
 });
+
+
+test("mobile browser console supports swipe, wheel, keyboard scrolling, and owner-only scroll API", async () => {
+  const keys = ["APOLLO_BROWSER_CONTROL_PASSWORD", "APOLLO_BULLETIN_ENABLE_BROWSER", "APOLLO_BULLETIN_USE_HOSTLESS_CRON", "APOLLO_BULLETIN_REQUIRE_TURSO"];
+  const previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+  process.env.APOLLO_BROWSER_CONTROL_PASSWORD = "browser-console-test";
+  delete process.env.APOLLO_BULLETIN_ENABLE_BROWSER;
+  process.env.APOLLO_BULLETIN_USE_HOSTLESS_CRON = "1";
+  delete process.env.APOLLO_BULLETIN_REQUIRE_TURSO;
+  const scrollCalls = [];
+  const browserWorker = {
+    async scroll(...args) { scrollCalls.push(args); return { healthy: true }; },
+    async close() {},
+  };
+  const store = {
+    async loadQueue() { return { tasks: [], activity: [] }; },
+    async saveQueue() {},
+    async loadBrowserState() { return null; },
+    async saveBrowserState() {},
+  };
+  const app = createBulletinServer({ port: 0, store, browserWorker });
+  try {
+    const address = await app.listen();
+    const origin = "http://127.0.0.1:" + address.port;
+    const authorization = "Basic " + Buffer.from("owner:browser-console-test").toString("base64");
+    const denied = await fetch(origin + "/browser");
+    assert.equal(denied.status, 401);
+    await denied.text();
+
+    const browserResponse = await fetch(origin + "/browser", { headers: { authorization } });
+    assert.equal(browserResponse.status, 200);
+    const browserHtml = await browserResponse.text();
+    for (const feature of ["touchstart", "touchend", 'addEventListener("wheel"', "PageDown", "scrollUp", "scrollDown", "Scroll browser page up", "CONNECTED · SIGN IN REQUIRED"]) {
+      assert.ok(browserHtml.includes(feature), "browser console should include " + feature);
+    }
+
+    const scrollDenied = await fetch(origin + "/api/browser/scroll", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ x: 720, y: 500, deltaX: 0, deltaY: 500 }) });
+    assert.equal(scrollDenied.status, 401);
+    await scrollDenied.text();
+    const scrollAllowed = await fetch(origin + "/api/browser/scroll", {
+      method: "POST",
+      headers: { authorization, "content-type": "application/json" },
+      body: JSON.stringify({ x: 360, y: 420, deltaX: 0, deltaY: 500 }),
+    });
+    assert.equal(scrollAllowed.status, 200);
+    assert.deepEqual(await scrollAllowed.json(), { healthy: true });
+    assert.deepEqual(scrollCalls, [[360, 420, 0, 500]]);
+
+    const tasksHtml = await (await fetch(origin + "/widgets/tasks")).text();
+    assert.ok(tasksHtml.includes('type="checkbox" name="weekdays" value="0"'), "weekday selection should use mobile-friendly checkboxes");
+    assert.ok(!tasksHtml.includes('name="weekdays" multiple'), "avoid a difficult multi-select on mobile");
+    assert.ok(tasksHtml.includes("data-focus-key"), "task actions need stable focus identities");
+    assert.ok(tasksHtml.includes("renderedHtml"), "unchanged polling must not rebuild the focused task list");
+    assert.ok(tasksHtml.includes("target?.focus()"), "task list refresh should restore action focus");
+    assert.ok(tasksHtml.includes("aria-label"), "task actions should have descriptive accessible names");
+  } finally {
+    await app.close();
+    for (const key of keys) {
+      if (previous[key] === undefined) delete process.env[key];
+      else process.env[key] = previous[key];
+    }
+  }
+});
