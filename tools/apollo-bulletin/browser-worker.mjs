@@ -159,6 +159,19 @@ export class ApolloChatGptBrowserWorker {
     return this.status();
   }
 
+  async scroll(x, y, deltaX = 0, deltaY = 0) {
+    if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x > 1440 || y > 1000) {
+      throw new Error("Browser scroll coordinates are outside the managed viewport");
+    }
+    if (!Number.isFinite(deltaX) || !Number.isFinite(deltaY) || Math.abs(deltaX) > 1200 || Math.abs(deltaY) > 1200 || (deltaX === 0 && deltaY === 0)) {
+      throw new Error("Browser scroll delta must be non-zero and within 1200 pixels");
+    }
+    const page = this.#requirePage();
+    await page.mouse.move(x, y);
+    await page.mouse.wheel(deltaX, deltaY);
+    return this.status();
+  }
+
   async type(text) {
     if (typeof text !== "string" || text.length > 4000) throw new Error("Browser input must be text no longer than 4000 characters");
     await this.#requirePage().keyboard.insertText(text);
