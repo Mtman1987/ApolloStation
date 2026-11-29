@@ -530,3 +530,106 @@ test("task-list reads fail closed if a previously nonempty durable queue row dis
     await app.close();
   }
 });
+
+
+test("a failed dispatcher lease heartbeat cannot overwrite a successor's recovered queue state", async () => {
+  const keys = ["APOLLO_BULLETIN_USE_HOSTLESS_CRON", "APOLLO_BULLETIN_CRON_TOKEN", "APOLLO_BULLETIN_ENABLE_BROWSER", "APOLLO_BULLETIN_REQUIRE_TURSO"];
+  const previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+  process.env.APOLLO_BULLETIN_USE_HOSTLESS_CRON = "1";
+  process.env.APOLLO_BULLETIN_CRON_TOKEN = "lease-renewal-test-token";
+  process.env.APOLLO_BULLETIN_REQUIRE_TURSO = "1";
+  delete process.env.APOLLO_BULLETIN_ENABLE_BROWSER;
+
+  let persisted = {
+    tasks: [{
+      id: "lease-renewal-task",
+      name: "Lease renewal task",
+      prompt: "Send once and preserve the recovery state",
+      destination: "test-simulator",
+      status: "scheduled",
+      nextRunAt: Date.now() - 1_000,
+      schedule: { type: "manual" },
+    }],
+    activity: [],
+  };
+  const leases = new Map();
+  let acquireCalls = 0;
+  let tickOwnerId = null;
+  let heartbeatFailed = false;
+  let dispatchEntered = false;
+  let releaseDispatch;
+  const dispatchGate = new Promise(resolve => { releaseDispatch = resolve; });
+  const store = {
+    async loadQueue() { return structuredClone(persisted); },
+    async saveQueue(value) { persisted = structuredClone(value); },
+    async loadBrowserState() { return null; },
+    async saveBrowserState() {},
+    async acquireLease(key, ownerId, at, ttlMs) {
+      if (key !== "apollo-bulletin-dispatch") return true;
+      acquireCalls += 1;
+      const current = leases.get(key);
+      if (acquireCalls === 3 && ownerId === tickOwnerId) {
+        heartbeatFailed = true;
+        current.expiresAt = 0;
+        throw new Error("simulated Turso lease renewal failure");
+      }
+      if (!current || current.expiresAt <= at || current.ownerId === ownerId) {
+        leases.set(key, { ownerId, expiresAt: at + ttlMs });
+        if (acquireCalls === 2) tickOwnerId = ownerId;
+        return true;
+      }
+      return false;
+    },
+    async releaseLease(key, ownerId, at) {
+      const current = leases.get(key);
+      if (!current || current.ownerId !== ownerId) return false;
+      leases.set(key, { ...current, expiresAt: 0, updatedAt: at });
+      return true;
+    },
+  };
+  const app = createBulletinServer({
+    port: 0,
+    store,
+    leaseHeartbeatIntervalMs: 100,
+    dispatch: async () => {
+      dispatchEntered = true;
+      await dispatchGate;
+      return { submitted: true, receipt: { reply: "Delivered" }, reason: "test receipt" };
+    },
+  });
+  try {
+    const address = await app.listen();
+    const origin = "http://127.0.0.1:" + address.port;
+    const wake = await fetch(origin + "/api/cron/tick", {
+      method: "POST",
+      headers: { authorization: "Bearer lease-renewal-test-token" },
+    });
+    assert.equal(wake.status, 202);
+    for (let attempt = 0; attempt < 100 && !dispatchEntered; attempt++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(dispatchEntered, true, "the task must already be inside its external dispatch");
+    for (let attempt = 0; attempt < 100 && !heartbeatFailed; attempt++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(heartbeatFailed, true, "the simulated heartbeat failure must occur during dispatch");
+    await new Promise(resolve => setTimeout(resolve, 20));
+
+    const successorAcquired = await store.acquireLease("apollo-bulletin-dispatch", "successor-worker", Date.now(), 600_000);
+    assert.equal(successorAcquired, true, "a successor must be able to take over the expired lease");
+    persisted = structuredClone(persisted);
+    persisted.tasks[0].status = "dispatch-uncertain";
+    persisted.tasks[0].nextRunAt = null;
+    persisted.tasks[0].lastEvent = "Successor recovered an expired dispatch lease; no automatic resend";
+    persisted.cron = { ...persisted.cron, inFlight: false, status: "interrupted", failedTicks: 1 };
+
+    releaseDispatch();
+    await new Promise(resolve => setTimeout(resolve, 100));
+    assert.equal(persisted.tasks[0].status, "dispatch-uncertain", "the old dispatcher must not overwrite the successor's recovery");
+    assert.equal(persisted.cron.status, "interrupted", "the old dispatcher must not overwrite the successor's cron evidence");
+    assert.equal(leases.get("apollo-bulletin-dispatch").ownerId, "successor-worker");
+  } finally {
+    releaseDispatch?.();
+    await app.close();
+    for (const key of keys) {
+      if (previous[key] === undefined) delete process.env[key];
+      else process.env[key] = previous[key];
+    }
+  }
+});
