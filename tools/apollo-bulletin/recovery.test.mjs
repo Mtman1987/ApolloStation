@@ -194,7 +194,7 @@ test("Bulletin widgets render scheduled times in the selected timezone and expos
     assert.match(html, /function nextRun\(t\)/);
     assert.match(html, /timeZoneName:"short"/);
     assert.match(html, /aria-live="polite"/);
-    assert.match(html, /min-height:40px/);
+    assert.match(html, /min-height:44px/);
   } finally {
     await app.close();
     await rm(directory, { recursive: true, force: true });
