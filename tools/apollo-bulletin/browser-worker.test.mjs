@@ -304,3 +304,41 @@ test("browser scrolling moves to the tapped viewport point and bounds wheel delt
   await assert.rejects(worker.scroll(720, 500, 0, 1201), /delta/);
   await assert.rejects(worker.scroll(720, 500, 0, 0), /delta/);
 });
+
+test("known OAuth providers are healthy sign-in destinations and remain login-required", async () => {
+  for (const url of [
+    "https://accounts.google.com/signin/v2/identifier",
+    "https://appleid.apple.com/auth/authorize",
+    "https://login.microsoftonline.com/common/oauth2/authorize",
+    "https://login.live.com/oauth20_authorize.srf",
+  ]) {
+    const status = await fakeWorker({ url }).status();
+    assert.equal(status.healthy, true, url);
+    assert.equal(status.loginRequired, true, url);
+  }
+});
+
+test("browser navigation allows only the exact supported OAuth provider hosts", async () => {
+  let currentUrl = "https://chatgpt.com/";
+  const worker = fakeWorker({ url: currentUrl });
+  worker.page.url = () => currentUrl;
+  worker.page.goto = async url => { currentUrl = url; };
+  const status = await worker.navigate("https://accounts.google.com/signin/v2/identifier");
+  assert.equal(status.healthy, true);
+  assert.equal(status.loginRequired, true);
+  await assert.rejects(worker.navigate("https://example.com/"), /supported sign-in provider domains/);
+});
+
+test("manual browser controls cannot interfere with an active task dispatch", async () => {
+  const worker = new ApolloChatGptBrowserWorker({});
+  worker.busy = true;
+  for (const action of [
+    worker.navigate("https://chatgpt.com/"),
+    worker.click(10, 10),
+    worker.scroll(10, 10, 0, 100),
+    worker.type("do not type during dispatch"),
+    worker.press("Enter"),
+  ]) {
+    await assert.rejects(action, error => error.statusCode === 409 && /manual controls are temporarily locked/.test(error.message));
+  }
+});
