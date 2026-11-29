@@ -40,3 +40,16 @@ export function isBulletinInfrastructureReady(payload) {
     payload.dispatcherLeaseAvailable === true &&
     payload.taskControlPersistenceReady === true;
 }
+
+export function hasRecentCronExecution(cronState, now = Date.now(), freshnessMs = 180_000) {
+  if (!cronState || typeof cronState !== "object") return false;
+  const isFresh = value => {
+    const timestamp = Number(value);
+    return Number.isFinite(timestamp) && timestamp > 0 && timestamp <= now && now - timestamp <= freshnessMs;
+  };
+  if (cronState.status === "completed" && isFresh(cronState.lastTickCompletedAt)) return true;
+  if (cronState.status !== "running" || cronState.inFlight !== true) return false;
+  const heartbeat = Number(cronState.lastTickHeartbeatAt);
+  const activeAt = Number.isFinite(heartbeat) && heartbeat > 0 ? heartbeat : cronState.lastTickStartedAt;
+  return isFresh(activeAt);
+}
