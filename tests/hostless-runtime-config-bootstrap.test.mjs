@@ -271,10 +271,10 @@ test("canonical Hostless release wrapper forces both nodes and keeps validation 
 
 test("shared Hostless deploy-helper changes do not deploy the unrelated Node 2 app", () => {
   const workflow = readFileSync(new URL("../.github/workflows/hostless-three-node-deploy.yml", import.meta.url), "utf8");
-  const node2Cases = [...workflow.matchAll(/case "\\$file" in([\\s\\S]*?)esac/g)]
+  const node2Cases = [...workflow.matchAll(/case "\$file" in([\s\S]*?)esac/g)]
     .map(match => match[1])
     .filter(block => block.includes("NODE2=true"));
   assert.equal(node2Cases.length, 2, "manual and push change-detection branches are both covered");
   assert.ok(node2Cases.every(block => !block.includes("scripts/hostless/ensure-node-app.mjs")));
-  assert.match(workflow, /scripts\\/hostless\\/ensure-node-app\\.mjs\) NODE1=true/);
+  assert.match(workflow, /scripts\/hostless\/ensure-node-app\.mjs\) NODE1=true/);
 });
