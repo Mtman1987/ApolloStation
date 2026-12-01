@@ -195,3 +195,18 @@ test("Turso SQL error payloads redact bearer credentials", async () => {
     return true;
   });
 });
+
+
+test("Turso transport failures redact bearer credentials from network error messages", async () => {
+  const token = "unit-test-turso-network-token-not-secret";
+  const adapter = new TursoHttpAdapter({
+    url: "libsql://apollo.example.turso.io",
+    authToken: token,
+    fetchImpl: async () => { throw new Error("fetch failed; Authorization: Bearer " + token); },
+  });
+  await assert.rejects(adapter.execute("SELECT 1"), (error) => {
+    assert.match(error.message, /fetch failed/);
+    assert.doesNotMatch(error.message, new RegExp(token));
+    return true;
+  });
+});
