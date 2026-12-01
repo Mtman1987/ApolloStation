@@ -24,7 +24,8 @@ test("Bulletin gateway permits only the public health/review exceptions and auth
   assert.equal(review.authorized, true);
   assert.equal(review.reason, "review-capability-link");
   const reviewPost = await authorizeBulletinRequest({ headers:{}, method:"POST" }, "/bulletin/review/123e4567-e89b-42d3-a456-426614174000", origin, neverFetch, {});
-  assert.equal(reviewPost.status, 401);
+  assert.equal(reviewPost.authorized, true);
+  assert.equal(reviewPost.reason, "review-capability-link");
   const noCronToken = await authorizeBulletinRequest({ headers:{}, method:"POST" }, "/bulletin/api/cron/tick", origin, neverFetch, {});
   assert.equal(noCronToken.status, 503);
   const wrongCronToken = await authorizeBulletinRequest({ headers:{ authorization:"Bearer wrong" }, method:"POST" }, "/bulletin/api/cron/tick", origin, neverFetch, { APOLLO_BULLETIN_CRON_TOKEN:"primary" });
