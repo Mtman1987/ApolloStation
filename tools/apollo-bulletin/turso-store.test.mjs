@@ -51,13 +51,19 @@ test("Turso Bulletin store restores queue and browser state through a new store 
   const adapter = memoryAdapter();
   const browserStateKey = "node1-only-test-encryption-credential-with-high-entropy";
   const first = new TursoBulletinStore({ url: "libsql://test.invalid", authToken: "test-only", browserStateKey, adapter });
-  const queue = { tasks: [{ id: "task-1", status: "awaiting_review", nextRunAt: null }], activity: [{ event: "task-created" }] };
+  const queue = { tasks: [{ id: "task-1", status: "awaiting_review", nextRunAt: null, reviewKey:"private-review-capability", reviewUrl:"https://bulletin.invalid/review/private-review-capability", prompt:"private task prompt" }], activity: [{ event: "task-created", detail:"private task activity" }] };
   const browser = { cookies: [{ name: "test-cookie", value: "private-cookie-value" }], origins: [] };
   await first.saveQueue(queue);
   await first.saveBrowserState(browser);
 
   const restarted = new TursoBulletinStore({ url: "libsql://test.invalid", authToken: "test-only", browserStateKey, adapter });
   assert.deepEqual(await restarted.loadQueue(), queue);
+  assert.equal(first.queueStateEncrypted, true);
+  assert.equal(restarted.queueStateEncrypted, true);
+  const queueRow = adapter.rows.get("apollo-bulletin:queue:v1");
+  assert.equal(queueRow.includes("private-review-capability"), false, "review capability URLs must not be stored in plaintext");
+  assert.equal(queueRow.includes("private task prompt"), false, "task prompts must not be stored in plaintext");
+  assert.equal(JSON.parse(queueRow).format, "apollo-bulletin-queue-state");
   assert.deepEqual(await restarted.loadBrowserState(), browser);
   assert.equal(first.browserStateEncrypted, true);
   assert.equal(restarted.browserStateEncrypted, true);
@@ -65,6 +71,40 @@ test("Turso Bulletin store restores queue and browser state through a new store 
   assert.equal(encryptedRow.includes("private-cookie-value"), false, "browser cookies must never be stored as plaintext");
   assert.equal(JSON.parse(encryptedRow).algorithm, "aes-256-gcm");
   assert.equal(adapter.creates, 4, "each store instance initializes both state and lease tables");
+});
+
+test("legacy plaintext task queue is encrypted in place before prompts and review links are returned", async () => {
+  const adapter = memoryAdapter();
+  const queue = { tasks:[{ id:"legacy-task", prompt:"legacy private prompt", reviewKey:"legacy-review-capability" }], activity:[] };
+  const key = "existing-node1-only-test-key-with-entropy";
+  adapter.rows.set("apollo-bulletin:queue:v1", JSON.stringify(queue));
+  const store = new TursoBulletinStore({ url:"libsql://test.invalid", authToken:"test-only", browserStateKey:key, adapter });
+  assert.deepEqual(await store.loadQueue(), queue);
+  const saved = adapter.rows.get("apollo-bulletin:queue:v1");
+  assert.equal(saved.includes("legacy private prompt"), false);
+  assert.equal(saved.includes("legacy-review-capability"), false);
+  assert.equal(JSON.parse(saved).format, "apollo-bulletin-queue-state");
+  assert.equal(store.queueStateEncrypted, true);
+});
+
+test("legacy plaintext task queue is not read or overwritten when the Node 1 encryption credential is absent", async () => {
+  const adapter = memoryAdapter();
+  const queue = { tasks:[{ id:"task-1", prompt:"must-not-be-read", reviewKey:"must-not-be-exposed" }], activity:[] };
+  const plaintext = JSON.stringify(queue);
+  adapter.rows.set("apollo-bulletin:queue:v1", plaintext);
+  const store = new TursoBulletinStore({ url:"libsql://test.invalid", authToken:"test-only", adapter });
+  await assert.rejects(store.loadQueue(), /queue encryption is not configured/);
+  assert.equal(adapter.rows.get("apollo-bulletin:queue:v1"), plaintext, "failure must not overwrite or clear the existing queue");
+  await assert.rejects(store.saveQueue(queue), /refusing to persist plaintext task prompts/);
+});
+
+test("encrypted task queue fails closed when the Node 1 encryption credential changes", async () => {
+  const adapter = memoryAdapter();
+  const queue = { tasks:[{ id:"task-1", prompt:"encrypted prompt" }], activity:[] };
+  const first = new TursoBulletinStore({ url:"libsql://test.invalid", authToken:"test-only", browserStateKey:"original-node1-encryption-key", adapter });
+  await first.saveQueue(queue);
+  const restarted = new TursoBulletinStore({ url:"libsql://test.invalid", authToken:"test-only", browserStateKey:"different-node1-encryption-key", adapter });
+  await assert.rejects(restarted.loadQueue(), /could not be decrypted/);
 });
 
 test("legacy plaintext browser state is encrypted in place before it is returned", async () => {
@@ -120,7 +160,7 @@ test("Turso Bulletin store health ping verifies the database round-trip", async 
 
 test("Turso Bulletin store refuses to replace corrupt persisted state with an empty queue", async () => {
   const adapter = memoryAdapter();
-  const store = new TursoBulletinStore({ url: "libsql://test.invalid", authToken: "test-only", adapter });
+  const store = new TursoBulletinStore({ url: "libsql://test.invalid", authToken: "test-only", browserStateKey:"node1-only-test-encryption-credential-with-high-entropy", adapter });
   await store.initialize();
   adapter.rows.set("apollo-bulletin:queue:v1", "{invalid");
   await assert.rejects(store.loadQueue(), /Stored Apollo Bulletin state is invalid JSON; refusing to reset it/);
@@ -196,7 +236,7 @@ test("existing shared runtime Turso token takes precedence over node-scoped read
 
 test("Turso review-link signals are independent of the queue and consumed once", async () => {
   const adapter = memoryAdapter();
-  const store = new TursoBulletinStore({ url: "libsql://test.invalid", authToken: "test-only", adapter });
+  const store = new TursoBulletinStore({ url: "libsql://test.invalid", authToken: "test-only", browserStateKey:"node1-only-test-encryption-credential-with-high-entropy", adapter });
   await store.saveQueue({ tasks: [{ id: "task-1", status: "dispatching" }], activity: [] });
   await store.requestReview("task-1", 123456);
   assert.deepEqual(await store.loadQueue(), { tasks: [{ id: "task-1", status: "dispatching" }], activity: [] });
@@ -209,7 +249,7 @@ test("Turso review-link signals are independent of the queue and consumed once",
 
 test("Turso pause and stop commands are queryable and consumed once without queue-row overwrites", async () => {
   const adapter = memoryAdapter();
-  const store = new TursoBulletinStore({ url: "libsql://test.invalid", authToken: "test-only", adapter });
+  const store = new TursoBulletinStore({ url: "libsql://test.invalid", authToken: "test-only", browserStateKey:"node1-only-test-encryption-credential-with-high-entropy", adapter });
   await store.saveQueue({ tasks: [{ id: "task-1", status: "dispatching" }], activity: [] });
   await store.requestTaskControl("task-1", "pause", 123456);
   assert.deepEqual(await store.loadTaskControls(), { "task-1": { action: "pause", requestedAt: 123456 } });
