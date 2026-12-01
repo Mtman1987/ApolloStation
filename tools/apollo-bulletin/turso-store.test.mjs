@@ -182,3 +182,13 @@ test("concurrent dispatcher readiness probes share one in-flight lease check", a
   assert.deepEqual(results, [true, true, true]);
   assert.equal(adapter.leases.size, 1);
 });
+
+test("separate Bulletin instances use distinct readiness lease keys instead of colliding on shared PID 1", async () => {
+  const adapter = memoryAdapter();
+  const first = new TursoBulletinStore({ url:"libsql://test.invalid", authToken:"test-only", adapter });
+  const second = new TursoBulletinStore({ url:"libsql://test.invalid", authToken:"test-only", adapter });
+  const results = await Promise.all([first.checkDispatcherLease(), second.checkDispatcherLease()]);
+  assert.deepEqual(results, [true, true]);
+  assert.equal(adapter.leases.size, 2);
+  assert.equal(new Set(adapter.leases.keys()).size, 2);
+});
