@@ -164,3 +164,34 @@ test("Turso pipeline requests close the connection so the next call dials fresh"
   assert.equal(seenHeaders.length, 2);
   for (const headers of seenHeaders) assert.equal(headers.connection, "close");
 });
+
+
+test("Turso HTTP error bodies redact the bearer credential", async () => {
+  const token = "unit-test-turso-token-not-secret";
+  const adapter = new TursoHttpAdapter({
+    url: "libsql://apollo.example.turso.io",
+    authToken: token,
+    fetchImpl: async () => new Response("SQL write denied; Authorization: Bearer " + token, { status: 403 }),
+  });
+  await assert.rejects(adapter.execute("SELECT 1"), (error) => {
+    assert.match(error.message, /SQL write denied/);
+    assert.doesNotMatch(error.message, new RegExp(token));
+    assert.doesNotMatch(error.message, /Bearer\\s+unit-test-turso-token-not-secret/);
+    return true;
+  });
+});
+
+test("Turso SQL error payloads redact bearer credentials", async () => {
+  const token = "unit-test-turso-sql-token-not-secret";
+  const adapter = new TursoHttpAdapter({
+    url: "libsql://apollo.example.turso.io",
+    authToken: token,
+    fetchImpl: async () => response(null, [{ type: "error", error: { message: "permission denied; Bearer " + token } }]),
+  });
+  await assert.rejects(adapter.execute("SELECT 1"), (error) => {
+    assert.match(error.message, /permission denied/);
+    assert.doesNotMatch(error.message, new RegExp(token));
+    assert.doesNotMatch(error.message, /Bearer\\s+unit-test-turso-sql-token-not-secret/);
+    return true;
+  });
+});
