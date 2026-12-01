@@ -244,11 +244,15 @@ test("ChatGPT review capability works during dispatch and signals the queue with
     assert.equal(wake.status, 202);
     for (let attempt = 0; attempt < 50 && !dispatchEntered; attempt++) await new Promise(resolve => setTimeout(resolve, 20));
     assert.equal(dispatchEntered, true);
-    const review = await fetch(secondOrigin + "/review/" + reviewKey);
+    const reviewPage = await fetch(secondOrigin + "/review/" + reviewKey);
+    assert.equal(reviewPage.status, 200);
+    assert.match(await reviewPage.text(), /Opening this link is read-only/);
+    assert.equal(reviewSignals.has(task.id), false, "GET link previews must not create a review signal");
+    const review = await fetch(secondOrigin + "/review/" + reviewKey, { method: "POST" });
     assert.equal(review.status, 200);
-    assert.match(await review.text(), /Owner review requested/);
+    assert.match(await review.text(), /Owner review request queued/);
     assert.equal(persisted.tasks[0].status, "dispatching", "the public capability route must not overwrite the active queue row");
-    assert.ok(reviewSignals.has(task.id), "the review request is stored separately from the dispatch queue");
+    assert.ok(reviewSignals.has(task.id), "the explicit POST request is stored separately from the dispatch queue");
     releaseDispatch();
     for (let attempt = 0; attempt < 50 && persisted.tasks[0].status !== "awaiting_review"; attempt++) await new Promise(resolve => setTimeout(resolve, 20));
     assert.equal(persisted.tasks[0].status, "awaiting_review");
