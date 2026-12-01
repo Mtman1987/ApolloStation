@@ -87,6 +87,15 @@ test("legacy plaintext task queue is encrypted in place before prompts and revie
   assert.equal(store.queueStateEncrypted, true);
 });
 
+test("legacy queue rows without an activity array migrate without losing tasks", async () => {
+  const adapter = memoryAdapter();
+  const legacy = { tasks:[{ id:"older-task", status:"scheduled", prompt:"keep this task" }] };
+  adapter.rows.set("apollo-bulletin:queue:v1", JSON.stringify(legacy));
+  const store = new TursoBulletinStore({ url:"libsql://test.invalid", authToken:"test-only", browserStateKey:"node1-only-test-encryption-credential-with-high-entropy", adapter });
+  assert.deepEqual(await store.loadQueue(), { ...legacy, activity:[] });
+  assert.equal(JSON.parse(adapter.rows.get("apollo-bulletin:queue:v1")).format, "apollo-bulletin-queue-state");
+});
+
 test("legacy plaintext task queue is not read or overwritten when the Node 1 encryption credential is absent", async () => {
   const adapter = memoryAdapter();
   const queue = { tasks:[{ id:"task-1", prompt:"must-not-be-read", reviewKey:"must-not-be-exposed" }], activity:[] };
