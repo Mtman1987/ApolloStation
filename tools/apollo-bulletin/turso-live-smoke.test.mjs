@@ -10,7 +10,7 @@ const enabled = Boolean(url && authToken && process.env.APOLLO_TURSO_LIVE_TEST =
 function safeFailure(error) {
   let message = error instanceof Error ? error.message : String(error);
   if (authToken) message = message.split(authToken).join("[redacted]");
-  return message.replace(/Bearer\\s+\\S+/gi, "Bearer [redacted]").slice(0, 300);
+  return message.replace(/Bearer\s+\S+/gi, "Bearer [redacted]").slice(0, 300);
 }
 
 test("live Turso Bulletin store persists control signals and exclusive readiness/dispatcher leases", { skip: !enabled }, async () => {
