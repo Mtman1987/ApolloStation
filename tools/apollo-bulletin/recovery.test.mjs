@@ -751,7 +751,7 @@ test("readiness does not infer lease availability from configuration alone", asy
     async saveBrowserState() {},
     async ping() { return true; },
     async checkSignalPersistence() { return true; },
-    async checkDispatcherLease() { return true; },
+    async checkDispatcherLease() { return false; },
     async acquireLease() { return true; },
     async releaseLease() { return true; },
   };
