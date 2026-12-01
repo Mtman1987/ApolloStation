@@ -89,7 +89,7 @@ function toTursoValue(value: unknown): TursoValue {
 function safeSyncError(error: unknown, token?: string): string {
   let message = error instanceof Error ? error.message : String(error);
   if (token) message = message.split(token).join("[redacted]");
-  return message.replace(/Bearer\\s+\\S+/gi, "Bearer [redacted]").slice(0, 200);
+  return message.replace(/Bearer\s+\S+/gi, "Bearer [redacted]").slice(0, 200);
 }
 
 async function syncTable(local: DatabaseSync, remote: TursoHttpAdapter, table: MirrorTable): Promise<{ local: number; written: number; error?: string }> {
