@@ -86,6 +86,12 @@ function toTursoValue(value: unknown): TursoValue {
   return String(value);
 }
 
+function safeSyncError(error: unknown, token?: string): string {
+  let message = error instanceof Error ? error.message : String(error);
+  if (token) message = message.split(token).join("[redacted]");
+  return message.replace(/Bearer\\s+\\S+/gi, "Bearer [redacted]").slice(0, 200);
+}
+
 async function syncTable(local: DatabaseSync, remote: TursoHttpAdapter, table: MirrorTable): Promise<{ local: number; written: number; error?: string }> {
   const present = local.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table.local);
   if (!present) return { local: 0, written: 0 };
@@ -133,6 +139,7 @@ export async function syncSpmtToTurso(options: { databasePath: string; fetchImpl
   const url = dbUrl(), token = authToken();
   if (!url || !token) {
     report.reason = "TURSO_DATABASE_URL / TURSO_AUTH_TOKEN not set; local SQLite only";
+    console.warn("[spmt] Turso sync is disabled:", report.reason);
     report.durationMs = Date.now() - started;
     return report;
   }
@@ -145,11 +152,14 @@ export async function syncSpmtToTurso(options: { databasePath: string; fetchImpl
       try {
         report.tables[table.remote] = await syncTable(local, remote, table);
       } catch (error) {
-        report.tables[table.remote] = { local: 0, written: 0, error: error instanceof Error ? error.message.slice(0, 200) : "sync failed" };
+        const message = safeSyncError(error, token);
+        report.tables[table.remote] = { local: 0, written: 0, error: message };
+        console.error(`[spmt] Turso sync failed for ${table.remote}: ${message}`);
       }
     }
   } catch (error) {
-    report.error = error instanceof Error ? error.message.slice(0, 200) : "local database open failed";
+    report.error = safeSyncError(error, token);
+    console.error("[spmt] Turso sync could not open the local database:", report.error);
   } finally {
     local?.close();
   }
