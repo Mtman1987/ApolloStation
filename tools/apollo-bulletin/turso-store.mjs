@@ -6,7 +6,7 @@ const BROWSER_KEY = "apollo-bulletin:chatgpt-browser-storage-state:v1";
 const BROWSER_STATE_FORMAT = "apollo-bulletin-browser-state";
 const QUEUE_STATE_FORMAT = "apollo-bulletin-queue-state";
 const BROWSER_STATE_VERSION = 1;
-const BROWSER_STATE_MAX_BYTES = 16 * 1024 * 1024;
+const SENSITIVE_STATE_MAX_BYTES = 16 * 1024 * 1024;
 
 function deriveBrowserStateKey(secret) {
   if (typeof secret !== "string" || !secret.trim()) return null;
@@ -31,7 +31,7 @@ function isQueueState(value) {
 
 function encryptSensitiveState(value, key, format) {
   const plaintext = Buffer.from(JSON.stringify(value), "utf8");
-  if (plaintext.length > BROWSER_STATE_MAX_BYTES) throw new Error("Apollo Bulletin sensitive state exceeds the encrypted persistence limit");
+  if (plaintext.length > SENSITIVE_STATE_MAX_BYTES) throw new Error("Apollo Bulletin sensitive state exceeds the encrypted persistence limit");
   const iv = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", key, iv);
   const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
@@ -53,7 +53,7 @@ function decryptSensitiveState(envelope, key, format, label) {
   const iv = Buffer.from(envelope.iv, "base64url");
   const authTag = Buffer.from(envelope.authTag, "base64url");
   const ciphertext = Buffer.from(envelope.ciphertext, "base64url");
-  if (iv.length !== 12 || authTag.length !== 16 || ciphertext.length < 1 || ciphertext.length > BROWSER_STATE_MAX_BYTES
+  if (iv.length !== 12 || authTag.length !== 16 || ciphertext.length < 1 || ciphertext.length > SENSITIVE_STATE_MAX_BYTES
     || iv.toString("base64url") !== envelope.iv || authTag.toString("base64url") !== envelope.authTag || ciphertext.toString("base64url") !== envelope.ciphertext) {
     throw new Error("Stored Apollo Bulletin " + label + " has invalid encrypted fields");
   }
