@@ -58,10 +58,11 @@ test("readiness requires persistent review and pause/stop signal support when Tu
   assert.deepEqual(readinessStatus({ ...base, taskControlPersistenceReady: true }), { ready: true, statusCode: 200 });
 });
 
-test("required browser readiness waits for a signed-in persisted ChatGPT session", () => {
+test("deployment readiness requires a persisted healthy browser but does not block on owner ChatGPT login", () => {
   const dependencies = { browserRequired: true, browserStarted: true, persistenceRequired: true, persistenceAvailable: true, cronRequired: true, cronAuthConfigured: true, cronExecutionConfirmed: true, dispatcherLeaseRequired: true, dispatcherLeaseAvailable: true, taskControlPersistenceRequired: true, taskControlPersistenceReady: true };
-  assert.deepEqual(readinessStatus({ ...dependencies, browserSessionReady: false }), { ready: false, statusCode: 503 });
+  assert.deepEqual(readinessStatus({ ...dependencies, browserSessionReady: false }), { ready: true, statusCode: 200 });
   assert.deepEqual(readinessStatus({ ...dependencies, browserSessionReady: true }), { ready: true, statusCode: 200 });
+  assert.deepEqual(readinessStatus({ ...dependencies, browserStarted: false, browserSessionReady: false }), { ready: false, statusCode: 503 });
 });
 
 test("deployment infrastructure can be healthy while owner ChatGPT login is pending", () => {
