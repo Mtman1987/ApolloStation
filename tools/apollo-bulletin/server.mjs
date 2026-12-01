@@ -741,7 +741,9 @@ export function createBulletinServer({ statePath = process.env.APOLLO_BULLETIN_S
         const dispatcherLeaseConfigured = typeof persistence?.acquireLease === "function" && typeof persistence?.releaseLease === "function";
         const browserStatus = browserWorker ? await browserWorker.status().catch(() => null) : null;
         const browserHealthy = Boolean(browserStatus?.healthy);
-        const browserSessionPersisted = Boolean(browserStatus?.sessionPersistenceReady);
+        const browserStateEncryptionConfigured = persistence?.browserStateEncryptionConfigured === true;
+        const browserStateEncrypted = persistence?.browserStateEncrypted === true;
+        const browserSessionPersisted = Boolean(browserStatus?.sessionPersistenceReady && browserStateEncryptionConfigured && browserStateEncrypted);
         const browserInfrastructureReady = browserHealthy && browserSessionPersisted;
         const browserSessionReady = Boolean(browserInfrastructureReady && !browserStatus?.loginRequired);
         let persistenceAvailable = Boolean(persistence);
@@ -777,7 +779,7 @@ export function createBulletinServer({ statePath = process.env.APOLLO_BULLETIN_S
           dispatcherLeaseAvailable = probes.dispatcherLeaseAvailable;
         }
         const readiness = readinessStatus({
-          browserRequired, browserStarted: browserInfrastructureReady, browserSessionReady, persistenceRequired, persistenceAvailable,
+          browserRequired, browserStarted: browserInfrastructureReady, browserSessionReady, browserStateEncryptionConfigured, browserStateEncrypted, persistenceRequired, persistenceAvailable,
           cronRequired, cronAuthConfigured, cronExecutionConfirmed,
           dispatcherLeaseRequired: cronRequired, dispatcherLeaseAvailable,
           taskControlPersistenceRequired: cronRequired, taskControlPersistenceReady,
@@ -790,7 +792,10 @@ export function createBulletinServer({ statePath = process.env.APOLLO_BULLETIN_S
         };
         return send(readiness.statusCode, {
           ready: readiness.ready, browser: browserWorker ? (browserSessionReady ? "chromium-session-ready" : browserInfrastructureReady && browserStatus?.loginRequired ? "chromium-login-required" : browserHealthy && !browserSessionPersisted ? "chromium-session-persistence-not-ready" : "browser-not-ready") : "browser-not-started",
-          browserRequired, browserHealthy, browserSessionPersisted, browserSessionPersistedAt: browserStatus?.lastSessionPersistedAt ?? null,
+          browserRequired, browserHealthy, browserStateEncryptionConfigured, browserStateEncrypted,
+          browserStateEncryptionAlgorithm: browserStateEncryptionConfigured ? "aes-256-gcm" : null,
+          browserStateEncryptionSource: persistence?.browserStateEncryptionSource || null,
+          browserSessionPersisted, browserSessionPersistedAt: browserStatus?.lastSessionPersistedAt ?? null,
           browserSessionReady, browserLoginRequired: browserStatus?.loginRequired ?? null,
           persistence: persistenceAvailable ? "turso" : persistenceRequired ? "unavailable" : "local-fallback", persistenceRequired, persistenceAvailable, persistenceReachable: persistenceAvailable, persistenceCredentialSource: persistence?.credentialSource || (persistence ? "injected" : null),
           ownerAuthorizationPolicy: "platform-owner-session", ownerActorPinConfigured: Boolean(process.env.APOLLO_BULLETIN_OWNER_ACTOR_ID?.trim()),
