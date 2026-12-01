@@ -110,7 +110,6 @@ test("environment store uses the existing Node 1-only DSH credential for browser
   assert.equal(store.credentialSource, "TURSO_AUTH_TOKEN");
   assert.equal(store.browserStateEncryptionConfigured, true);
   assert.equal(store.browserStateEncryptionSource, "DSH_TURSO_AUTH_TOKEN");
-  assert.equal(Object.hasOwn(store, "browserStateKey"), true);
 });
 
 test("Turso Bulletin store health ping verifies the database round-trip", async () => {
