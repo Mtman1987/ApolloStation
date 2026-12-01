@@ -176,7 +176,7 @@ test("Turso HTTP error bodies redact the bearer credential", async () => {
   await assert.rejects(adapter.execute("SELECT 1"), (error) => {
     assert.match(error.message, /SQL write denied/);
     assert.doesNotMatch(error.message, new RegExp(token));
-    assert.doesNotMatch(error.message, /Bearer\\s+unit-test-turso-token-not-secret/);
+    assert.doesNotMatch(error.message, /Bearer\s+unit-test-turso-token-not-secret/);
     return true;
   });
 });
@@ -191,7 +191,7 @@ test("Turso SQL error payloads redact bearer credentials", async () => {
   await assert.rejects(adapter.execute("SELECT 1"), (error) => {
     assert.match(error.message, /permission denied/);
     assert.doesNotMatch(error.message, new RegExp(token));
-    assert.doesNotMatch(error.message, /Bearer\\s+unit-test-turso-sql-token-not-secret/);
+    assert.doesNotMatch(error.message, /Bearer\s+unit-test-turso-sql-token-not-secret/);
     return true;
   });
 });
