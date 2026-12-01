@@ -4,6 +4,7 @@ import { TursoHttpAdapter } from "../../packages/turso-http/index.mjs";
 const QUEUE_KEY = "apollo-bulletin:queue:v1";
 const BROWSER_KEY = "apollo-bulletin:chatgpt-browser-storage-state:v1";
 const BROWSER_STATE_FORMAT = "apollo-bulletin-browser-state";
+const QUEUE_STATE_FORMAT = "apollo-bulletin-queue-state";
 const BROWSER_STATE_VERSION = 1;
 const BROWSER_STATE_MAX_BYTES = 16 * 1024 * 1024;
 
@@ -23,15 +24,19 @@ function isBrowserStorageState(value) {
     && Array.isArray(value.cookies) && Array.isArray(value.origins));
 }
 
-function encryptBrowserState(value, key) {
-  if (!isBrowserStorageState(value)) throw new TypeError("Playwright browser storage state must contain cookies and origins arrays");
+function isQueueState(value) {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value)
+    && Array.isArray(value.tasks) && Array.isArray(value.activity));
+}
+
+function encryptSensitiveState(value, key, format) {
   const plaintext = Buffer.from(JSON.stringify(value), "utf8");
-  if (plaintext.length > BROWSER_STATE_MAX_BYTES) throw new Error("ChatGPT browser storage state exceeds the encrypted persistence limit");
+  if (plaintext.length > BROWSER_STATE_MAX_BYTES) throw new Error("Apollo Bulletin sensitive state exceeds the encrypted persistence limit");
   const iv = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", key, iv);
   const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
   return {
-    format: BROWSER_STATE_FORMAT,
+    format,
     version: BROWSER_STATE_VERSION,
     algorithm: "aes-256-gcm",
     iv: iv.toString("base64url"),
@@ -40,28 +45,47 @@ function encryptBrowserState(value, key) {
   };
 }
 
-function decryptBrowserState(envelope, key) {
-  if (!envelope || envelope.format !== BROWSER_STATE_FORMAT || envelope.version !== BROWSER_STATE_VERSION || envelope.algorithm !== "aes-256-gcm"
+function decryptSensitiveState(envelope, key, format, label) {
+  if (!envelope || envelope.format !== format || envelope.version !== BROWSER_STATE_VERSION || envelope.algorithm !== "aes-256-gcm"
     || typeof envelope.iv !== "string" || typeof envelope.authTag !== "string" || typeof envelope.ciphertext !== "string") {
-    throw new Error("Stored Apollo Bulletin browser session has an unsupported encrypted format");
+    throw new Error("Stored Apollo Bulletin " + label + " has an unsupported encrypted format");
   }
   const iv = Buffer.from(envelope.iv, "base64url");
   const authTag = Buffer.from(envelope.authTag, "base64url");
   const ciphertext = Buffer.from(envelope.ciphertext, "base64url");
   if (iv.length !== 12 || authTag.length !== 16 || ciphertext.length < 1 || ciphertext.length > BROWSER_STATE_MAX_BYTES
     || iv.toString("base64url") !== envelope.iv || authTag.toString("base64url") !== envelope.authTag || ciphertext.toString("base64url") !== envelope.ciphertext) {
-    throw new Error("Stored Apollo Bulletin browser session has invalid encrypted fields");
+    throw new Error("Stored Apollo Bulletin " + label + " has invalid encrypted fields");
   }
   try {
     const decipher = createDecipheriv("aes-256-gcm", key, iv);
     decipher.setAuthTag(authTag);
-    const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
-    const state = JSON.parse(plaintext.toString("utf8"));
-    if (!isBrowserStorageState(state)) throw new Error("invalid Playwright storage-state shape");
-    return state;
+    return JSON.parse(Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8"));
   } catch {
-    throw new Error("Stored Apollo Bulletin browser session could not be decrypted; restore the previous Node 1 encryption credential before attempting session recovery");
+    throw new Error("Stored Apollo Bulletin " + label + " could not be decrypted; restore the previous Node 1 encryption credential before attempting recovery");
   }
+}
+
+function encryptBrowserState(value, key) {
+  if (!isBrowserStorageState(value)) throw new TypeError("Playwright browser storage state must contain cookies and origins arrays");
+  return encryptSensitiveState(value, key, BROWSER_STATE_FORMAT);
+}
+
+function decryptBrowserState(envelope, key) {
+  const state = decryptSensitiveState(envelope, key, BROWSER_STATE_FORMAT, "browser session");
+  if (!isBrowserStorageState(state)) throw new Error("Stored Apollo Bulletin browser session has an invalid Playwright storage-state shape");
+  return state;
+}
+
+function encryptQueueState(value, key) {
+  if (!isQueueState(value)) throw new TypeError("Apollo Bulletin queue state must contain tasks and activity arrays");
+  return encryptSensitiveState(value, key, QUEUE_STATE_FORMAT);
+}
+
+function decryptQueueState(envelope, key) {
+  const state = decryptSensitiveState(envelope, key, QUEUE_STATE_FORMAT, "queue state");
+  if (!isQueueState(state)) throw new Error("Stored Apollo Bulletin queue state has an invalid shape");
+  return state;
 }
 
 export class TursoBulletinStore {
@@ -73,6 +97,7 @@ export class TursoBulletinStore {
     this.browserStateEncryptionConfigured = Boolean(this.#browserStateKey);
     this.browserStateEncryptionSource = this.browserStateEncryptionConfigured ? (browserStateKeySource || "injected") : null;
     this.browserStateEncrypted = false;
+    this.queueStateEncrypted = false;
     this.ready = false;
     this.leaseProbePromise = null;
     this.leaseProbeId = randomUUID();
@@ -262,8 +287,34 @@ export class TursoBulletinStore {
     catch { throw new Error("Stored Apollo Bulletin review signal is invalid JSON"); }
   }
 
-  loadQueue() { return this.read(QUEUE_KEY); }
-  saveQueue(state) { return this.write(QUEUE_KEY, state); }
+  async loadQueue() {
+    const stored = await this.read(QUEUE_KEY);
+    if (stored === null) return null;
+    if (!this.#browserStateKey) {
+      throw new Error("Apollo Bulletin queue encryption is not configured; refusing to read or use plaintext task prompts and review capabilities");
+    }
+    if (stored?.format === QUEUE_STATE_FORMAT) {
+      const state = decryptQueueState(stored, this.#browserStateKey);
+      this.queueStateEncrypted = true;
+      return state;
+    }
+    if (!isQueueState(stored)) {
+      throw new Error("Stored Apollo Bulletin queue state has an invalid shape; refusing to reset it");
+    }
+    // Upgrade the existing task queue in place before exposing prompts or review capabilities.
+    await this.write(QUEUE_KEY, encryptQueueState(stored, this.#browserStateKey));
+    this.queueStateEncrypted = true;
+    return stored;
+  }
+
+  async saveQueue(state) {
+    if (!this.#browserStateKey) {
+      throw new Error("Apollo Bulletin queue encryption is not configured; refusing to persist plaintext task prompts or review capabilities");
+    }
+    await this.write(QUEUE_KEY, encryptQueueState(state, this.#browserStateKey));
+    this.queueStateEncrypted = true;
+    return true;
+  }
 
   async loadBrowserState() {
     const stored = await this.read(BROWSER_KEY);
