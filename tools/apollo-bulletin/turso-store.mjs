@@ -26,7 +26,11 @@ function isBrowserStorageState(value) {
 
 function isQueueState(value) {
   return Boolean(value && typeof value === "object" && !Array.isArray(value)
-    && Array.isArray(value.tasks) && Array.isArray(value.activity));
+    && Array.isArray(value.tasks) && (value.activity === undefined || Array.isArray(value.activity)));
+}
+
+function normalizeStoredQueueState(value) {
+  return { ...value, activity: Array.isArray(value.activity) ? value.activity : [] };
 }
 
 function encryptSensitiveState(value, key, format) {
@@ -78,14 +82,14 @@ function decryptBrowserState(envelope, key) {
 }
 
 function encryptQueueState(value, key) {
-  if (!isQueueState(value)) throw new TypeError("Apollo Bulletin queue state must contain tasks and activity arrays");
-  return encryptSensitiveState(value, key, QUEUE_STATE_FORMAT);
+  if (!isQueueState(value)) throw new TypeError("Apollo Bulletin queue state must contain a tasks array");
+  return encryptSensitiveState(normalizeStoredQueueState(value), key, QUEUE_STATE_FORMAT);
 }
 
 function decryptQueueState(envelope, key) {
   const state = decryptSensitiveState(envelope, key, QUEUE_STATE_FORMAT, "queue state");
   if (!isQueueState(state)) throw new Error("Stored Apollo Bulletin queue state has an invalid shape");
-  return state;
+  return normalizeStoredQueueState(state);
 }
 
 export class TursoBulletinStore {
@@ -307,9 +311,10 @@ export class TursoBulletinStore {
       throw new Error("Stored Apollo Bulletin queue state has an invalid shape; refusing to reset it");
     }
     // Upgrade the existing task queue in place before exposing prompts or review capabilities.
-    await this.write(QUEUE_KEY, encryptQueueState(stored, this.#browserStateKey));
+    const normalized = normalizeStoredQueueState(stored);
+    await this.write(QUEUE_KEY, encryptQueueState(normalized, this.#browserStateKey));
     this.queueStateEncrypted = true;
-    return stored;
+    return normalized;
   }
 
   async saveQueue(state) {
