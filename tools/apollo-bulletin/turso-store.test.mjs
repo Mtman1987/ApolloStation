@@ -49,16 +49,68 @@ function memoryAdapter() {
 
 test("Turso Bulletin store restores queue and browser state through a new store instance", async () => {
   const adapter = memoryAdapter();
-  const first = new TursoBulletinStore({ url: "libsql://test.invalid", authToken: "test-only", adapter });
+  const browserStateKey = "node1-only-test-encryption-credential-with-high-entropy";
+  const first = new TursoBulletinStore({ url: "libsql://test.invalid", authToken: "test-only", browserStateKey, adapter });
   const queue = { tasks: [{ id: "task-1", status: "awaiting_review", nextRunAt: null }], activity: [{ event: "task-created" }] };
-  const browser = { cookies: [{ name: "test-cookie", value: "test-only" }], origins: [] };
+  const browser = { cookies: [{ name: "test-cookie", value: "private-cookie-value" }], origins: [] };
   await first.saveQueue(queue);
   await first.saveBrowserState(browser);
 
-  const restarted = new TursoBulletinStore({ url: "libsql://test.invalid", authToken: "test-only", adapter });
+  const restarted = new TursoBulletinStore({ url: "libsql://test.invalid", authToken: "test-only", browserStateKey, adapter });
   assert.deepEqual(await restarted.loadQueue(), queue);
   assert.deepEqual(await restarted.loadBrowserState(), browser);
+  assert.equal(first.browserStateEncrypted, true);
+  assert.equal(restarted.browserStateEncrypted, true);
+  const encryptedRow = adapter.rows.get("apollo-bulletin:chatgpt-browser-storage-state:v1");
+  assert.equal(encryptedRow.includes("private-cookie-value"), false, "browser cookies must never be stored as plaintext");
+  assert.equal(JSON.parse(encryptedRow).algorithm, "aes-256-gcm");
   assert.equal(adapter.creates, 4, "each store instance initializes both state and lease tables");
+});
+
+test("legacy plaintext browser state is encrypted in place before it is returned", async () => {
+  const adapter = memoryAdapter();
+  const browser = { cookies: [{ name:"session", value:"legacy-cookie-secret" }], origins: [] };
+  const key = "existing-node1-only-test-key-with-entropy";
+  adapter.rows.set("apollo-bulletin:chatgpt-browser-storage-state:v1", JSON.stringify(browser));
+  const store = new TursoBulletinStore({ url:"libsql://test.invalid", authToken:"test-only", browserStateKey:key, adapter });
+  assert.deepEqual(await store.loadBrowserState(), browser);
+  const saved = adapter.rows.get("apollo-bulletin:chatgpt-browser-storage-state:v1");
+  assert.equal(saved.includes("legacy-cookie-secret"), false);
+  assert.equal(JSON.parse(saved).format, "apollo-bulletin-browser-state");
+  assert.equal(store.browserStateEncrypted, true);
+});
+
+test("legacy plaintext browser state is never used when the Node 1 encryption credential is absent", async () => {
+  const adapter = memoryAdapter();
+  const browser = { cookies: [{ name:"session", value:"must-not-be-read" }], origins: [] };
+  const plaintext = JSON.stringify(browser);
+  adapter.rows.set("apollo-bulletin:chatgpt-browser-storage-state:v1", plaintext);
+  const store = new TursoBulletinStore({ url:"libsql://test.invalid", authToken:"test-only", adapter });
+  await assert.rejects(store.loadBrowserState(), /encryption is not configured/);
+  assert.equal(adapter.rows.get("apollo-bulletin:chatgpt-browser-storage-state:v1"), plaintext, "failure must not overwrite or clear the existing session");
+  await assert.rejects(store.saveBrowserState(browser), /refusing to persist a plaintext/);
+});
+
+test("encrypted browser state fails closed when the Node 1 encryption credential changes", async () => {
+  const adapter = memoryAdapter();
+  const state = { cookies: [{ name:"session", value:"encrypted-cookie" }], origins: [] };
+  const first = new TursoBulletinStore({ url:"libsql://test.invalid", authToken:"test-only", browserStateKey:"original-node1-encryption-key", adapter });
+  await first.saveBrowserState(state);
+  const restarted = new TursoBulletinStore({ url:"libsql://test.invalid", authToken:"test-only", browserStateKey:"different-node1-encryption-key", adapter });
+  await assert.rejects(restarted.loadBrowserState(), /could not be decrypted/);
+});
+
+test("environment store uses the existing Node 1-only DSH credential for browser-state encryption", () => {
+  const store = createTursoBulletinStoreFromEnvironment({
+    TURSO_DATABASE_URL:"libsql://test.invalid",
+    TURSO_AUTH_TOKEN:"existing-shared-runtime-writer",
+    DSH_TURSO_AUTH_TOKEN:"existing-node1-only-encryption-credential",
+  });
+  assert.ok(store instanceof TursoBulletinStore);
+  assert.equal(store.credentialSource, "TURSO_AUTH_TOKEN");
+  assert.equal(store.browserStateEncryptionConfigured, true);
+  assert.equal(store.browserStateEncryptionSource, "DSH_TURSO_AUTH_TOKEN");
+  assert.equal(Object.hasOwn(store, "browserStateKey"), true);
 });
 
 test("Turso Bulletin store health ping verifies the database round-trip", async () => {
