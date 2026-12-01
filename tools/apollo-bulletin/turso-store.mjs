@@ -5,7 +5,7 @@ const QUEUE_KEY = "apollo-bulletin:queue:v1";
 const BROWSER_KEY = "apollo-bulletin:chatgpt-browser-storage-state:v1";
 const BROWSER_STATE_FORMAT = "apollo-bulletin-browser-state";
 const BROWSER_STATE_VERSION = 1;
-const BROWSER_STATE_MAX_BYTES = 8 * 1024 * 1024;
+const BROWSER_STATE_MAX_BYTES = 16 * 1024 * 1024;
 
 function deriveBrowserStateKey(secret) {
   if (typeof secret !== "string" || !secret.trim()) return null;
