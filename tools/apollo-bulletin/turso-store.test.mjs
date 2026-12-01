@@ -163,6 +163,17 @@ test("Turso cron lease can be claimed after expiry", async () => {
   assert.equal(await second.acquireLease("hostless-cron", "worker-b", 2_000, 1_000), true);
 });
 
+test("shared and node-scoped Turso credentials are never reused as the browser-state encryption key", () => {
+  const store = createTursoBulletinStoreFromEnvironment({
+    TURSO_DATABASE_URL:"libsql://test.invalid",
+    TURSO_AUTH_TOKEN:"shared-runtime-writer-token",
+    NODE1_TURSO_AUTH_TOKEN:"node1-database-token",
+  });
+  assert.ok(store instanceof TursoBulletinStore);
+  assert.equal(store.browserStateEncryptionConfigured, false);
+  assert.equal(store.browserStateEncryptionSource, null);
+});
+
 test("Turso Bulletin store is created only when an existing database URL and token are present", () => {
   assert.equal(createTursoBulletinStoreFromEnvironment({}), null);
   const store = createTursoBulletinStoreFromEnvironment({ TURSO_DATABASE_URL: "libsql://test.invalid", NODE1_TURSO_AUTH_TOKEN: "node-scoped-test-token" });
