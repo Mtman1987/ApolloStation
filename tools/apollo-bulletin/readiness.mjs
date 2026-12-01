@@ -19,8 +19,9 @@ export function createReadinessProbeCache({ now = () => Date.now(), ttlMs = 10_0
   };
 }
 
-export function readinessStatus({ browserRequired = false, browserStarted = false, browserSessionReady = browserStarted, persistenceRequired = false, persistenceAvailable = false, cronRequired = false, cronAuthConfigured = false, cronExecutionConfirmed = false, dispatcherLeaseRequired = false, dispatcherLeaseAvailable = false, taskControlPersistenceRequired = false, taskControlPersistenceReady = false } = {}) {
-  const ready = (!browserRequired || browserSessionReady) && (!persistenceRequired || persistenceAvailable) && (!cronRequired || (cronAuthConfigured && cronExecutionConfirmed)) && (!dispatcherLeaseRequired || dispatcherLeaseAvailable) && (!taskControlPersistenceRequired || taskControlPersistenceReady);
+export function readinessStatus({ browserRequired = false, browserStarted = false, browserSessionReady = browserStarted, browserStateEncryptionConfigured = false, browserStateEncrypted = false, persistenceRequired = false, persistenceAvailable = false, cronRequired = false, cronAuthConfigured = false, cronExecutionConfirmed = false, dispatcherLeaseRequired = false, dispatcherLeaseAvailable = false, taskControlPersistenceRequired = false, taskControlPersistenceReady = false } = {}) {
+  const browserStateEncryptionReady = !browserRequired || (browserStateEncryptionConfigured && browserStateEncrypted);
+  const ready = browserStateEncryptionReady && (!browserRequired || browserSessionReady) && (!persistenceRequired || persistenceAvailable) && (!cronRequired || (cronAuthConfigured && cronExecutionConfirmed)) && (!dispatcherLeaseRequired || dispatcherLeaseAvailable) && (!taskControlPersistenceRequired || taskControlPersistenceReady);
   return { ready, statusCode: ready ? 200 : 503 };
 }
 
@@ -54,6 +55,8 @@ export function isBulletinInfrastructureReady(payload) {
   return payload.browserRequired === true &&
     browserUsable &&
     payload.browserHealthy === true &&
+    payload.browserStateEncryptionConfigured === true &&
+    payload.browserStateEncrypted === true &&
     payload.browserSessionPersisted === true &&
     payload.persistenceRequired === true &&
     payload.persistenceAvailable === true &&
