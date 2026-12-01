@@ -12,7 +12,7 @@ test("readiness requires configured persistence when policy requires it", () => 
   assert.deepEqual(readinessStatus({ browserRequired: false, browserStarted: true, persistenceRequired: true, persistenceAvailable: false }), { ready: false, statusCode: 503 });
 });
 test("readiness passes when required dependencies are present", () => {
-  assert.deepEqual(readinessStatus({ browserRequired: true, browserStarted: true, browserStateEncryptionConfigured:true, browserStateEncrypted:true, persistenceRequired: true, persistenceAvailable: true }), { ready: true, statusCode: 200 });
+  assert.deepEqual(readinessStatus({ browserRequired: true, browserStarted: true, browserStateEncryptionConfigured:true, browserStateEncrypted:true, queueStateEncrypted:true, persistenceRequired: true, persistenceAvailable: true }), { ready: true, statusCode: 200 });
 });
 test("production root readiness requires both Turso identity hydrate and write-back", () => {
   const base = {
@@ -40,7 +40,7 @@ test("production root readiness requires both Turso identity hydrate and write-b
   assert.equal(isReadinessResponseReady("/health/ready", { live: true, state: "degraded", storage: { ready: true } }), true, "non-production or legacy health payloads retain the base contract");
 });
 test("readiness requires configured Hostless cron authentication and persisted execution proof", () => {
-  const base = { browserRequired: true, browserStarted: true, browserStateEncryptionConfigured:true, browserStateEncrypted:true, persistenceRequired: true, persistenceAvailable: true, cronRequired: true, dispatcherLeaseRequired: true };
+  const base = { browserRequired: true, browserStarted: true, browserStateEncryptionConfigured:true, browserStateEncrypted:true, queueStateEncrypted:true, persistenceRequired: true, persistenceAvailable: true, cronRequired: true, dispatcherLeaseRequired: true };
   assert.deepEqual(readinessStatus({ ...base, cronAuthConfigured: false, cronExecutionConfirmed: false, dispatcherLeaseAvailable: false }), { ready: false, statusCode: 503 });
   assert.deepEqual(readinessStatus({ ...base, cronAuthConfigured: true, cronExecutionConfirmed: false, dispatcherLeaseAvailable: true }), { ready: false, statusCode: 503 });
   assert.deepEqual(readinessStatus({ ...base, cronAuthConfigured: true, cronExecutionConfirmed: true, dispatcherLeaseAvailable: false }), { ready: false, statusCode: 503 });
@@ -53,32 +53,34 @@ test("release readiness requires the Bulletin boolean contract", () => {
 });
 
 test("readiness requires persistent review and pause/stop signal support when Turso is required", () => {
-  const base = { browserRequired: true, browserStarted: true, browserStateEncryptionConfigured:true, browserStateEncrypted:true, persistenceRequired: true, persistenceAvailable: true, cronRequired: true, cronAuthConfigured: true, cronExecutionConfirmed: true, dispatcherLeaseRequired: true, dispatcherLeaseAvailable: true, taskControlPersistenceRequired: true };
+  const base = { browserRequired: true, browserStarted: true, browserStateEncryptionConfigured:true, browserStateEncrypted:true, queueStateEncrypted:true, persistenceRequired: true, persistenceAvailable: true, cronRequired: true, cronAuthConfigured: true, cronExecutionConfirmed: true, dispatcherLeaseRequired: true, dispatcherLeaseAvailable: true, taskControlPersistenceRequired: true };
   assert.deepEqual(readinessStatus({ ...base, taskControlPersistenceReady: false }), { ready: false, statusCode: 503 });
   assert.deepEqual(readinessStatus({ ...base, taskControlPersistenceReady: true }), { ready: true, statusCode: 200 });
 });
 
 test("required browser readiness fails closed unless its Turso session state is encrypted", () => {
-  const base = { browserRequired:true, browserStarted:true, browserSessionReady:true, persistenceRequired:true, persistenceAvailable:true };
+  const base = { browserRequired:true, browserStarted:true, browserSessionReady:true, browserStateEncryptionConfigured:true, browserStateEncrypted:true, queueStateEncrypted:true, persistenceRequired:true, persistenceAvailable:true };
   assert.deepEqual(readinessStatus(base), { ready:false, statusCode:503 });
   assert.deepEqual(readinessStatus({ ...base, browserStateEncryptionConfigured:true, browserStateEncrypted:false }), { ready:false, statusCode:503 });
-  assert.deepEqual(readinessStatus({ ...base, browserStateEncryptionConfigured:true, browserStateEncrypted:true }), { ready:true, statusCode:200 });
+  assert.deepEqual(readinessStatus({ ...base, browserStateEncryptionConfigured:true, browserStateEncrypted:true, queueStateEncrypted:false }), { ready:false, statusCode:503 });
+  assert.deepEqual(readinessStatus({ ...base, browserStateEncryptionConfigured:true, browserStateEncrypted:true, queueStateEncrypted:true }), { ready:true, statusCode:200 });
 });
 
 test("required browser readiness waits for a signed-in persisted ChatGPT session", () => {
-  const dependencies = { browserRequired: true, browserStarted: true, browserStateEncryptionConfigured:true, browserStateEncrypted:true, persistenceRequired: true, persistenceAvailable: true, cronRequired: true, cronAuthConfigured: true, cronExecutionConfirmed: true, dispatcherLeaseRequired: true, dispatcherLeaseAvailable: true, taskControlPersistenceRequired: true, taskControlPersistenceReady: true };
+  const dependencies = { browserRequired: true, browserStarted: true, browserStateEncryptionConfigured:true, browserStateEncrypted:true, queueStateEncrypted:true, persistenceRequired: true, persistenceAvailable: true, cronRequired: true, cronAuthConfigured: true, cronExecutionConfirmed: true, dispatcherLeaseRequired: true, dispatcherLeaseAvailable: true, taskControlPersistenceRequired: true, taskControlPersistenceReady: true };
   assert.deepEqual(readinessStatus({ ...dependencies, browserSessionReady: false }), { ready: false, statusCode: 503 });
   assert.deepEqual(readinessStatus({ ...dependencies, browserSessionReady: true }), { ready: true, statusCode: 200 });
 });
 
 test("deployment infrastructure can be healthy while owner ChatGPT login is pending", () => {
-  const infrastructure = { browserRequired:true, browserHealthy:true, browserStateEncryptionConfigured:true, browserStateEncrypted:true, browserSessionPersisted:true, persistenceRequired:true, persistenceAvailable:true, persistenceReachable:true, cronRequired:true, cronAuthConfigured:true, cronExecutionConfirmed:true, dispatcherLeaseRequired:true, dispatcherLeaseConfigured:true, dispatcherLeaseAvailable:true, taskControlPersistenceRequired:true, taskControlPersistenceReady:true, ownerAuthorizationPolicy:"platform-owner-session" };
+  const infrastructure = { browserRequired:true, browserHealthy:true, browserStateEncryptionConfigured:true, browserStateEncrypted:true, queueStateEncrypted:true, browserSessionPersisted:true, persistenceRequired:true, persistenceAvailable:true, persistenceReachable:true, cronRequired:true, cronAuthConfigured:true, cronExecutionConfirmed:true, dispatcherLeaseRequired:true, dispatcherLeaseConfigured:true, dispatcherLeaseAvailable:true, taskControlPersistenceRequired:true, taskControlPersistenceReady:true, ownerAuthorizationPolicy:"platform-owner-session" };
   assert.equal(isBulletinInfrastructureReady({ ...infrastructure, browserSessionReady:false, browserLoginRequired:true }), true);
   assert.equal(isBulletinInfrastructureReady({ ...infrastructure, browserSessionReady:false, browserLoginRequired:false }), false);
   assert.equal(isBulletinInfrastructureReady({ ...infrastructure, browserSessionReady:true, browserLoginRequired:false }), true);
   assert.equal(isBulletinInfrastructureReady({ ...infrastructure, browserSessionReady:true, browserLoginRequired:false, browserSessionPersisted:false }), false);
   assert.equal(isBulletinInfrastructureReady({ ...infrastructure, browserStateEncryptionConfigured:false }), false);
   assert.equal(isBulletinInfrastructureReady({ ...infrastructure, browserStateEncrypted:false }), false);
+  assert.equal(isBulletinInfrastructureReady({ ...infrastructure, queueStateEncrypted:false }), false);
 });
 
 test("cron execution proof stays fresh during a leased long-running tick", async () => {
@@ -95,7 +97,7 @@ test("cron execution proof stays fresh during a leased long-running tick", async
 });
 
 test("Bulletin deployment readiness fails closed when the owner-session policy or required persistence flags are absent", () => {
-  const base = { browserRequired:true, browserHealthy:true, browserStateEncryptionConfigured:true, browserStateEncrypted:true, browserSessionPersisted:true, browserSessionReady:true, browserLoginRequired:false, persistenceRequired:true, persistenceAvailable:true, persistenceReachable:true, cronRequired:true, cronAuthConfigured:true, cronExecutionConfirmed:true, dispatcherLeaseRequired:true, dispatcherLeaseConfigured:true, dispatcherLeaseAvailable:true, taskControlPersistenceRequired:true, taskControlPersistenceReady:true, ownerAuthorizationPolicy:"platform-owner-session" };
+  const base = { browserRequired:true, browserHealthy:true, browserStateEncryptionConfigured:true, browserStateEncrypted:true, queueStateEncrypted:true, browserSessionPersisted:true, browserSessionReady:true, browserLoginRequired:false, persistenceRequired:true, persistenceAvailable:true, persistenceReachable:true, cronRequired:true, cronAuthConfigured:true, cronExecutionConfirmed:true, dispatcherLeaseRequired:true, dispatcherLeaseConfigured:true, dispatcherLeaseAvailable:true, taskControlPersistenceRequired:true, taskControlPersistenceReady:true, ownerAuthorizationPolicy:"platform-owner-session" };
   assert.equal(isBulletinInfrastructureReady(base), true);
   assert.equal(isBulletinInfrastructureReady({ ...base, ownerAuthorizationPolicy:"none" }), false);
   assert.equal(isBulletinInfrastructureReady({ ...base, persistenceAvailable:false }), false);
