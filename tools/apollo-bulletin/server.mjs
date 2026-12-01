@@ -743,6 +743,7 @@ export function createBulletinServer({ statePath = process.env.APOLLO_BULLETIN_S
         const browserHealthy = Boolean(browserStatus?.healthy);
         const browserStateEncryptionConfigured = persistence?.browserStateEncryptionConfigured === true;
         const browserStateEncrypted = persistence?.browserStateEncrypted === true;
+        const queueStateEncrypted = persistence?.queueStateEncrypted === true;
         const browserSessionPersisted = Boolean(browserStatus?.sessionPersistenceReady && (!persistenceRequired || (browserStateEncryptionConfigured && browserStateEncrypted)));
         const browserInfrastructureReady = browserHealthy && browserSessionPersisted;
         const browserSessionReady = Boolean(browserInfrastructureReady && !browserStatus?.loginRequired);
@@ -779,7 +780,7 @@ export function createBulletinServer({ statePath = process.env.APOLLO_BULLETIN_S
           dispatcherLeaseAvailable = probes.dispatcherLeaseAvailable;
         }
         const readiness = readinessStatus({
-          browserRequired, browserStarted: browserInfrastructureReady, browserSessionReady, browserStateEncryptionConfigured, browserStateEncrypted, persistenceRequired, persistenceAvailable,
+          browserRequired, browserStarted: browserInfrastructureReady, browserSessionReady, browserStateEncryptionConfigured, browserStateEncrypted, queueStateEncrypted, persistenceRequired, persistenceAvailable,
           cronRequired, cronAuthConfigured, cronExecutionConfirmed,
           dispatcherLeaseRequired: cronRequired, dispatcherLeaseAvailable,
           taskControlPersistenceRequired: cronRequired, taskControlPersistenceReady,
@@ -792,7 +793,7 @@ export function createBulletinServer({ statePath = process.env.APOLLO_BULLETIN_S
         };
         return send(readiness.statusCode, {
           ready: readiness.ready, browser: browserWorker ? (browserSessionReady ? "chromium-session-ready" : browserInfrastructureReady && browserStatus?.loginRequired ? "chromium-login-required" : browserHealthy && !browserSessionPersisted ? "chromium-session-persistence-not-ready" : "browser-not-ready") : "browser-not-started",
-          browserRequired, browserHealthy, browserStateEncryptionConfigured, browserStateEncrypted,
+          browserRequired, browserHealthy, browserStateEncryptionConfigured, browserStateEncrypted, queueStateEncrypted,
           browserStateEncryptionAlgorithm: browserStateEncryptionConfigured ? "aes-256-gcm" : null,
           browserStateEncryptionSource: persistence?.browserStateEncryptionSource || null,
           browserSessionPersisted, browserSessionPersistedAt: browserStatus?.lastSessionPersistedAt ?? null,
