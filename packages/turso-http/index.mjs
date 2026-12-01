@@ -99,10 +99,12 @@ export class TursoHttpAdapter {
     } catch (error) {
       if (controller.signal.aborted) {
         const timeoutError = new Error(`Turso request timed out after ${this.requestTimeoutMs}ms`);
-        timeoutError.cause = error;
         throw timeoutError;
       }
-      throw error;
+      const originalMessage = error instanceof Error ? error.message : String(error);
+      const safeMessage = safeTursoError(originalMessage, this.authToken);
+      if (safeMessage === originalMessage) throw error;
+      throw new Error(safeMessage);
     } finally {
       clearTimeout(timer);
     }
