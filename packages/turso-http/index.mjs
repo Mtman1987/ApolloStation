@@ -38,7 +38,7 @@ function statementRequest({ sql, args = [], wantRows = false }) {
 function safeTursoError(message, authToken) {
   let value = String(message ?? "unknown error");
   if (authToken) value = value.split(authToken).join("[redacted]");
-  return value.replace(/Bearer\\s+\\S+/gi, "Bearer [redacted]").slice(0, 500);
+  return value.replace(/Bearer\s+\S+/gi, "Bearer [redacted]").slice(0, 500);
 }
 function decodeStatementResult(item, authToken) {
   if (item?.type !== "ok") throw new Error(`Turso SQL error: ${safeTursoError(item?.error?.message, authToken)}`);
