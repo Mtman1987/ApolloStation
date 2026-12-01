@@ -60,7 +60,7 @@ function decryptBrowserState(envelope, key) {
     if (!isBrowserStorageState(state)) throw new Error("invalid Playwright storage-state shape");
     return state;
   } catch {
-    throw new Error("Stored Apollo Bulletin browser session could not be decrypted; restore the existing Node 1 encryption credential or sign in again after resetting the session");
+    throw new Error("Stored Apollo Bulletin browser session could not be decrypted; restore the previous Node 1 encryption credential before attempting session recovery");
   }
 }
 
