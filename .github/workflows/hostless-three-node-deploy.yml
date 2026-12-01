@@ -344,8 +344,20 @@ jobs:
           }
           console.log(JSON.stringify({ sharedDatabaseEndpoint: true, nodes: results }));
           NODE
+      - name: Detect existing writable shared Turso token
+        id: turso-write-token
+        if: ${{ matrix.node == 'node1' && needs.detect-deploy-targets.outputs.node1_requires_turso == 'true' }}
+        shell: bash
+        env:
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+        run: |
+          if [[ -n "$TURSO_AUTH_TOKEN" ]]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Verify live Bulletin Turso persistence and exclusive dispatcher leases
-        if: ${{ matrix.node == 'node1' && needs.detect-deploy-targets.outputs.node1_requires_turso == 'true' && secrets.TURSO_AUTH_TOKEN != '' }}
+        if: ${{ matrix.node == 'node1' && needs.detect-deploy-targets.outputs.node1_requires_turso == 'true' && steps.turso-write-token.outputs.available == 'true' }}
         env:
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL || vars.TURSO_DATABASE_URL || 'libsql://apollo-persistence-spike-mtman1987.aws-us-east-1.turso.io' }}
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
