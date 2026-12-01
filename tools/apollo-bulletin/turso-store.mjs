@@ -122,8 +122,13 @@ export class TursoBulletinStore {
       true,
     );
     if (!result.rows.length) return null;
-    try { return JSON.parse(String(result.rows[0][0])); }
-    catch { throw new Error("Stored Apollo Bulletin state is invalid JSON; refusing to reset it"); }
+    try {
+      const value = JSON.parse(String(result.rows[0][0]));
+      if (value === null) throw new Error("null state");
+      return value;
+    } catch {
+      throw new Error("Stored Apollo Bulletin state is invalid JSON or null; refusing to reset it");
+    }
   }
 
   async write(key, value) {
