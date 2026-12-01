@@ -513,7 +513,7 @@ test("cron recovery refuses to overwrite a previously populated queue when its d
   }
 });
 
-test("review link holds a due scheduled task before any ChatGPT dispatch", async () => {
+test("review GET stays read-only and explicit confirmation holds a due task before ChatGPT dispatch", async () => {
   const keys=["APOLLO_BULLETIN_USE_HOSTLESS_CRON","APOLLO_BULLETIN_CRON_TOKEN","APOLLO_BULLETIN_ENABLE_BROWSER"];
   const previous=Object.fromEntries(keys.map(key=>[key,process.env[key]]));
   process.env.APOLLO_BULLETIN_USE_HOSTLESS_CRON="1";
@@ -537,8 +537,15 @@ test("review link holds a due scheduled task before any ChatGPT dispatch", async
     persisted.tasks[0].status="scheduled";
     persisted.tasks[0].nextRunAt=Date.now()-1000;
     const reviewPath=new URL(task.reviewUrl).pathname.replace(/^\/bulletin/,"");
-    const review=await fetch(origin+reviewPath);
+    const preview=await fetch(origin+reviewPath);
+    assert.equal(preview.status,200);
+    assert.match(await preview.text(),/Opening this link is read-only/);
+    assert.equal(reviewSignals.size,0,"link previews must not enqueue a review signal");
+    assert.equal(persisted.tasks[0].status,"scheduled","a GET must not hold a due task");
+    const review=await fetch(origin+reviewPath,{method:"POST"});
     assert.equal(review.status,200);
+    assert.match(await review.text(),/Owner review request queued/);
+    assert.equal(reviewSignals.size,1,"explicit POST confirmation queues the one-shot signal");
     const wake=await fetch(origin+"/api/cron/tick",{method:"POST",headers:{authorization:"Bearer cron-review-before-send-test"}});
     assert.equal(wake.status,202);
     for(let i=0;i<100&&persisted?.cron?.status!=="completed";i++)await new Promise(resolve=>setTimeout(resolve,20));
@@ -621,7 +628,7 @@ test("stop requested during a cycle takes precedence over its completion marker"
   }
 });
 
-test("review link opened during a simulator cycle pauses it after that cycle", async () => {
+test("explicit review confirmation during a simulator cycle pauses it after that cycle", async () => {
   const keys=["APOLLO_BULLETIN_USE_HOSTLESS_CRON","APOLLO_BULLETIN_ENABLE_BROWSER"];
   const previous=Object.fromEntries(keys.map(key=>[key,process.env[key]]));
   process.env.APOLLO_BULLETIN_USE_HOSTLESS_CRON="1";
@@ -638,8 +645,14 @@ test("review link opened during a simulator cycle pauses it after that cycle", a
   const app=createBulletinServer({port:0,store,dispatch:async task=>{
     dispatchCalls++;
     const path=new URL(task.reviewUrl).pathname.replace(/^\/bulletin/,"");
-    const review=await fetch(origin+path);
-    assert.equal(review.status,200);await review.text();
+    const preview=await fetch(origin+path);
+    assert.equal(preview.status,200);
+    assert.match(await preview.text(),/Opening this link is read-only/);
+    assert.equal(reviewSignals.size,0,"opening the link is not owner confirmation");
+    const confirmed=await fetch(origin+path,{method:"POST"});
+    assert.equal(confirmed.status,200);
+    assert.match(await confirmed.text(),/Owner review request queued/);
+    assert.equal(reviewSignals.size,1,"the explicit POST is the one-shot review request");
     return{submitted:true,receipt:{reply:"simulated cycle complete"}};
   }});
   try{
