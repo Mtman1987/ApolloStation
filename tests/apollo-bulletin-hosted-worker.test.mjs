@@ -149,6 +149,7 @@ test("Hostless cron endpoint is authenticated and wakes one due task per tick", 
     async saveBrowserState() {},
     async ping() { return true; },
     async checkSignalPersistence() { return true; },
+    async checkDispatcherLease() { return true; },
     async acquireLease(key, ownerId, at, ttlMs) {
       const current = leases.get(key);
       if (current && current.expiresAt > at && current.ownerId !== ownerId) return false;
@@ -178,6 +179,8 @@ test("Hostless cron endpoint is authenticated and wakes one due task per tick", 
     const firstActivity = await (await fetch("http://127.0.0.1:" + address.port + "/api/tasks")).json();
     assert.ok(firstActivity.activity.some(item => item.event === "hostless-cron-tick-started"));
     assert.ok(firstActivity.activity.some(item => item.event === "hostless-cron-tick-completed"));
+    for (let attempt = 0; attempt < 30 && persisted.cron?.status !== "completed"; attempt++) await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(persisted.cron?.status, "completed", "readiness is checked only after the completed tick has been durably saved");
     const readiness = await (await fetch("http://127.0.0.1:" + address.port + "/health/ready")).json();
     assert.equal(readiness.ready, true);
     assert.equal(readiness.cronExecutionConfirmed, true);
