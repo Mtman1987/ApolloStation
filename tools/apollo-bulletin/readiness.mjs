@@ -20,7 +20,8 @@ export function createReadinessProbeCache({ now = () => Date.now(), ttlMs = 10_0
 }
 
 export function readinessStatus({ browserRequired = false, browserStarted = false, browserSessionReady = browserStarted, persistenceRequired = false, persistenceAvailable = false, cronRequired = false, cronAuthConfigured = false, cronExecutionConfirmed = false, dispatcherLeaseRequired = false, dispatcherLeaseAvailable = false, taskControlPersistenceRequired = false, taskControlPersistenceReady = false } = {}) {
-  const ready = (!browserRequired || browserSessionReady) && (!persistenceRequired || persistenceAvailable) && (!cronRequired || (cronAuthConfigured && cronExecutionConfirmed)) && (!dispatcherLeaseRequired || dispatcherLeaseAvailable) && (!taskControlPersistenceRequired || taskControlPersistenceReady);
+  // Deployment readiness means Chromium is healthy and its state can be persisted. ChatGPT sign-in is an owner action and is reported separately by browserSessionReady/browserLoginRequired.
+  const ready = (!browserRequired || browserStarted) && (!persistenceRequired || persistenceAvailable) && (!cronRequired || (cronAuthConfigured && cronExecutionConfirmed)) && (!dispatcherLeaseRequired || dispatcherLeaseAvailable) && (!taskControlPersistenceRequired || taskControlPersistenceReady);
   return { ready, statusCode: ready ? 200 : 503 };
 }
 
