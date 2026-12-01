@@ -30,10 +30,7 @@ function normalizeQueueState(value) {
 }
 function createReviewMarker() { return "APOLLO_BULLETIN_REVIEW_" + randomUUID().replaceAll("-", "").slice(0, 16); }
 function reviewMarkerInstruction(task) {
-  const ownerLink = task.reviewUrl
-    ? "The owner can open this review URL from Bulletin: " + task.reviewUrl
-    : "The owner can use the Review Requests tab in Bulletin.";
-  return "If owner review is needed, do not navigate away from this conversation. Include this exact marker alone on its own line and stop: " + task.reviewMarker + ". " + ownerLink;
+  return "If owner review is needed, do not navigate away from this conversation. Include this exact marker alone on its own line and stop: " + task.reviewMarker + ". The owner can open the task's Review URL from Apollo Bulletin; do not reproduce or navigate to the capability URL.";
 }
 function ensureReviewMarker(task) {
   if (!task || typeof task !== "object") return false;
@@ -167,7 +164,7 @@ export function createBulletinServer({ statePath = process.env.APOLLO_BULLETIN_S
     }
   }
   function publicTask(task) { const { prompt, basePrompt, completionMarker, reviewMarker, reviewKey, reviewRequested, ...visible } = task; return visible; }
-  function continuationPromptFor(task) { return "Continue the existing task in this exact conversation. Read the prior work, current TODO/checkpoint, and handoff. Resume from the first unfinished step; do not repeat completed work. Keep the handoff current and validate changes. If genuinely complete, include this exact marker alone on its own line: " + task.completionMarker + ". If owner review is needed, do not navigate away from this conversation. Include this exact marker alone on its own line and stop: " + task.reviewMarker + ". The owner can open this review URL from Bulletin: " + task.reviewUrl; }
+  function continuationPromptFor(task) { return "Continue the existing task in this exact conversation. Read the prior work, current TODO/checkpoint, and handoff. Resume from the first unfinished step; do not repeat completed work. Keep the handoff current and validate changes. If genuinely complete, include this exact marker alone on its own line: " + task.completionMarker + ". If owner review is needed, do not navigate away from this conversation. Include this exact marker alone on its own line and stop: " + task.reviewMarker + ". The owner can open the task's Review URL from Apollo Bulletin; do not reproduce or navigate to the capability URL."; }
   function log(event, taskId, detail) { state.activity.push({ at: now(), event, taskId, ...(detail ? { detail } : {}) }); state.activity = state.activity.slice(-300); }
   async function withQueueMutation(mutator) {
     let releaseMutation;
@@ -626,7 +623,7 @@ export function createBulletinServer({ statePath = process.env.APOLLO_BULLETIN_S
         const maxCycles = Number(input.maxCycles ?? 8); if (!Number.isInteger(maxCycles) || maxCycles < 1 || maxCycles > 100) return send(400, { error: "Max cycles must be a whole number from 1 to 100" });
         const completionMarker = "APOLLO_BULLETIN_COMPLETE_" + randomUUID().replaceAll("-", "").slice(0, 16);
         const reviewMarker = createReviewMarker();
-        const basePrompt = input.prompt.trim() + "\n\nAPOLLO BULLETIN HANDOFF: Keep the task documentation, TODO/checkpoint, and handoff current. Report completed work, remaining work, validation evidence, and blockers. Do not claim completion without updating the handoff. If owner review is needed, do not navigate away from this conversation. Include this exact marker alone on its own line and stop: " + reviewMarker + ". The owner can open this review URL from Bulletin: " + reviewUrl + "\n\nWhen (and only when) the requested work is genuinely complete, include this exact marker alone on its own line: " + completionMarker;
+        const basePrompt = input.prompt.trim() + "\n\nAPOLLO BULLETIN HANDOFF: Keep the task documentation, TODO/checkpoint, and handoff current. Report completed work, remaining work, validation evidence, and blockers. Do not claim completion without updating the handoff. If owner review is needed, do not navigate away from this conversation. Include this exact marker alone on its own line and stop: " + reviewMarker + ". The owner can open the task's Review URL from Apollo Bulletin; do not reproduce or navigate to the capability URL.\n\nWhen (and only when) the requested work is genuinely complete, include this exact marker alone on its own line: " + completionMarker;
         const publicOrigin = process.env.APOLLO_BULLETIN_PUBLIC_URL || "https://apollo-node-1.hostless.app"; const task = { id, name: input.name.trim(), basePrompt, completionMarker, reviewMarker, maxCycles, cycles: 0, prompt: basePrompt, conversationUrl: destination === "test-simulator" ? publicOrigin + "/bulletin/fake-chatgpt" : conversationUrl, schedule, scheduleLabel: scheduleLabel(schedule), destination, status: schedule.type === "manual" ? "paused" : "scheduled", nextRunAt: runAt, createdAt: now(), reviewUrl, lastEvent: "Created" };
         task.reviewKey = reviewKey; const mutation = await withQueueMutation(() => { state.tasks.push(task); log("task-created", task.id); return { status: 201, body: { task: publicTask(task) } }; }); if (mutation.busy) return send(503, { error: "Bulletin queue is busy; retry shortly" }); return send(mutation.result.status, mutation.result.body);
       }
