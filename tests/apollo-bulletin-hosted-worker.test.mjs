@@ -44,6 +44,11 @@ test("Bulletin requires the exact conversation URL for real ChatGPT tasks", asyn
     assert.equal(task.basePrompt, undefined, "task API should not expose the original prompt separately");
     assert.equal(task.completionMarker, undefined, "task API should not expose the completion token");
     assert.equal(task.reviewKey, undefined, "task API should not expose the review secret");
+    assert.match(task.reviewUrl, /^https:\/\/apollo-node-1\.hostless\.app\/bulletin\/review\//);
+    const saved = JSON.parse(await readFile(join(directory, "state.json"), "utf8"));
+    assert.ok(saved.tasks[0].reviewUrl, "the owner capability remains available in Bulletin state");
+    assert.doesNotMatch(saved.tasks[0].prompt, /\/bulletin\/review\//, "the bearer review URL must not be sent to ChatGPT");
+    assert.doesNotMatch(saved.tasks[0].basePrompt, /\/bulletin\/review\//, "continuation prompts must not leak the bearer review URL");
   } finally {
     await app.close();
     await rm(directory, { recursive: true, force: true });
