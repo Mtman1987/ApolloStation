@@ -9,6 +9,7 @@ export class TursoBulletinStore {
     this.adapter = adapter;
     this.ready = false;
     this.leaseProbePromise = null;
+    this.leaseProbeId = randomUUID();
   }
 
   async initialize() {
@@ -79,7 +80,7 @@ export class TursoBulletinStore {
   async checkDispatcherLease() {
     if (this.leaseProbePromise) return this.leaseProbePromise;
     this.leaseProbePromise = (async () => {
-      const key = "apollo-bulletin-readiness-probe:" + process.pid;
+      const key = "apollo-bulletin-readiness-probe:" + this.leaseProbeId;
       const ownerId = "readiness:" + randomUUID();
       const acquired = await this.acquireLease(key, ownerId, Date.now(), 15_000);
       if (!acquired) return false;
