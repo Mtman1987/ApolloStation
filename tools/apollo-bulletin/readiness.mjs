@@ -19,8 +19,8 @@ export function createReadinessProbeCache({ now = () => Date.now(), ttlMs = 10_0
   };
 }
 
-export function readinessStatus({ browserRequired = false, browserStarted = false, browserSessionReady = browserStarted, browserStateEncryptionConfigured = false, browserStateEncrypted = false, persistenceRequired = false, persistenceAvailable = false, cronRequired = false, cronAuthConfigured = false, cronExecutionConfirmed = false, dispatcherLeaseRequired = false, dispatcherLeaseAvailable = false, taskControlPersistenceRequired = false, taskControlPersistenceReady = false } = {}) {
-  const browserStateEncryptionReady = !browserRequired || !persistenceRequired || (browserStateEncryptionConfigured && browserStateEncrypted);
+export function readinessStatus({ browserRequired = false, browserStarted = false, browserSessionReady = browserStarted, browserStateEncryptionConfigured = false, browserStateEncrypted = false, queueStateEncrypted = false, persistenceRequired = false, persistenceAvailable = false, cronRequired = false, cronAuthConfigured = false, cronExecutionConfirmed = false, dispatcherLeaseRequired = false, dispatcherLeaseAvailable = false, taskControlPersistenceRequired = false, taskControlPersistenceReady = false } = {}) {
+  const browserStateEncryptionReady = !browserRequired || !persistenceRequired || (browserStateEncryptionConfigured && browserStateEncrypted && queueStateEncrypted);
   const ready = browserStateEncryptionReady && (!browserRequired || browserSessionReady) && (!persistenceRequired || persistenceAvailable) && (!cronRequired || (cronAuthConfigured && cronExecutionConfirmed)) && (!dispatcherLeaseRequired || dispatcherLeaseAvailable) && (!taskControlPersistenceRequired || taskControlPersistenceReady);
   return { ready, statusCode: ready ? 200 : 503 };
 }
@@ -57,6 +57,7 @@ export function isBulletinInfrastructureReady(payload) {
     payload.browserHealthy === true &&
     payload.browserStateEncryptionConfigured === true &&
     payload.browserStateEncrypted === true &&
+    payload.queueStateEncrypted === true &&
     payload.browserSessionPersisted === true &&
     payload.persistenceRequired === true &&
     payload.persistenceAvailable === true &&
