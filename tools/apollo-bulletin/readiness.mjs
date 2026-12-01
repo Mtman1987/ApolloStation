@@ -20,7 +20,7 @@ export function createReadinessProbeCache({ now = () => Date.now(), ttlMs = 10_0
 }
 
 export function readinessStatus({ browserRequired = false, browserStarted = false, browserSessionReady = browserStarted, browserStateEncryptionConfigured = false, browserStateEncrypted = false, persistenceRequired = false, persistenceAvailable = false, cronRequired = false, cronAuthConfigured = false, cronExecutionConfirmed = false, dispatcherLeaseRequired = false, dispatcherLeaseAvailable = false, taskControlPersistenceRequired = false, taskControlPersistenceReady = false } = {}) {
-  const browserStateEncryptionReady = !browserRequired || (browserStateEncryptionConfigured && browserStateEncrypted);
+  const browserStateEncryptionReady = !browserRequired || !persistenceRequired || (browserStateEncryptionConfigured && browserStateEncrypted);
   const ready = browserStateEncryptionReady && (!browserRequired || browserSessionReady) && (!persistenceRequired || persistenceAvailable) && (!cronRequired || (cronAuthConfigured && cronExecutionConfirmed)) && (!dispatcherLeaseRequired || dispatcherLeaseAvailable) && (!taskControlPersistenceRequired || taskControlPersistenceReady);
   return { ready, statusCode: ready ? 200 : 503 };
 }
