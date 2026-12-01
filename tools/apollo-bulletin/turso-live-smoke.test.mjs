@@ -4,7 +4,8 @@ import { randomUUID } from "node:crypto";
 import { TursoBulletinStore } from "./turso-store.mjs";
 
 const url = process.env.TURSO_DATABASE_URL;
-const authToken = process.env.TURSO_AUTH_TOKEN || process.env.NODE1_TURSO_AUTH_TOKEN;
+// Only use the existing shared writable token; node-scoped GitHub tokens are read-only.
+const authToken = process.env.TURSO_AUTH_TOKEN;
 const enabled = Boolean(url && authToken && process.env.APOLLO_TURSO_LIVE_TEST === "1");
 
 function safeFailure(error) {
