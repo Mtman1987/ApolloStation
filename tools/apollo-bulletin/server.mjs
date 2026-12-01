@@ -743,7 +743,7 @@ export function createBulletinServer({ statePath = process.env.APOLLO_BULLETIN_S
         const browserHealthy = Boolean(browserStatus?.healthy);
         const browserStateEncryptionConfigured = persistence?.browserStateEncryptionConfigured === true;
         const browserStateEncrypted = persistence?.browserStateEncrypted === true;
-        const browserSessionPersisted = Boolean(browserStatus?.sessionPersistenceReady && browserStateEncryptionConfigured && browserStateEncrypted);
+        const browserSessionPersisted = Boolean(browserStatus?.sessionPersistenceReady && (!persistenceRequired || (browserStateEncryptionConfigured && browserStateEncrypted)));
         const browserInfrastructureReady = browserHealthy && browserSessionPersisted;
         const browserSessionReady = Boolean(browserInfrastructureReady && !browserStatus?.loginRequired);
         let persistenceAvailable = Boolean(persistence);
