@@ -1,12 +1,76 @@
-import { randomUUID } from "node:crypto";
+import { createCipheriv, createDecipheriv, hkdfSync, randomBytes, randomUUID } from "node:crypto";
 import { TursoHttpAdapter } from "../../packages/turso-http/index.mjs";
 
 const QUEUE_KEY = "apollo-bulletin:queue:v1";
 const BROWSER_KEY = "apollo-bulletin:chatgpt-browser-storage-state:v1";
+const BROWSER_STATE_FORMAT = "apollo-bulletin-browser-state";
+const BROWSER_STATE_VERSION = 1;
+const BROWSER_STATE_MAX_BYTES = 8 * 1024 * 1024;
+
+function deriveBrowserStateKey(secret) {
+  if (typeof secret !== "string" || !secret.trim()) return null;
+  return Buffer.from(hkdfSync(
+    "sha256",
+    Buffer.from(secret, "utf8"),
+    Buffer.from("apollo-bulletin-node1-browser-state-v1", "utf8"),
+    Buffer.from("aes-256-gcm", "utf8"),
+    32,
+  ));
+}
+
+function isBrowserStorageState(value) {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value)
+    && Array.isArray(value.cookies) && Array.isArray(value.origins));
+}
+
+function encryptBrowserState(value, key) {
+  if (!isBrowserStorageState(value)) throw new TypeError("Playwright browser storage state must contain cookies and origins arrays");
+  const plaintext = Buffer.from(JSON.stringify(value), "utf8");
+  if (plaintext.length > BROWSER_STATE_MAX_BYTES) throw new Error("ChatGPT browser storage state exceeds the encrypted persistence limit");
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", key, iv);
+  const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  return {
+    format: BROWSER_STATE_FORMAT,
+    version: BROWSER_STATE_VERSION,
+    algorithm: "aes-256-gcm",
+    iv: iv.toString("base64url"),
+    authTag: cipher.getAuthTag().toString("base64url"),
+    ciphertext: ciphertext.toString("base64url"),
+  };
+}
+
+function decryptBrowserState(envelope, key) {
+  if (!envelope || envelope.format !== BROWSER_STATE_FORMAT || envelope.version !== BROWSER_STATE_VERSION || envelope.algorithm !== "aes-256-gcm"
+    || typeof envelope.iv !== "string" || typeof envelope.authTag !== "string" || typeof envelope.ciphertext !== "string") {
+    throw new Error("Stored Apollo Bulletin browser session has an unsupported encrypted format");
+  }
+  const iv = Buffer.from(envelope.iv, "base64url");
+  const authTag = Buffer.from(envelope.authTag, "base64url");
+  const ciphertext = Buffer.from(envelope.ciphertext, "base64url");
+  if (iv.length !== 12 || authTag.length !== 16 || ciphertext.length < 1 || ciphertext.length > BROWSER_STATE_MAX_BYTES
+    || iv.toString("base64url") !== envelope.iv || authTag.toString("base64url") !== envelope.authTag || ciphertext.toString("base64url") !== envelope.ciphertext) {
+    throw new Error("Stored Apollo Bulletin browser session has invalid encrypted fields");
+  }
+  try {
+    const decipher = createDecipheriv("aes-256-gcm", key, iv);
+    decipher.setAuthTag(authTag);
+    const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    const state = JSON.parse(plaintext.toString("utf8"));
+    if (!isBrowserStorageState(state)) throw new Error("invalid Playwright storage-state shape");
+    return state;
+  } catch {
+    throw new Error("Stored Apollo Bulletin browser session could not be decrypted; restore the existing Node 1 encryption credential or sign in again after resetting the session");
+  }
+}
 
 export class TursoBulletinStore {
-  constructor({ url, authToken, adapter = new TursoHttpAdapter({ url, authToken }) }) {
+  constructor({ url, authToken, adapter = new TursoHttpAdapter({ url, authToken }), browserStateKey, browserStateKeySource = null }) {
     this.adapter = adapter;
+    this.browserStateKey = deriveBrowserStateKey(browserStateKey);
+    this.browserStateEncryptionConfigured = Boolean(this.browserStateKey);
+    this.browserStateEncryptionSource = this.browserStateEncryptionConfigured ? (browserStateKeySource || "injected") : null;
+    this.browserStateEncrypted = false;
     this.ready = false;
     this.leaseProbePromise = null;
     this.leaseProbeId = randomUUID();
@@ -198,8 +262,35 @@ export class TursoBulletinStore {
 
   loadQueue() { return this.read(QUEUE_KEY); }
   saveQueue(state) { return this.write(QUEUE_KEY, state); }
-  loadBrowserState() { return this.read(BROWSER_KEY); }
-  saveBrowserState(state) { return this.write(BROWSER_KEY, state); }
+
+  async loadBrowserState() {
+    const stored = await this.read(BROWSER_KEY);
+    if (stored === null) return null;
+    if (!this.browserStateKey) {
+      throw new Error("Apollo Bulletin browser-state encryption is not configured; refusing to read or use a plaintext ChatGPT session");
+    }
+    if (stored?.format === BROWSER_STATE_FORMAT) {
+      const state = decryptBrowserState(stored, this.browserStateKey);
+      this.browserStateEncrypted = true;
+      return state;
+    }
+    if (!isBrowserStorageState(stored)) {
+      throw new Error("Stored Apollo Bulletin browser session has an invalid shape; refusing to reset it");
+    }
+    // Upgrade any pre-encryption row in place before the browser can use it.
+    await this.write(BROWSER_KEY, encryptBrowserState(stored, this.browserStateKey));
+    this.browserStateEncrypted = true;
+    return stored;
+  }
+
+  async saveBrowserState(state) {
+    if (!this.browserStateKey) {
+      throw new Error("Apollo Bulletin browser-state encryption is not configured; refusing to persist a plaintext ChatGPT session");
+    }
+    await this.write(BROWSER_KEY, encryptBrowserState(state, this.browserStateKey));
+    this.browserStateEncrypted = true;
+    return true;
+  }
 }
 
 export function createTursoBulletinStoreFromEnvironment(environment = process.env) {
@@ -211,7 +302,13 @@ export function createTursoBulletinStoreFromEnvironment(environment = process.en
     : environment.NODE1_TURSO_AUTH_TOKEN ? "NODE1_TURSO_AUTH_TOKEN" : null;
   const authToken = authTokenSource ? environment[authTokenSource] : "";
   if (!url || !authToken) return null;
-  const store = new TursoBulletinStore({ url, authToken });
+  const browserStateKey = typeof environment.DSH_TURSO_AUTH_TOKEN === "string" ? environment.DSH_TURSO_AUTH_TOKEN.trim() : "";
+  const store = new TursoBulletinStore({
+    url,
+    authToken,
+    browserStateKey,
+    browserStateKeySource: browserStateKey ? "DSH_TURSO_AUTH_TOKEN" : null,
+  });
   store.credentialSource = authTokenSource;
   return store;
 }
