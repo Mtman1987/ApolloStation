@@ -163,7 +163,16 @@ test("Turso Bulletin store refuses to replace corrupt persisted state with an em
   const store = new TursoBulletinStore({ url: "libsql://test.invalid", authToken: "test-only", browserStateKey:"node1-only-test-encryption-credential-with-high-entropy", adapter });
   await store.initialize();
   adapter.rows.set("apollo-bulletin:queue:v1", "{invalid");
-  await assert.rejects(store.loadQueue(), /Stored Apollo Bulletin state is invalid JSON; refusing to reset it/);
+  await assert.rejects(store.loadQueue(), /Stored Apollo Bulletin state is invalid JSON or null; refusing to reset it/);
+});
+
+test("a persisted null queue row is treated as corruption rather than a missing queue", async () => {
+  const adapter = memoryAdapter();
+  const store = new TursoBulletinStore({ url:"libsql://test.invalid", authToken:"test-only", browserStateKey:"node1-only-test-encryption-credential-with-high-entropy", adapter });
+  await store.initialize();
+  adapter.rows.set("apollo-bulletin:queue:v1", "null");
+  await assert.rejects(store.loadQueue(), /invalid JSON or null/);
+  assert.equal(adapter.rows.get("apollo-bulletin:queue:v1"), "null");
 });
 
 test("Turso cron lease is exclusive across store instances and only its owner can release it", async () => {
