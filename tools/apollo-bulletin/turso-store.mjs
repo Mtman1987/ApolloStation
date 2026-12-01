@@ -65,10 +65,12 @@ function decryptBrowserState(envelope, key) {
 }
 
 export class TursoBulletinStore {
+  #browserStateKey;
+
   constructor({ url, authToken, adapter = new TursoHttpAdapter({ url, authToken }), browserStateKey, browserStateKeySource = null }) {
     this.adapter = adapter;
-    this.browserStateKey = deriveBrowserStateKey(browserStateKey);
-    this.browserStateEncryptionConfigured = Boolean(this.browserStateKey);
+    this.#browserStateKey = deriveBrowserStateKey(browserStateKey);
+    this.browserStateEncryptionConfigured = Boolean(this.#browserStateKey);
     this.browserStateEncryptionSource = this.browserStateEncryptionConfigured ? (browserStateKeySource || "injected") : null;
     this.browserStateEncrypted = false;
     this.ready = false;
@@ -266,11 +268,11 @@ export class TursoBulletinStore {
   async loadBrowserState() {
     const stored = await this.read(BROWSER_KEY);
     if (stored === null) return null;
-    if (!this.browserStateKey) {
+    if (!this.#browserStateKey) {
       throw new Error("Apollo Bulletin browser-state encryption is not configured; refusing to read or use a plaintext ChatGPT session");
     }
     if (stored?.format === BROWSER_STATE_FORMAT) {
-      const state = decryptBrowserState(stored, this.browserStateKey);
+      const state = decryptBrowserState(stored, this.#browserStateKey);
       this.browserStateEncrypted = true;
       return state;
     }
@@ -278,16 +280,16 @@ export class TursoBulletinStore {
       throw new Error("Stored Apollo Bulletin browser session has an invalid shape; refusing to reset it");
     }
     // Upgrade any pre-encryption row in place before the browser can use it.
-    await this.write(BROWSER_KEY, encryptBrowserState(stored, this.browserStateKey));
+    await this.write(BROWSER_KEY, encryptBrowserState(stored, this.#browserStateKey));
     this.browserStateEncrypted = true;
     return stored;
   }
 
   async saveBrowserState(state) {
-    if (!this.browserStateKey) {
+    if (!this.#browserStateKey) {
       throw new Error("Apollo Bulletin browser-state encryption is not configured; refusing to persist a plaintext ChatGPT session");
     }
-    await this.write(BROWSER_KEY, encryptBrowserState(state, this.browserStateKey));
+    await this.write(BROWSER_KEY, encryptBrowserState(state, this.#browserStateKey));
     this.browserStateEncrypted = true;
     return true;
   }
