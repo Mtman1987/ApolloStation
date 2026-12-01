@@ -35,8 +35,13 @@ export function normalizeTursoUrl(value) {
 function statementRequest({ sql, args = [], wantRows = false }) {
   return { type: "execute", stmt: { sql, args: args.map(encodeHranaValue), want_rows: wantRows } };
 }
-function decodeStatementResult(item) {
-  if (item?.type !== "ok") throw new Error(`Turso SQL error: ${item?.error?.message ?? "unknown error"}`);
+function safeTursoError(message, authToken) {
+  let value = String(message ?? "unknown error");
+  if (authToken) value = value.split(authToken).join("[redacted]");
+  return value.replace(/Bearer\\s+\\S+/gi, "Bearer [redacted]").slice(0, 500);
+}
+function decodeStatementResult(item, authToken) {
+  if (item?.type !== "ok") throw new Error(`Turso SQL error: ${safeTursoError(item?.error?.message, authToken)}`);
   const result = item.response?.result;
   return {
     columns: (result?.cols ?? []).map((column) => String(column.name ?? "")),
@@ -85,7 +90,7 @@ export class TursoHttpAdapter {
         signal: controller.signal,
       });
       if (!response.ok) {
-        const detail = (await response.text()).slice(0, 500);
+        const detail = safeTursoError(await response.text(), this.authToken);
         throw new Error(`Turso HTTP ${response.status}: ${detail}`);
       }
       const payload = await response.json();
@@ -107,7 +112,7 @@ export class TursoHttpAdapter {
     if (!statements.length) return [];
     const { results } = await this.request(statements.map(statementRequest), null, true);
     if (results.length < statements.length) throw new Error("Turso returned an incomplete pipeline response");
-    return results.slice(0, statements.length).map(decodeStatementResult);
+    return results.slice(0, statements.length).map((item) => decodeStatementResult(item, this.authToken));
   }
 
   async execute(sql, args = [], wantRows = false) {
@@ -136,28 +141,28 @@ export class TursoHttpAdapter {
     };
     try {
       const begin = await send([statementRequest({ sql: `BEGIN ${mode.toUpperCase()}` })]);
-      decodeStatementResult(begin[0]);
+      decodeStatementResult(begin[0], this.authToken);
       active = true;
       if (!baton) throw new Error("Turso did not retain the transaction stream");
       const tx = {
         execute: async (sql, args = [], wantRows = false) => {
           if (!active) throw new Error("Turso transaction is no longer active");
           const results = await enqueue([statementRequest({ sql, args, wantRows })]);
-          return decodeStatementResult(results[0]);
+          return decodeStatementResult(results[0], this.authToken);
         },
         pipeline: async (statements) => {
           if (!active) throw new Error("Turso transaction is no longer active");
           if (!statements.length) return [];
           const results = await enqueue(statements.map(statementRequest));
           if (results.length !== statements.length) throw new Error("Turso returned an incomplete transaction pipeline");
-          return results.map(decodeStatementResult);
+          return results.map((item) => decodeStatementResult(item, this.authToken));
         },
       };
       const value = await work(tx);
       await serial;
       if (queuedFailure) throw queuedFailure;
       const commit = await send([statementRequest({ sql: "COMMIT" })]);
-      decodeStatementResult(commit[0]);
+      decodeStatementResult(commit[0], this.authToken);
       active = false;
       if (baton) await send([], true);
       return value;
@@ -166,7 +171,7 @@ export class TursoHttpAdapter {
         try {
           await serial;
           const rollback = await send([statementRequest({ sql: "ROLLBACK" })]);
-          decodeStatementResult(rollback[0]);
+          decodeStatementResult(rollback[0], this.authToken);
           if (baton) await send([], true);
         } catch {
           // Preserve the original failure. A broken network may make rollback
