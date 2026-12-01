@@ -101,12 +101,14 @@ test("Turso Bulletin store persists queue and browser session state under separa
       throw new Error("Unexpected SQL in test: " + sql);
     },
   };
-  const store = new TursoBulletinStore({ url: "libsql://test.turso.io", authToken: "test", adapter });
+  const store = new TursoBulletinStore({ url: "libsql://test.turso.io", authToken: "test", browserStateKey: "test-only-node1-browser-encryption-key", adapter });
   const queue = { tasks: [{ id: "task-1", status: "scheduled" }], activity: [] };
   const browser = { cookies: [{ name: "session", value: "test-session" }], origins: [] };
   await store.saveQueue(queue);
   await store.saveBrowserState(browser);
   assert.deepEqual(await store.loadQueue(), queue);
+  const browserRow = rows.get("apollo-bulletin:chatgpt-browser-storage-state:v1");
+  assert.equal(browserRow.includes("test-session"), false, "browser cookies are encrypted at rest");
   assert.deepEqual(await store.loadBrowserState(), browser);
 });
 
