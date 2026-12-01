@@ -107,6 +107,9 @@ test("Turso Bulletin store persists queue and browser session state under separa
   await store.saveQueue(queue);
   await store.saveBrowserState(browser);
   assert.deepEqual(await store.loadQueue(), queue);
+  const queueRow = rows.get("apollo-bulletin:queue:v1");
+  assert.equal(queueRow.includes("task-1"), false, "task identifiers and task state are encrypted at rest");
+  assert.equal(JSON.parse(queueRow).format, "apollo-bulletin-queue-state");
   const browserRow = rows.get("apollo-bulletin:chatgpt-browser-storage-state:v1");
   assert.equal(browserRow.includes("test-session"), false, "browser cookies are encrypted at rest");
   assert.deepEqual(await store.loadBrowserState(), browser);
