@@ -278,3 +278,9 @@ test("shared Hostless deploy-helper changes do not deploy the unrelated Node 2 a
   assert.ok(node2Cases.every(block => !block.includes("scripts/hostless/ensure-node-app.mjs")));
   assert.match(workflow, /scripts\/hostless\/ensure-node-app\.mjs\) NODE1=true/);
 });
+
+test("Bulletin-only changes always enable the Node 1 Turso preflight", () => {
+  const workflow = readFileSync(new URL("../.github/workflows/hostless-three-node-deploy.yml", import.meta.url), "utf8");
+  assert.match(workflow, /tools\/apollo-bulletin\/\*\) NODE1=true; NODE1_TURSO_REQUIRED=true/);
+  assert.match(workflow, /tools\/apollo-bulletin\/\*\)[\s\S]{0,120}NODE1_TURSO_REQUIRED=true/);
+});
