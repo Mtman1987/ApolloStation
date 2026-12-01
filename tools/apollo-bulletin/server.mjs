@@ -682,8 +682,9 @@ export function createBulletinServer({ statePath = process.env.APOLLO_BULLETIN_S
         if (mutation.result.runNow) void tick();
         return send(mutation.result.status, mutation.result.body);
       }
-      if (req.method === "GET" && url.pathname.startsWith("/review/")) {
+      if ((req.method === "GET" || req.method === "POST") && url.pathname.startsWith("/review/")) {
         const key = url.pathname.slice("/review/".length);
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(key)) return send(404, "Review link not found", "text/plain; charset=utf-8");
         let reviewQueue = state;
         if (persistence) {
           try {
@@ -694,7 +695,9 @@ export function createBulletinServer({ statePath = process.env.APOLLO_BULLETIN_S
         }
         const task = reviewQueue.tasks?.find(t => t.reviewKey === key);
         if (!task) return send(404, "Review link not found", "text/plain; charset=utf-8");
-        if (!["awaiting_review","completed","stopped","dispatch-uncertain","dispatched"].includes(task.status)) {
+        const resolved = ["awaiting_review","completed","stopped","dispatch-uncertain","dispatched"].includes(task.status);
+        let requested = false;
+        if (req.method === "POST" && !resolved) {
           if (typeof persistence?.requestReview === "function") {
             try { await persistence.requestReview(task.id, now()); }
             catch (error) { console.error("[apollo-bulletin] Review-link signal could not be persisted:", String(error?.message || error)); return send(503, { error: "Review request could not be recorded; inspect the task in Apollo Bulletin" }); }
@@ -704,9 +707,21 @@ export function createBulletinServer({ statePath = process.env.APOLLO_BULLETIN_S
           } else {
             return send(503, { error: "Review signal storage is unavailable" });
           }
+          requested = true;
         }
-        const safeName = String(task.name || "Apollo task").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-        const html = `<!doctype html><meta name="viewport" content="width=device-width"><title>Review requested</title><body style="font:16px system-ui;background:#0b1220;color:#eef;padding:28px"><h1>Owner review requested</h1><p>${safeName}</p><p>The task will pause before its next dispatch, or after the current cycle if one is already running. Open Apollo Bulletin to inspect the handoff and logs, then explicitly resume or mark complete.</p><a style="color:#8bd" href="/bulletin/">Return to Bulletin</a></body>`;
+        const safe = value => String(value ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
+        const heading = requested ? "Owner review request queued" : task.status === "awaiting_review" ? "Owner review already requested" : resolved ? "Task already resolved" : "Review request";
+        const description = requested
+          ? "The dispatcher will pause before the next cycle, or after the current cycle if one is already running. Open Apollo Bulletin to inspect the handoff and logs."
+          : task.status === "awaiting_review"
+            ? "This task is waiting for owner review. Open Apollo Bulletin to inspect the handoff and logs."
+            : resolved
+              ? "This task is already " + safe(task.status) + ". No additional review signal was sent."
+              : "Opening this link is read-only. Confirm below to request an owner-review pause; link previews and prefetches will not change task state.";
+        const form = req.method === "GET" && !resolved && task.status !== "awaiting_review"
+          ? '<form method="post" action="/bulletin/review/' + key + '"><button type="submit">Request owner review</button></form>'
+          : "";
+        const html = '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>' + heading + '</title><body style="font:16px system-ui;background:#0b1220;color:#eef;padding:28px"><main style="max-width:640px;margin:auto"><h1>' + heading + '</h1><p>' + safe(task.name || "Apollo task") + '</p><p>Status: ' + safe(task.status) + '</p><p>' + description + '</p>' + form + '<p><a style="color:#8bd" href="/bulletin/">Return to Bulletin</a></p></main><style>button{min-height:48px;padding:10px 18px;border:0;border-radius:8px;background:#2b5d92;color:white;font:inherit;cursor:pointer}</style></body>';
         return send(200, html, "text/html; charset=utf-8");
       }
       if (req.method === "GET" && url.pathname === "/fake-chatgpt") return send(200, "<!doctype html><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>ChatGPT · Apollo Simulation</title><body style=\"margin:0;background:#212121;color:#eee;font:16px system-ui\"><header style=\"padding:15px;border-bottom:1px solid #555\">ChatGPT · APOLLO SIMULATION</header><main id=\"messages\" style=\"max-width:760px;margin:auto;padding:24px 16px 100px\"><div data-message-author-role=\"assistant\" style=\"background:#303030;padding:14px;border-radius:12px\">Hello! This is the simulated ChatGPT page. Apollo uses a real Chromium browser to interact with this page; only the AI reply is simulated.</div></main><form id=\"form\" style=\"position:fixed;bottom:0;left:0;right:0;padding:12px;background:#222;display:flex;gap:8px\"><textarea id=\"prompt-textarea\" placeholder=\"Message ChatGPT\" style=\"flex:1;min-height:48px;background:#333;color:white;border:0;padding:10px\"></textarea><button aria-label=\"Send message\">Send</button></form><script>const f=document.querySelector(\"#form\"),p=document.querySelector(\"#prompt-textarea\"),m=document.querySelector(\"#messages\");f.onsubmit=e=>{e.preventDefault();const v=p.value.trim();if(!v)return;const u=document.createElement(\"div\");u.dataset.messageAuthorRole=\"user\";u.textContent=v;u.style.cssText=\"background:#444;padding:14px;margin:12px 0;border-radius:12px\";m.append(u);p.value=\"\";setTimeout(()=>{const a=document.createElement(\"div\");a.dataset.messageAuthorRole=\"assistant\";a.textContent=\"SIMULATED CHATGPT REPLY: I received your prompt through Apollo Chromium: \"+v;a.style.cssText=\"background:#303030;padding:14px;margin:12px 0;border-radius:12px\";m.append(a)},300)};</script>", "text/html; charset=utf-8");
