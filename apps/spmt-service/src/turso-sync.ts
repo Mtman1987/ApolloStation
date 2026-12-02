@@ -76,7 +76,10 @@ const STATEMENTS_PER_PIPELINE = 20;
 
 const env = (name: string) => process.env[name]?.trim() || undefined;
 const dbUrl = () => env("TURSO_DATABASE_URL") || env("SHARED_TURSO_DATABASE_URL");
-const authToken = () => env("TURSO_AUTH_TOKEN") || env("NODE1_TURSO_AUTH_TOKEN");
+export function resolveSpmtTursoAuthToken(environment: Record<string, string | undefined> = process.env): string | undefined {
+  return environment.NODE1_TURSO_AUTH_TOKEN?.trim() || environment.TURSO_AUTH_TOKEN?.trim() || undefined;
+}
+const authToken = () => resolveSpmtTursoAuthToken(process.env);
 const ident = (value: string) => '"' + value.replaceAll('"', '""') + '"';
 
 function toTursoValue(value: unknown): TursoValue {
@@ -138,7 +141,7 @@ export async function syncSpmtToTurso(options: { databasePath: string; fetchImpl
   const report: TursoSyncReport = { enabled: false, tables: {}, durationMs: 0 };
   const url = dbUrl(), token = authToken();
   if (!url || !token) {
-    report.reason = "TURSO_DATABASE_URL / TURSO_AUTH_TOKEN not set; local SQLite only";
+    report.reason = "TURSO_DATABASE_URL / NODE1_TURSO_AUTH_TOKEN (or TURSO_AUTH_TOKEN fallback) not set; local SQLite only";
     console.warn("[spmt] Turso sync is disabled:", report.reason);
     report.durationMs = Date.now() - started;
     return report;

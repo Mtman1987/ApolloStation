@@ -362,9 +362,15 @@ jobs:
         if: ${{ matrix.node == 'node1' && needs.detect-deploy-targets.outputs.node1_requires_turso == 'true' && steps.turso-write-token.outputs.available == 'true' }}
         env:
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL || vars.TURSO_DATABASE_URL || 'libsql://apollo-persistence-spike-mtman1987.aws-us-east-1.turso.io' }}
+          NODE1_TURSO_AUTH_TOKEN: ${{ secrets.NODE1_TURSO_AUTH_TOKEN }}
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
           APOLLO_TURSO_LIVE_TEST: "1"
-        run: node --test tools/apollo-bulletin/turso-live-smoke.test.mjs
+        run: |
+          if [[ -z "$NODE1_TURSO_AUTH_TOKEN" ]]; then
+            echo "::error::NODE1_TURSO_AUTH_TOKEN is required for Node 1 Bulletin persistence."
+            exit 1
+          fi
+          node --test tools/apollo-bulletin/turso-live-smoke.test.mjs
       # Nebula import is gated behind the NEBULA_IMPORT_ENABLED repository variable
       # (must be exactly "true"). Unset or any other value skips both steps.
       - name: Build the verified Nebula recovery importer

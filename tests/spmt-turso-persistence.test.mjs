@@ -7,7 +7,7 @@ import { SqliteAuthorityStore } from "../packages/authority-sqlite/dist/index.js
 import { SqlitePlatformDataStore } from "../packages/platform-data-sqlite/dist/index.js";
 import { AuthService } from "../packages/auth-core/dist/index.js";
 import { hydrateSpmtFromTurso } from "../apps/spmt-service/dist/turso-hydrate.js";
-import { syncSpmtToTurso } from "../apps/spmt-service/dist/turso-sync.js";
+import { resolveSpmtTursoAuthToken, syncSpmtToTurso } from "../apps/spmt-service/dist/turso-sync.js";
 
 // Minimal in-memory stand-in for the Turso HTTP (Hrana) endpoint: it stores
 // the statements the write-back sends and answers the hydrate's reads, so the
@@ -101,6 +101,17 @@ function createFakeTurso() {
 }
 
 const NOW = "2026-11-25T12:00:00.000Z";
+
+test("Node 1's proven Turso writer credential takes precedence over the legacy shared fallback", () => {
+  assert.equal(resolveSpmtTursoAuthToken({
+    NODE1_TURSO_AUTH_TOKEN: "node1-proven-writer-token",
+    TURSO_AUTH_TOKEN: "legacy-shared-fallback-token",
+  }), "node1-proven-writer-token");
+  assert.equal(resolveSpmtTursoAuthToken({
+    TURSO_AUTH_TOKEN: "legacy-shared-fallback-token",
+  }), "legacy-shared-fallback-token");
+  assert.equal(resolveSpmtTursoAuthToken({}), undefined);
+});
 
 test("spmt identity state survives a local wipe through the Turso write-back and hydrate", async () => {
   const root = mkdtempSync(join(tmpdir(), "spmt-turso-roundtrip-"));

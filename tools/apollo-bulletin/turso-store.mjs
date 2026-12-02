@@ -358,11 +358,11 @@ export class TursoBulletinStore {
 
 export function createTursoBulletinStoreFromEnvironment(environment = process.env) {
   const url = environment.TURSO_DATABASE_URL || environment.SHARED_TURSO_DATABASE_URL;
-  // The already-provisioned shared runtime token is the durable application
-  // credential. Node-scoped GitHub tokens may be read-only and are fallback
-  // credentials only; do not let one shadow the existing runtime writer.
-  const authTokenSource = environment.TURSO_AUTH_TOKEN ? "TURSO_AUTH_TOKEN"
-    : environment.NODE1_TURSO_AUTH_TOKEN ? "NODE1_TURSO_AUTH_TOKEN" : null;
+  // Node 1's existing token is the proven writer: the seed-promotion workflow
+  // successfully used it for the 1,958-statement migration. Prefer it over the
+  // legacy shared runtime token, which remains a fallback only.
+  const authTokenSource = environment.NODE1_TURSO_AUTH_TOKEN ? "NODE1_TURSO_AUTH_TOKEN"
+    : environment.TURSO_AUTH_TOKEN ? "TURSO_AUTH_TOKEN" : null;
   const authToken = authTokenSource ? environment[authTokenSource] : "";
   if (!url || !authToken) return null;
   const browserStateKey = typeof environment.DSH_TURSO_AUTH_TOKEN === "string" ? environment.DSH_TURSO_AUTH_TOKEN.trim() : "";

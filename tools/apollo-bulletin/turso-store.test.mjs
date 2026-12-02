@@ -240,14 +240,24 @@ test("Turso Bulletin store is created only when an existing database URL and tok
   assert.equal(store.credentialSource, "NODE1_TURSO_AUTH_TOKEN");
 });
 
-test("existing shared runtime Turso token takes precedence over node-scoped read-only credentials", () => {
+test("Node 1 writer credential takes precedence over the shared runtime fallback", () => {
   const store = createTursoBulletinStoreFromEnvironment({
     TURSO_DATABASE_URL: "libsql://test.invalid",
-    TURSO_AUTH_TOKEN: "existing-shared-runtime-test-token",
-    NODE1_TURSO_AUTH_TOKEN: "node-scoped-test-token",
+    TURSO_AUTH_TOKEN: "shared-runtime-fallback-token",
+    NODE1_TURSO_AUTH_TOKEN: "node1-proven-writer-token",
   });
   assert.ok(store instanceof TursoBulletinStore);
-  assert.equal(store.adapter.authToken, "existing-shared-runtime-test-token");
+  assert.equal(store.adapter.authToken, "node1-proven-writer-token");
+  assert.equal(store.credentialSource, "NODE1_TURSO_AUTH_TOKEN");
+});
+
+test("shared runtime Turso token remains a fallback when Node 1 credential is absent", () => {
+  const store = createTursoBulletinStoreFromEnvironment({
+    TURSO_DATABASE_URL: "libsql://test.invalid",
+    TURSO_AUTH_TOKEN: "shared-runtime-fallback-token",
+  });
+  assert.ok(store instanceof TursoBulletinStore);
+  assert.equal(store.adapter.authToken, "shared-runtime-fallback-token");
   assert.equal(store.credentialSource, "TURSO_AUTH_TOKEN");
 });
 
