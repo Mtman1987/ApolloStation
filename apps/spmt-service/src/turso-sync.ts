@@ -176,16 +176,23 @@ async function syncTable(local: DatabaseSync, remote: TursoHttpAdapter, table: M
   // charging a write or replacing the existing immutable event.
   const alreadyRemote = new Set<string>();
   if (table.local === "xp_events" && upserts.length) {
-    const keyColumn = ident(keyPairs[0].remote);
-    for (const group of chunks(upserts.map((item) => item.keyValues[0]), ROWS_PER_STATEMENT)) {
+    const keyPair = keyPairs[0];
+    if (!keyPair) throw new Error("XP ledger sync key is not configured");
+    const keyColumn = ident(keyPair.remote);
+    const xpIds = upserts.map((item) => item.keyValues[0]).filter((value): value is string => typeof value === "string");
+    for (const group of chunks(xpIds, ROWS_PER_STATEMENT)) {
       const placeholders = group.map(() => "?").join(", ");
       const response = await remote.execute(`SELECT ${keyColumn} FROM ${ident(table.remote)} WHERE ${keyColumn} IN (${placeholders})`, group, true);
       for (const row of response.rows) alreadyRemote.add(String(row[0] ?? ""));
     }
   }
 
-  const processedWithoutWrite = upserts.filter((item) => table.local === "xp_events" && alreadyRemote.has(item.keyValues[0]));
-  const rowsToWrite = upserts.filter((item) => !(table.local === "xp_events" && alreadyRemote.has(item.keyValues[0])));
+  const isAlreadyRemote = (item: PendingUpsert) => {
+    const key = item.keyValues[0];
+    return table.local === "xp_events" && typeof key === "string" && alreadyRemote.has(key);
+  };
+  const processedWithoutWrite = upserts.filter(isAlreadyRemote);
+  const rowsToWrite = upserts.filter((item) => !isAlreadyRemote(item));
   const clearMarker = local.prepare(`DELETE FROM ${ident(DIRTY_TABLE)} WHERE table_name = ? AND row_key = ? AND revision = ?`);
   for (const item of processedWithoutWrite) clearMarker.run(table.remote, item.marker.row_key, item.marker.revision);
 
