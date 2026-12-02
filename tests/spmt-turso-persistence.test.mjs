@@ -102,7 +102,7 @@ function createFakeTurso() {
 
 const NOW = "2026-11-25T12:00:00.000Z";
 
-test("Node 1's proven Turso writer credential takes precedence over the legacy shared fallback", () => {
+test("the existing shared Turso writer takes precedence over the Node 1 fallback", () => {
   assert.equal(resolveSpmtTursoAuthToken({
     NODE1_TURSO_AUTH_TOKEN: "node1-proven-writer-token",
     TURSO_AUTH_TOKEN: "legacy-shared-fallback-token",
