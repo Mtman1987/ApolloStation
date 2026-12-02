@@ -25,6 +25,9 @@ test("Bulletin requires the exact conversation URL for real ChatGPT tasks", asyn
   try {
     const address = await app.listen();
     const origin = "http://127.0.0.1:" + address.port;
+    const widget = await fetch(origin + "/widgets/tasks").then(response => response.text());
+    assert.match(widget, /Exact ChatGPT conversation URL \(required for ChatGPT\)/);
+    assert.match(widget, /conversation\.required=destination\.value==="chatgpt"/);
     const create = body => fetch(origin + "/api/tasks", {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
     });
@@ -41,6 +44,11 @@ test("Bulletin requires the exact conversation URL for real ChatGPT tasks", asyn
     assert.equal(task.basePrompt, undefined, "task API should not expose the original prompt separately");
     assert.equal(task.completionMarker, undefined, "task API should not expose the completion token");
     assert.equal(task.reviewKey, undefined, "task API should not expose the review secret");
+    assert.match(task.reviewUrl, /^https:\/\/apollo-node-1\.hostless\.app\/bulletin\/review\//);
+    const saved = JSON.parse(await readFile(join(directory, "state.json"), "utf8"));
+    assert.ok(saved.tasks[0].reviewUrl, "the owner capability remains available in Bulletin state");
+    assert.doesNotMatch(saved.tasks[0].prompt, /\/bulletin\/review\//, "the bearer review URL must not be sent to ChatGPT");
+    assert.doesNotMatch(saved.tasks[0].basePrompt, /\/bulletin\/review\//, "continuation prompts must not leak the bearer review URL");
   } finally {
     await app.close();
     await rm(directory, { recursive: true, force: true });
@@ -93,12 +101,17 @@ test("Turso Bulletin store persists queue and browser session state under separa
       throw new Error("Unexpected SQL in test: " + sql);
     },
   };
-  const store = new TursoBulletinStore({ url: "libsql://test.turso.io", authToken: "test", adapter });
+  const store = new TursoBulletinStore({ url: "libsql://test.turso.io", authToken: "test", browserStateKey: "test-only-node1-browser-encryption-key", adapter });
   const queue = { tasks: [{ id: "task-1", status: "scheduled" }], activity: [] };
   const browser = { cookies: [{ name: "session", value: "test-session" }], origins: [] };
   await store.saveQueue(queue);
   await store.saveBrowserState(browser);
   assert.deepEqual(await store.loadQueue(), queue);
+  const queueRow = rows.get("apollo-bulletin:queue:v1");
+  assert.equal(queueRow.includes("task-1"), false, "task identifiers and task state are encrypted at rest");
+  assert.equal(JSON.parse(queueRow).format, "apollo-bulletin-queue-state");
+  const browserRow = rows.get("apollo-bulletin:chatgpt-browser-storage-state:v1");
+  assert.equal(browserRow.includes("test-session"), false, "browser cookies are encrypted at rest");
   assert.deepEqual(await store.loadBrowserState(), browser);
 });
 
@@ -138,11 +151,27 @@ test("Hostless cron endpoint is authenticated and wakes one due task per tick", 
     ],
     activity: [],
   };
+  const leases = new Map();
   const store = {
     async loadQueue() { return structuredClone(persisted); },
     async saveQueue(value) { persisted = structuredClone(value); },
     async loadBrowserState() { return null; },
     async saveBrowserState() {},
+    async ping() { return true; },
+    async checkSignalPersistence() { return true; },
+    async checkDispatcherLease() { return true; },
+    async acquireLease(key, ownerId, at, ttlMs) {
+      const current = leases.get(key);
+      if (current && current.expiresAt > at && current.ownerId !== ownerId) return false;
+      leases.set(key, { ownerId, expiresAt: at + ttlMs });
+      return true;
+    },
+    async releaseLease(key, ownerId) {
+      const current = leases.get(key);
+      if (!current || current.ownerId !== ownerId) return false;
+      leases.set(key, { ...current, expiresAt: 0 });
+      return true;
+    },
   };
   const app = createBulletinServer({ port: 0, store, dispatch: async task => ({ submitted: true, receipt: { reply: "simulated" }, reason: task.id }) });
   try {
@@ -160,6 +189,13 @@ test("Hostless cron endpoint is authenticated and wakes one due task per tick", 
     const firstActivity = await (await fetch("http://127.0.0.1:" + address.port + "/api/tasks")).json();
     assert.ok(firstActivity.activity.some(item => item.event === "hostless-cron-tick-started"));
     assert.ok(firstActivity.activity.some(item => item.event === "hostless-cron-tick-completed"));
+    for (let attempt = 0; attempt < 30 && persisted.cron?.status !== "completed"; attempt++) await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(persisted.cron?.status, "completed", "readiness is checked only after the completed tick has been durably saved");
+    const readiness = await (await fetch("http://127.0.0.1:" + address.port + "/health/ready")).json();
+    assert.equal(readiness.ready, true);
+    assert.equal(readiness.cronExecutionConfirmed, true);
+    assert.equal(readiness.dispatcherLeaseConfigured, true);
+    assert.equal(readiness.persistenceReachable, true);
     let secondBody;
     for (let attempt = 0; attempt < 30; attempt++) {
       const second = await fetch(endpoint, { method: "POST", headers: { authorization: "Bearer cron-test-token" } });
@@ -205,18 +241,28 @@ test("Apollo Bulletin proxy requires a signed-in Apollo session for app routes",
     async (url, options) => {
       assert.equal(String(url), "http://127.0.0.1:3000/v1/auth/session/check");
       seenCookie = options.headers.cookie;
-      return new Response(JSON.stringify({ authenticated: true, actorId: "owner-1" }), { status: 200 });
+      return new Response(JSON.stringify({ authenticated: true, actorId: "owner-1", platformOwner: true }), { status: 200 });
     },
     {},
   );
   assert.equal(seenCookie, "spmt_token=apollo-owner-session");
-  assert.equal(allowed.authorized, true, "actor pin is optional until configured");
+  assert.equal(allowed.authorized, true, "the canonical SPMT platform-owner flag is required even without an optional actor pin");
+  assert.equal(allowed.reason, "apollo-owner-session");
+  const nonOwner = await authorizeBulletinRequest(
+    { headers: { cookie: "spmt_token=other-session" } },
+    "/bulletin/api/tasks",
+    "http://127.0.0.1:3000",
+    async () => new Response(JSON.stringify({ authenticated: true, actorId: "other-user", platformOwner: false }), { status: 200 }),
+    {},
+  );
+  assert.equal(nonOwner.authorized, false);
+  assert.equal(nonOwner.status, 403);
   const wrongOwner = await authorizeBulletinRequest(
     { headers: { cookie: "spmt_token=other-session" } },
     "/bulletin/api/tasks",
     "http://127.0.0.1:3000",
-    async () => new Response(JSON.stringify({ authenticated: true, actorId: "other-user" }), { status: 200 }),
-    { APOLLO_BULLETIN_OWNER_ACTOR_ID: "owner-1" },
+    async () => new Response(JSON.stringify({ authenticated: true, actorId: "owner-1", platformOwner: true }), { status: 200 }),
+    { APOLLO_BULLETIN_OWNER_ACTOR_ID: "different-owner" },
   );
   assert.equal(wrongOwner.authorized, false);
   assert.equal(wrongOwner.status, 403);
@@ -479,4 +525,156 @@ test("pre-send browser blocks pause recoverably and require owner resume, not an
     await new Promise(resolve=>setTimeout(resolve,1100));
     assert.equal(dispatchCalls,2,"blocked send remains paused after second attempt");
   } finally { await app.close(); await rm(directory,{recursive:true,force:true}); }
+});
+
+test("Hostless cron proxy skips blank credentials and never falls back to the retired Boss Key", async () => {
+  const { authorizeBulletinRequest } = await import("../apps/spacemountain-web/dist/integrated-server.js");
+  const authorize = (token, environment) => authorizeBulletinRequest(
+    { headers: { authorization: "Bearer " + token } },
+    "/bulletin/api/cron/tick",
+    "http://127.0.0.1:3000",
+    async () => { throw new Error("cron auth must not call SPMT session check"); },
+    environment,
+  );
+  const browserFallback = await authorize("browser-fallback-token", {
+    APOLLO_BULLETIN_CRON_TOKEN: "  \n ",
+    APOLLO_BROWSER_CONTROL_PASSWORD: " browser-fallback-token ",
+    APOLLO_PREVIEW_PASSWORD: "preview-token",
+  });
+  assert.equal(browserFallback.authorized, true);
+  const previewFallback = await authorize("preview-fallback-token", {
+    APOLLO_BULLETIN_CRON_TOKEN: " ",
+    APOLLO_BROWSER_CONTROL_PASSWORD: "\t",
+    APOLLO_PREVIEW_PASSWORD: " preview-fallback-token ",
+  });
+  assert.equal(previewFallback.authorized, true);
+  const bossOnly = await authorize("legacy-boss-key", { BOSS_KEY: "legacy-boss-key" });
+  assert.equal(bossOnly.authorized, false);
+  assert.equal(bossOnly.status, 503);
+});
+
+test("review capability allows read-only GET and explicit POST only for an exact unguessable UUID", async () => {
+  const { authorizeBulletinRequest } = await import("../apps/spacemountain-web/dist/integrated-server.js");
+  const key = "123e4567-e89b-42d3-a456-426614174000";
+  const identityMustNotBeCalled = async () => { throw new Error("review capability must not require an Apollo session lookup"); };
+  const allowed = await authorizeBulletinRequest({ headers: {}, method: "GET" }, "/bulletin/review/" + key, "http://127.0.0.1:3000", identityMustNotBeCalled, {});
+  assert.equal(allowed.authorized, true);
+  assert.equal(allowed.reason, "review-capability-link");
+  const confirmed = await authorizeBulletinRequest({ headers: {}, method: "POST" }, "/bulletin/review/" + key, "http://127.0.0.1:3000", identityMustNotBeCalled, {});
+  assert.equal(confirmed.authorized, true);
+  assert.equal(confirmed.reason, "review-capability-link");
+  for (const method of ["PUT", "DELETE"]) {
+    const denied = await authorizeBulletinRequest({ headers: {}, method }, "/bulletin/review/" + key, "http://127.0.0.1:3000", identityMustNotBeCalled, {});
+    assert.equal(denied.authorized, false);
+    assert.equal(denied.status, 401);
+  }
+  const malformed = await authorizeBulletinRequest({ headers: {}, method: "GET" }, "/bulletin/review/not-a-uuid", "http://127.0.0.1:3000", identityMustNotBeCalled, {});
+  assert.equal(malformed.authorized, false);
+  assert.equal(malformed.status, 401);
+});
+
+
+test("Bulletin readiness fails when durable pause/stop/review signal persistence is unavailable", async () => {
+  const keys = ["APOLLO_BULLETIN_USE_HOSTLESS_CRON", "APOLLO_BULLETIN_CRON_TOKEN", "APOLLO_BULLETIN_ENABLE_BROWSER", "APOLLO_BULLETIN_REQUIRE_TURSO"];
+  const previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+  process.env.APOLLO_BULLETIN_USE_HOSTLESS_CRON = "1";
+  process.env.APOLLO_BULLETIN_CRON_TOKEN = "signal-readiness-test-token";
+  process.env.APOLLO_BULLETIN_REQUIRE_TURSO = "1";
+  delete process.env.APOLLO_BULLETIN_ENABLE_BROWSER;
+  const persisted = {
+    tasks: [],
+    activity: [],
+    cron: { status: "completed", inFlight: false, completedTicks: 1, failedTicks: 0, lastTickCompletedAt: Date.now() },
+  };
+  const store = {
+    async loadQueue() { return structuredClone(persisted); },
+    async saveQueue() {},
+    async loadBrowserState() { return null; },
+    async saveBrowserState() {},
+    async ping() { return true; },
+    async checkSignalPersistence() { return false; },
+    async acquireLease() { return true; },
+    async releaseLease() { return true; },
+  };
+  const app = createBulletinServer({ port: 0, store });
+  try {
+    const address = await app.listen();
+    const response = await fetch("http://127.0.0.1:" + address.port + "/health/ready");
+    const body = await response.json();
+    assert.equal(response.status, 503);
+    assert.equal(body.ready, false);
+    assert.equal(body.persistenceReachable, true);
+    assert.equal(body.cronExecutionConfirmed, true);
+    assert.equal(body.taskControlPersistenceRequired, true);
+    assert.equal(body.taskControlPersistenceReady, false);
+  } finally {
+    await app.close();
+    for (const key of keys) {
+      if (previous[key] === undefined) delete process.env[key];
+      else process.env[key] = previous[key];
+    }
+  }
+});
+
+
+test("mobile browser console supports swipe, wheel, keyboard scrolling, and owner-only scroll API", async () => {
+  const keys = ["APOLLO_BROWSER_CONTROL_PASSWORD", "APOLLO_BULLETIN_ENABLE_BROWSER", "APOLLO_BULLETIN_USE_HOSTLESS_CRON", "APOLLO_BULLETIN_REQUIRE_TURSO"];
+  const previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+  process.env.APOLLO_BROWSER_CONTROL_PASSWORD = "browser-console-test";
+  delete process.env.APOLLO_BULLETIN_ENABLE_BROWSER;
+  process.env.APOLLO_BULLETIN_USE_HOSTLESS_CRON = "1";
+  delete process.env.APOLLO_BULLETIN_REQUIRE_TURSO;
+  const scrollCalls = [];
+  const browserWorker = {
+    async scroll(...args) { scrollCalls.push(args); return { healthy: true }; },
+    async close() {},
+  };
+  const store = {
+    async loadQueue() { return { tasks: [], activity: [] }; },
+    async saveQueue() {},
+    async loadBrowserState() { return null; },
+    async saveBrowserState() {},
+  };
+  const app = createBulletinServer({ port: 0, store, browserWorker });
+  try {
+    const address = await app.listen();
+    const origin = "http://127.0.0.1:" + address.port;
+    const authorization = "Basic " + Buffer.from("owner:browser-console-test").toString("base64");
+    const denied = await fetch(origin + "/browser");
+    assert.equal(denied.status, 401);
+    await denied.text();
+
+    const browserResponse = await fetch(origin + "/browser", { headers: { authorization } });
+    assert.equal(browserResponse.status, 200);
+    const browserHtml = await browserResponse.text();
+    for (const feature of ["touchstart", "touchend", 'addEventListener("wheel"', "PageDown", "scrollUp", "scrollDown", "Scroll browser page up", "CONNECTED · SIGN IN REQUIRED"]) {
+      assert.ok(browserHtml.includes(feature), "browser console should include " + feature);
+    }
+
+    const scrollDenied = await fetch(origin + "/api/browser/scroll", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ x: 720, y: 500, deltaX: 0, deltaY: 500 }) });
+    assert.equal(scrollDenied.status, 401);
+    await scrollDenied.text();
+    const scrollAllowed = await fetch(origin + "/api/browser/scroll", {
+      method: "POST",
+      headers: { authorization, "content-type": "application/json" },
+      body: JSON.stringify({ x: 360, y: 420, deltaX: 0, deltaY: 500 }),
+    });
+    assert.equal(scrollAllowed.status, 200);
+    assert.deepEqual(await scrollAllowed.json(), { healthy: true });
+    assert.deepEqual(scrollCalls, [[360, 420, 0, 500]]);
+
+    const tasksHtml = await (await fetch(origin + "/widgets/tasks")).text();
+    assert.ok(tasksHtml.includes('type="checkbox" name="weekdays" value="0"'), "weekday selection should use mobile-friendly checkboxes");
+    assert.ok(!tasksHtml.includes('name="weekdays" multiple'), "avoid a difficult multi-select on mobile");
+    assert.ok(tasksHtml.includes("data-focus-key"), "task actions need stable focus identities");
+    assert.ok(tasksHtml.includes("renderedHtml"), "unchanged polling must not rebuild the focused task list");
+    assert.ok(tasksHtml.includes("target?.focus()"), "task list refresh should restore action focus");
+    assert.ok(tasksHtml.includes("aria-label"), "task actions should have descriptive accessible names");
+  } finally {
+    await app.close();
+    for (const key of keys) {
+      if (previous[key] === undefined) delete process.env[key];
+      else process.env[key] = previous[key];
+    }
+  }
 });

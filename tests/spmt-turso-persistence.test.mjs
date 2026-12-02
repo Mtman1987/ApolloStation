@@ -7,7 +7,7 @@ import { SqliteAuthorityStore } from "../packages/authority-sqlite/dist/index.js
 import { SqlitePlatformDataStore } from "../packages/platform-data-sqlite/dist/index.js";
 import { AuthService } from "../packages/auth-core/dist/index.js";
 import { hydrateSpmtFromTurso } from "../apps/spmt-service/dist/turso-hydrate.js";
-import { syncSpmtToTurso } from "../apps/spmt-service/dist/turso-sync.js";
+import { prepareTursoSyncTracking, resolveSpmtTursoAuthToken, syncSpmtToTurso } from "../apps/spmt-service/dist/turso-sync.js";
 
 // Minimal in-memory stand-in for the Turso HTTP (Hrana) endpoint: it stores
 // the statements the write-back sends and answers the hydrate's reads, so the
@@ -68,6 +68,14 @@ function createFakeTurso() {
       const table = tables.get(m[1]);
       return ok(["cid", "name", "type", "notnull", "dflt_value", "pk"], table ? table.columns.map((name, i) => [encode(i), encode(name), encode("TEXT"), encode(0), { type: "null" }, encode(i < table.pkCount ? 1 : 0)]) : []);
     }
+    if ((m = sql.match(/^SELECT "([^"]+)" FROM "([^"]+)" WHERE "([^"]+)" IN \(([^)]+)\)$/))) {
+      const table = tables.get(m[2]);
+      if (!table) throw new Error(`no such table: ${m[2]}`);
+      const column = m[3];
+      const values = new Set(args.map(String));
+      const rows = [...table.rows.values()].filter(row => values.has(String(row.get(column))));
+      return ok([m[1]], rows.map(row => [encode(row.get(m[1]) ?? null)]));
+    }
     if ((m = sql.match(/^SELECT COUNT\(\*\) FROM "([^"]+)"$/))) {
       const table = tables.get(m[1]);
       if (!table) throw new Error(`no such table: ${m[1]}`);
@@ -102,6 +110,17 @@ function createFakeTurso() {
 
 const NOW = "2026-11-25T12:00:00.000Z";
 
+test("the existing shared Turso writer takes precedence over the Node 1 fallback", () => {
+  assert.equal(resolveSpmtTursoAuthToken({
+    NODE1_TURSO_AUTH_TOKEN: "node1-proven-writer-token",
+    TURSO_AUTH_TOKEN: "legacy-shared-fallback-token",
+  }), "legacy-shared-fallback-token");
+  assert.equal(resolveSpmtTursoAuthToken({
+    TURSO_AUTH_TOKEN: "legacy-shared-fallback-token",
+  }), "legacy-shared-fallback-token");
+  assert.equal(resolveSpmtTursoAuthToken({}), undefined);
+});
+
 test("spmt identity state survives a local wipe through the Turso write-back and hydrate", async () => {
   const root = mkdtempSync(join(tmpdir(), "spmt-turso-roundtrip-"));
   const databasePath = join(root, "apollo.sqlite");
@@ -117,6 +136,7 @@ test("spmt identity state survives a local wipe through the Turso write-back and
   try {
     authority = new SqliteAuthorityStore(databasePath);
     platform = new SqlitePlatformDataStore(databasePath);
+    prepareTursoSyncTracking({ databasePath });
     authority.putUser({ id: "user_probe", createdAt: NOW });
     authority.putTenant({ id: "tenant_probe", ownerUserId: "user_probe", status: "active", name: "Probe tenant", createdAt: NOW, updatedAt: NOW });
     authority.putWorkspace({ tenantId: "tenant_probe", revision: 7, appearance: { theme: "dark" }, dockSlots: ["app-a", null, "app-c"], ttsSubscriptionIds: ["sub-1"], appThemes: { chat: "midnight" }, updatedAt: NOW });
@@ -208,14 +228,15 @@ test("hydrate preserves XP eventType and metadata so the sync round trip stays l
     const hydrateReport = await hydrateSpmtFromTurso({ authority, platform, fetchImpl: fake.fetchImpl });
     await hydrateReport.xpFill;
     assert.equal(hydrateReport.tables.spmt_xp_ledger.inserted, 1);
+    prepareTursoSyncTracking({ databasePath });
+    const syncReport = await syncSpmtToTurso({ databasePath, fetchImpl: fake.fetchImpl });
+    assert.equal(syncReport.tables.spmt_xp_ledger.written, 0, "hydrated XP rows are not rewritten to Turso");
     const events = authority.listXp("tenant_meta", "user_meta");
     assert.equal(events.length, 1);
     assert.equal(events[0].eventType, "dsh-twitch-message");
     assert.deepEqual(events[0].metadata, { schemaVersion: 1, serverId: "server-1", channel: "general" });
 
-    // The write-back must mirror the facets back instead of stripping them.
-    const syncReport = await syncSpmtToTurso({ databasePath, fetchImpl: fake.fetchImpl });
-    assert.equal(syncReport.tables.spmt_xp_ledger.error, undefined);
+    // The remote row remains unchanged; immutable hydrated XP is not re-written.
     const mirrored = JSON.parse(fake.tables.get("spmt_xp_ledger").rows.get(JSON.stringify(["xp_meta"])).get("body"));
     assert.equal(mirrored.eventType, "dsh-twitch-message");
     assert.deepEqual(mirrored.metadata, { schemaVersion: 1, serverId: "server-1", channel: "general" });
@@ -348,6 +369,10 @@ test("turso hydrate retries a failed page fetch instead of aborting the boot", a
     assert.equal(hydrateReport.tables.spmt_xp_ledger.remote, TOTAL);
     assert.equal(hydrateReport.tables.spmt_xp_ledger.inserted, TOTAL);
     assert.equal(authority.listXp("tenant_bulk", "user_bulk").length, TOTAL);
+    const syncReport = await syncSpmtToTurso({ databasePath, fetchImpl: fake.fetchImpl });
+    assert.equal(syncReport.tables.spmt_xp_ledger.error, undefined);
+    assert.equal(syncReport.tables.spmt_xp_ledger.written, 0, "background-hydrated XP rows are already durable remotely");
+    assert.equal(syncReport.tables.spmt_xp_ledger.pending, 0);
   } finally {
     authority?.close(); platform?.close();
     if (previousUrl === undefined) delete process.env.TURSO_DATABASE_URL; else process.env.TURSO_DATABASE_URL = previousUrl;
@@ -406,6 +431,9 @@ test("turso hydrate defers the XP ledger to a background fill by default", async
     authority = new SqliteAuthorityStore(databasePath);
     platform = new SqlitePlatformDataStore(databasePath);
     const hydrateReport = await hydrateSpmtFromTurso({ authority, platform, fetchImpl: slowLedgerFetch });
+    // The service installs triggers after the initial hydrate returns while
+    // the large XP ledger continues filling in the background.
+    prepareTursoSyncTracking({ databasePath });
     const atReturn = hydrateReport.tables.spmt_xp_ledger;
     assert.equal(atReturn.deferred, true, "the boot pass defers the ledger instead of paging it inline");
     assert.equal(atReturn.remote, TOTAL, "the boot pass probes the ledger size for the report");
@@ -505,5 +533,76 @@ test("turso sync and hydrate stay disabled without credentials", async () => {
     if (previousToken !== undefined) process.env.TURSO_AUTH_TOKEN = previousToken;
     if (previousShared !== undefined) process.env.SHARED_TURSO_DATABASE_URL = previousShared;
     if (previousNode !== undefined) process.env.NODE1_TURSO_AUTH_TOKEN = previousNode;
+  }
+});
+
+
+
+test("incremental Turso sync writes only changed rows and becomes idle after a successful flush", async () => {
+  const root = mkdtempSync(join(tmpdir(), "spmt-turso-incremental-"));
+  const databasePath = join(root, "apollo.sqlite");
+  const fake = createFakeTurso();
+  const previousUrl = process.env.TURSO_DATABASE_URL, previousToken = process.env.TURSO_AUTH_TOKEN;
+  process.env.TURSO_DATABASE_URL = "libsql://fake-turso.invalid";
+  process.env.TURSO_AUTH_TOKEN = "fake-token";
+  let authority, platform;
+  try {
+    authority = new SqliteAuthorityStore(databasePath);
+    platform = new SqlitePlatformDataStore(databasePath);
+    prepareTursoSyncTracking({ databasePath });
+    authority.putUser({ id:"user_incremental", createdAt:NOW });
+    authority.appendXp({ id:"xp_incremental", tenantId:"tenant_incremental", userId:"user_incremental", delta:1, sourceAppId:"spmt", reason:"initial", idempotencyKey:"xp_incremental", createdAt:NOW });
+    const first = await syncSpmtToTurso({ databasePath, fetchImpl:fake.fetchImpl });
+    assert.equal(first.tables.spmt_users.written, 1);
+    assert.equal(first.tables.spmt_xp_ledger.written, 1);
+    const idle = await syncSpmtToTurso({ databasePath, fetchImpl:fake.fetchImpl });
+    assert.equal(idle.tables.spmt_users.written, 0);
+    assert.equal(idle.tables.spmt_xp_ledger.written, 0);
+    authority.putUser({ id:"user_incremental", createdAt:"2026-11-26T12:00:00.000Z" });
+    const changed = await syncSpmtToTurso({ databasePath, fetchImpl:fake.fetchImpl });
+    assert.equal(changed.tables.spmt_users.written, 1);
+    assert.equal(changed.tables.spmt_xp_ledger.written, 0);
+    const remoteUser = JSON.parse(fake.tables.get("spmt_users").rows.get(JSON.stringify(["user_incremental"])).get("body"));
+    assert.equal(remoteUser.createdAt, "2026-11-26T12:00:00.000Z");
+    const idleAgain = await syncSpmtToTurso({ databasePath, fetchImpl:fake.fetchImpl });
+    assert.equal(idleAgain.tables.spmt_users.written, 0);
+    assert.equal(idleAgain.tables.spmt_xp_ledger.written, 0);
+  } finally {
+    authority?.close(); platform?.close();
+    if (previousUrl === undefined) delete process.env.TURSO_DATABASE_URL; else process.env.TURSO_DATABASE_URL = previousUrl;
+    if (previousToken === undefined) delete process.env.TURSO_AUTH_TOKEN; else process.env.TURSO_AUTH_TOKEN = previousToken;
+    rmSync(root, { recursive:true, force:true });
+  }
+});
+
+test("turso write-back logs per-table failures without leaking the auth token", async () => {
+  const root = mkdtempSync(join(tmpdir(), "spmt-turso-write-error-"));
+  const databasePath = join(root, "apollo.sqlite");
+  const token = "unit-test-token-not-secret";
+  const previousUrl = process.env.TURSO_DATABASE_URL, previousToken = process.env.TURSO_AUTH_TOKEN;
+  const errors = [];
+  const originalError = console.error;
+  console.error = (...values) => errors.push(values.join(" "));
+  process.env.TURSO_DATABASE_URL = "libsql://fake-turso.invalid";
+  process.env.TURSO_AUTH_TOKEN = token;
+  let authority, platform;
+  try {
+    authority = new SqliteAuthorityStore(databasePath);
+    platform = new SqlitePlatformDataStore(databasePath);
+    prepareTursoSyncTracking({ databasePath });
+    authority.putUser({ id: "sync-write-probe", createdAt: NOW });
+    const fetchImpl = async () => new Response(JSON.stringify({
+      error: { message: "SQL write operations are forbidden; Authorization: Bearer " + token },
+    }), { status: 403, headers: { "content-type": "application/json" } });
+    const report = await syncSpmtToTurso({ databasePath, fetchImpl });
+    assert.match(report.tables.spmt_users.error, /SQL write operations are forbidden/);
+    assert.ok(errors.some(line => line.includes("spmt_users") && line.includes("SQL write operations are forbidden")));
+    assert.doesNotMatch(JSON.stringify(report) + errors.join("\\n"), new RegExp(token));
+  } finally {
+    console.error = originalError;
+    authority?.close(); platform?.close();
+    if (previousUrl === undefined) delete process.env.TURSO_DATABASE_URL; else process.env.TURSO_DATABASE_URL = previousUrl;
+    if (previousToken === undefined) delete process.env.TURSO_AUTH_TOKEN; else process.env.TURSO_AUTH_TOKEN = previousToken;
+    rmSync(root, { recursive: true, force: true });
   }
 });
