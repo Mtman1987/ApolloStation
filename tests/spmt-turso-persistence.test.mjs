@@ -114,7 +114,7 @@ test("the existing shared Turso writer takes precedence over the Node 1 fallback
   assert.equal(resolveSpmtTursoAuthToken({
     NODE1_TURSO_AUTH_TOKEN: "node1-proven-writer-token",
     TURSO_AUTH_TOKEN: "legacy-shared-fallback-token",
-  }), "node1-proven-writer-token");
+  }), "legacy-shared-fallback-token");
   assert.equal(resolveSpmtTursoAuthToken({
     TURSO_AUTH_TOKEN: "legacy-shared-fallback-token",
   }), "legacy-shared-fallback-token");
