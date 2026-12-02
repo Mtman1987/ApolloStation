@@ -34,7 +34,7 @@ import { PlatformDataError, PlatformDataService, type OAuthClientV1 } from "@spm
 import { SqliteMediaAssetStore, SqlitePlatformDataStore } from "@spmt/platform-data-sqlite";
 import { PlatformOperations, type CoderRuntimeV1, type CommunityAssistantRuntimeV1 } from "@spmt/platform-ops";
 import { hydrateSpmtFromTurso, type TursoHydrateReport } from "./turso-hydrate.js";
-import { syncSpmtToTurso, type TursoSyncReport } from "./turso-sync.js";
+import { prepareTursoSyncTracking, syncSpmtToTurso, type TursoSyncReport } from "./turso-sync.js";
 import {
   ProviderGrantBroker,
   ProviderGrantError,
@@ -1082,8 +1082,10 @@ export function createSpmtService(options: SpmtServiceOptions) {
       if (tursoSyncReport.enabled) {
         const failed = Object.entries(tursoSyncReport.tables).filter(([, stats]) => stats.error);
         const written = Object.values(tursoSyncReport.tables).reduce((total, stats) => total + stats.written, 0);
-        const detail = `synced in ${tursoSyncReport.durationMs}ms, ${written} rows written${failed.length ? `; errors: ${failed.map(([name]) => name).join(",")}` : ""}`;
-        health.setDependency("turso-sync", failed.length ? "degraded" : "ready", detail.slice(0, 200));
+        const pending = Object.values(tursoSyncReport.tables).reduce((total, stats) => total + (stats.pending ?? 0), 0);
+        const failure = tursoSyncReport.error || failed.map(([name, stats]) => `${name}: ${stats.error}`).join("; ");
+        const detail = `incremental sync in ${tursoSyncReport.durationMs}ms, ${written} rows written, ${pending} pending${failure ? `; errors: ${failure}` : ""}`;
+        health.setDependency("turso-sync", failure ? "degraded" : "ready", detail.slice(0, 200));
       } else {
         health.setDependency("turso-sync", "degraded", tursoSyncReport.reason ?? "turso credentials not configured");
       }
@@ -1125,6 +1127,16 @@ export function createSpmtService(options: SpmtServiceOptions) {
         const message = error instanceof Error ? error.message : "turso hydrate failed";
         health.setDependency("turso-hydrate", "unavailable", message.slice(0, 200));
         console.error("[spmt] turso hydrate failed:", message);
+      }
+      if (runtimeMode === "production") {
+        try {
+          const tracking = prepareTursoSyncTracking({ databasePath: options.databasePath });
+          console.log(`[spmt] Turso incremental sync tracking ready for ${tracking.tables.length} mirrored tables`);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : "Turso incremental sync tracking setup failed";
+          health.setDependency("turso-sync", "unavailable", message.slice(0, 200));
+          console.error("[spmt] Turso incremental sync tracking setup failed:", message);
+        }
       }
       return new Promise<void>((done, reject) => {
         server.once("error", reject);
