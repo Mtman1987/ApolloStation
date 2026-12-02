@@ -234,7 +234,10 @@ export async function syncSpmtToTurso(options: { databasePath: string; fetchImpl
         report.tables[table.remote] = await syncTable(local, remote, table);
       } catch (error) {
         const message = safeSyncError(error, token);
-        report.tables[table.remote] = { local:0, written:0, pending:0, error:message };
+        const pending = tableExists(local, DIRTY_TABLE)
+          ? Number((local.prepare(`SELECT COUNT(*) AS count FROM ${ident(DIRTY_TABLE)} WHERE table_name = ?`).get(table.remote) as { count:number } | undefined)?.count ?? 0)
+          : 0;
+        report.tables[table.remote] = { local:0, written:0, pending, error:message };
         console.error(`[spmt] Turso sync failed for ${table.remote}: ${message}`);
       }
     }
