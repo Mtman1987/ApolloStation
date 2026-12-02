@@ -59,7 +59,7 @@ test("readiness requires persistent review and pause/stop signal support when Tu
 });
 
 test("required browser readiness fails closed unless its Turso session state is encrypted", () => {
-  const base = { browserRequired:true, browserStarted:true, browserSessionReady:true, browserStateEncryptionConfigured:true, browserStateEncrypted:true, queueStateEncrypted:true, persistenceRequired:true, persistenceAvailable:true };
+  const base = { browserRequired:true, browserStarted:true, browserSessionReady:true, browserStateEncryptionConfigured:false, browserStateEncrypted:false, queueStateEncrypted:false, persistenceRequired:true, persistenceAvailable:true };
   assert.deepEqual(readinessStatus(base), { ready:false, statusCode:503 });
   assert.deepEqual(readinessStatus({ ...base, browserStateEncryptionConfigured:true, browserStateEncrypted:false }), { ready:false, statusCode:503 });
   assert.deepEqual(readinessStatus({ ...base, browserStateEncryptionConfigured:true, browserStateEncrypted:true, queueStateEncrypted:false }), { ready:false, statusCode:503 });
