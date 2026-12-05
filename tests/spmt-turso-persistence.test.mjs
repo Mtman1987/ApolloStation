@@ -259,6 +259,7 @@ test("turso sync pages large local tables instead of materializing them", async 
   try {
     authority = new SqliteAuthorityStore(databasePath);
     platform = new SqlitePlatformDataStore(databasePath);
+    prepareTursoSyncTracking({ databasePath });
     authority.putUser({ id: "user_bulk", createdAt: NOW });
     // More than two 2000-row pages: the promoted seed-era XP ledger is
     // ~180k rows, and the sync must stream it in bounded pages.
@@ -365,6 +366,8 @@ test("turso hydrate retries a failed page fetch instead of aborting the boot", a
     authority = new SqliteAuthorityStore(databasePath);
     platform = new SqlitePlatformDataStore(databasePath);
     const hydrateReport = await hydrateSpmtFromTurso({ authority, platform, fetchImpl: flakyFetch, pageSize: 2000 });
+    // Install incremental tracking after hydration so imported rows are not re-marked dirty.
+    prepareTursoSyncTracking({ databasePath });
     assert.equal(failedPageAttempts, 2, "the middle page's fetch fails twice before succeeding");
     assert.equal(hydrateReport.tables.spmt_xp_ledger.remote, TOTAL);
     assert.equal(hydrateReport.tables.spmt_xp_ledger.inserted, TOTAL);
