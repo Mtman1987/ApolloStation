@@ -1,6 +1,7 @@
 const { spawn } = require('node:child_process');
 const { mkdir } = require('node:fs/promises');
 const { isAbsolute } = require('node:path');
+const { performRestreamLogin, SUBMIT_LABELS } = require('./restream-login');
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -42,15 +43,17 @@ function allowedRestreamHost(value) {
   }
 }
 
-function createRestreamControl({ chromiumPath, chromium, profileDir, spawnImpl = spawn }) {
+function createRestreamControl({ chromiumPath, chromium, profileDir, spawnImpl = spawn, login = null }) {
   if (typeof profileDir !== 'string' || !isAbsolute(profileDir)) throw Error('RESTREAM_PROFILE_DIR must be an explicit absolute persistent-volume path');
   const controlUrl = process.env.RESTREAM_CONTROL_URL || 'https://app.restream.io/channel';
+  const loginConfig = login && login.email && login.password ? login : null;
   let display;
   let context;
   let page;
   let launchTask;
   let startTask;
   let resetTask;
+  let loginTask;
   let lastError = '';
 
   async function stopProcess(proc) {
@@ -304,6 +307,37 @@ function createRestreamControl({ chromiumPath, chromium, profileDir, spawnImpl =
     return resetTask;
   }
 
+  // Vaulted-credential sign-in (owner design, 2026-11-25). Runs only when
+  // the controller has classified the current page as login_required; the
+  // reason for the sign-out is irrelevant and is never inspected. Email/SMS
+  // verification is not automated — the login routine stops there and this
+  // method reports that sign-in is still required, for a human to complete.
+  async function login() {
+    if (process.env.RESTREAM_AUTOMATION_ENABLED !== 'true') throw Error('Restream automation is disabled');
+    if (!loginConfig) throw Error('Restream login credentials are not configured');
+    if (startTask || resetTask) throw Error('Restream control action is already in progress');
+    if (loginTask) return loginTask;
+    loginTask = (async () => {
+      const before = await status();
+      if (before.state !== 'login_required') {
+        return { ok: true, action: 'login-not-required', before, after: before };
+      }
+      const targetPage = await ensureBrowser();
+      await performRestreamLogin(targetPage, loginConfig, {
+        clickSubmit: patterns => clickExactly(patterns || SUBMIT_LABELS),
+      });
+      const deadline = Date.now() + 30000;
+      let after = await status();
+      while (after.state === 'login_required' && Date.now() < deadline) {
+        await delay(1500);
+        after = await status();
+      }
+      if (after.state === 'login_required') throw Error('Restream sign-in is still required after the login routine');
+      return { ok: true, action: 'login', before, after };
+    })().finally(() => { loginTask = undefined; });
+    return loginTask;
+  }
+
   async function close() {
     await context?.close().catch(() => {});
     context = undefined;
@@ -312,7 +346,7 @@ function createRestreamControl({ chromiumPath, chromium, profileDir, spawnImpl =
     display = undefined;
   }
 
-  return { status, controlledStart, controlledReset, close };
+  return { status, controlledStart, controlledReset, login, close };
 }
 
 module.exports = { createRestreamControl, allowedRestreamHost };
