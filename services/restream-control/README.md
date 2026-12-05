@@ -3,7 +3,7 @@
 **Package:** @spmt/restream-control  
 **Location:** services/restream-control  
 **Runtime:** isolated Node.js/Express/Playwright service.  
-**Intended placement:** private Apollo Node 2 service boundary. It is not a Node 3 service and is not currently launched by scripts/hostless/start-node.mjs.
+**Intended placement:** private Apollo Node 2 service boundary. It is not a Node 3 service. The Hostless Node 2 supervisor (scripts/hostless/start-node.mjs) launches it — together with the Lounge watchdog (src/watchdog-start.js) — only when the dedicated control credential and the vaulted Restream login secrets are provisioned; see §10 for that composition.
 
 ## 1. Responsibility
 
@@ -12,18 +12,19 @@ This service preserves the StreamWeaver Restream browser-control contract:
 - GET /restream/status
 - POST /restream/start
 - POST /restream/reset
+- POST /restream/login
 
-It opens the authenticated Restream web UI in a persistent Chromium profile, recognizes only known visible start/stop controls, and performs a controlled start/reset only when automation is explicitly enabled.
+It opens the authenticated Restream web UI in a Chromium profile, recognizes only known visible start/stop controls, and performs a controlled start/reset only when automation is explicitly enabled. The login route runs the vaulted-credential sign-in routine (§10) and reports success only when the page is no longer classified login_required.
 
 It is not a general browser automation endpoint. It does not expose screenshots, arbitrary selectors, remote debugging, arbitrary URLs, cookies or profile contents.
 
 ## 2. Current integration status
 
-The service implementation and its tests exist. Chat Gateway/StreamWeaver configuration supports RESTREAM_CONTROL_ORIGIN and RESTREAM_CONTROL_CREDENTIAL. However, the active Hostless Node 2 process composition currently starts Chat Gateway, StreamWeaver web and optionally Nebula; it does not start this service.
+The service implementation and its tests exist. Chat Gateway/StreamWeaver configuration supports RESTREAM_CONTROL_ORIGIN and RESTREAM_CONTROL_CREDENTIAL. The Hostless Node 2 supervisor wiring now exists (§10): the service and the Lounge watchdog are supervised Node 2 processes, gated on their secrets being provisioned, bound to loopback only.
 
-The previous README described a separate Node 3/Oracle deployment. That topology is retired and is not an approved Apollo production target. Before this service is used in production, integrate it as an Apollo-owned Node 2 supervised process or a private Hostless app with an explicit service boundary, persistent profile mount, HTTPS certificate, health/readiness and rollback. Do not revive Oracle, Fly, or a third node.
+The previous README described a separate Node 3/Oracle deployment. That topology is retired and is not an approved Apollo production target. Do not revive Oracle, Fly, or a third node.
 
-Until that integration and owner rehearsal are complete, keep RESTREAM_AUTOMATION_ENABLED=false and treat the service as unaccepted infrastructure code.
+Until the owner rehearsal is complete, keep RESTREAM_AUTOMATION_ENABLED=false and treat the service as unaccepted infrastructure code.
 
 ## 3. HTTP contract
 
@@ -50,13 +51,22 @@ Optional:
 - RESTREAM_CONTROL_URL — defaults to https://app.restream.io/channel.
 - RESTREAM_CONTROL_HOST and RESTREAM_CONTROL_PORT — listener binding, subject to private network policy.
 
+Hostless Node 2 mode (§10) adds:
+
+- RESTREAM_EMAIL / RESTREAM_PASSWORD — the Restream account login, supplied only as vault-injected secrets; enables the login routine and the ephemeral profile mode. Never a repository value.
+- RESTREAM_TOTP_SECRET — optional authenticator-app (TOTP) secret for the same login; email/SMS verification is never automated.
+- RESTREAM_PROFILE_EPHEMERAL=1 — explicit opt-in to an ephemeral profile (see §5); refused unless the login secrets above are configured.
+- RESTREAM_CONTROL_ORIGIN — the watchdog's loopback address for this service (defaults to http://127.0.0.1:3018).
+
 Never log environment values or browser profile content.
 
 ## 5. Persistent browser profile
 
 The authenticated Restream profile must live on an encrypted, durable, mounted volume. The process requires an absolute profile path and a marker file that proves the expected mount is present. It creates an exclusive lock to prevent two controllers from using the same profile.
 
-A fresh profile reports login_required until the owner signs in through the approved secure process. Do not automate login, export cookies, upload the profile, or put profile contents into repository artifacts.
+A fresh profile reports login_required until the owner signs in through the approved secure process. In the persistent-volume composition, do not automate login, export cookies, upload the profile, or put profile contents into repository artifacts.
+
+**Owner-directed exception (Hostless Node 2, §10):** Hostless offers no durable volume, so the profile there is ephemeral by platform design. For that composition only, the owner directed automated re-login from vaulted credentials (2026-11-25) as the compensating control: the login routine runs only when the page is already classified login_required, uses only the injected secrets, and never exports or persists the profile anywhere else.
 
 If the process is forcibly killed and a lock remains, first verify no controller is active before removing the lock from the mounted profile. Never delete a lock while Chromium may still be using the profile.
 
@@ -101,14 +111,25 @@ The package uses Express and Playwright. Chromium and Xvfb are runtime dependenc
 
 ## 9. Integration checklist
 
-- [ ] Add the service to the Node 2 supervised process map or deploy it as an explicitly private Hostless app.
-- [ ] Provide a durable encrypted profile mount and marker.
-- [ ] Provide private HTTPS certificate/key and private service DNS.
+- [x] Add the service to the Node 2 supervised process map (Hostless mode, §10) or deploy it as an explicitly private Hostless app.
+- [ ] Provide a durable encrypted profile mount and marker (persistent-volume composition only; Hostless mode uses §10 instead).
+- [ ] Provide private HTTPS certificate/key and private service DNS (non-loopback binds only; Hostless mode binds loopback).
 - [ ] Inject a dedicated 32+ character RESTREAM_CONTROL_CREDENTIAL.
 - [ ] Configure StreamWeaver with the private HTTPS origin and credential.
 - [ ] Confirm /healthz and authenticated /restream/status.
-- [ ] Verify login_required state and owner-controlled sign-in.
+- [ ] Verify login_required state and owner-controlled sign-in (or the §10 vaulted login routine).
 - [ ] Keep automation disabled until owner approves a rehearsal.
 - [ ] Verify controlled start/reset and UI state after action.
 - [ ] Verify restart, lock cleanup, volume persistence and rollback.
 - [ ] Confirm no public listener, debug port, screenshot, cookie or profile leak.
+
+## 10. Hostless Node 2 mode (owner-directed)
+
+The Lounge's original Fly worker held the Restream session in a persistent browser profile and kept the broadcast alive with a 15-second keep-alive loop. Hostless has no durable storage, so this composition adapts that design under the owner's explicit direction (2026-11-25):
+
+- **Supervised, gated startup.** scripts/hostless/start-node.mjs starts this service and the Lounge watchdog on Node 2 only when RESTREAM_CONTROL_CREDENTIAL (32+ characters) and the vaulted RESTREAM_EMAIL/RESTREAM_PASSWORD secrets are all provisioned. Service dependencies and a Chromium executable are provisioned at startup following the scripts/local-browser precedent; any failure defers both processes with a warning and leaves the rest of the node untouched.
+- **Loopback only.** The service binds 127.0.0.1 and serves plain HTTP on that loopback bind (every caller — StreamWeaver and the watchdog — is a sibling process on the same node). Non-loopback binds still require the private-HTTPS configuration of §6.
+- **Ephemeral profile + automated re-login.** RESTREAM_PROFILE_DIR points into /tmp and RESTREAM_PROFILE_EPHEMERAL=1 records that the profile is expected to be wiped. Whenever the watchdog observes login_required — for any reason; the reason is never inspected — it calls POST /restream/login, and the controller signs in with the injected secrets. Authenticator-app challenges are answered from RESTREAM_TOTP_SECRET. Email/SMS verification codes are never automated: the routine stops, status keeps reporting login_required, and a human completes that sign-in.
+- **Watchdog.** src/watchdog.js mirrors the original worker's keep-alive shape: immediate first check, 15-second interval on an unref'd timer, no overlapping checks, 30-second backoff with a warning after a failure. login_required triggers the login routine; offline triggers POST /restream/start (the Go Live click); live requires nothing. The watchdog holds no browser and no Restream credentials — only this service's bearer credential.
+- **No local rendering.** Nothing in this composition renders or previews the video: the OverlayBay composition is added to Restream as its single browser source and Restream renders, compiles, and transcodes it on its own servers, exactly as in the original design.
+- **Arming.** RESTREAM_AUTOMATION_ENABLED stays false until the owner rehearsal; the supervisor passes the value through from the node environment unchanged. Setting it true is part of the owner's go-live step, together with depositing the secrets.

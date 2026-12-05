@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // Production supervisor for the two independent Hostless node applications.
 // Node services remain isolated by role; deployment concurrency is owned by the release workflow.
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { resolve } from "node:path";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { mergeNebulaRuntimeConfig, resolveNebulaServerTarget } from "./nebula-runtime-config.mjs";
 import { optionalWorkerEnabled } from "./worker-flags.mjs";
 
@@ -190,6 +190,63 @@ if (hearMeOutDatabasePath && hearMeOutSpmtOrigin) {
   console.info("[hearmeout] Room and voice web runtime configured on Node 2.");
 } else {
   console.warn("[hearmeout] Web runtime deferred: both HEARMEOUT_ROOM_DATABASE_PATH (persistent storage) and SPMT_ORIGIN (Node 1 authority) are required.");
+}
+
+// The Lounge broadcast controller (Restream) joins Node 2 only when its
+// dedicated control credential AND the vaulted Restream login secrets are
+// provisioned together: on Hostless the browser profile is ephemeral /tmp
+// storage, and the automated re-login from those secrets (the owner's
+// design) is the compensating control, so neither piece starts without the
+// other. Provisioning follows the local-browser precedent — service
+// dependencies and a Chromium executable are resolved at startup, and any
+// failure defers the controller with a warning instead of failing the node.
+// No local preview rendering is started: Restream renders the OverlayBay
+// browser source on its own servers.
+if (role === "node2") {
+  const restreamControlCredential = process.env.RESTREAM_CONTROL_CREDENTIAL?.trim();
+  const restreamLoginConfigured = Boolean(process.env.RESTREAM_EMAIL?.trim() && process.env.RESTREAM_PASSWORD);
+  if (restreamControlCredential && restreamControlCredential.length >= 32 && restreamLoginConfigured) {
+    const restreamServiceDir = resolve(root, "services/restream-control");
+    let restreamDepsReady = existsSync(resolve(restreamServiceDir, "node_modules/express")) || existsSync(resolve(root, "node_modules/express"));
+    if (!restreamDepsReady) {
+      const install = spawnSync("npm", ["install", "--omit=dev", "--no-audit", "--no-fund", "--prefix", restreamServiceDir], {
+        cwd: root, stdio: "inherit", timeout: 180000,
+        env: { ...process.env, PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "true" },
+      });
+      restreamDepsReady = install.status === 0 && existsSync(resolve(restreamServiceDir, "node_modules/express"));
+    }
+    let restreamChromiumPath = process.env.PLAYWRIGHT_EXECUTABLE_PATH?.trim() || "";
+    if (!restreamChromiumPath || !existsSync(restreamChromiumPath)) {
+      const localRuntime = resolve(root, "scripts/local-browser/runtime/chromium");
+      restreamChromiumPath = existsSync(localRuntime) ? localRuntime : (existsSync("/usr/bin/chromium") ? "/usr/bin/chromium" : "");
+    }
+    if (!restreamChromiumPath) {
+      const setup = spawnSync(process.execPath, [resolve(root, "scripts/setup-local-browser.mjs")], {
+        cwd: root, encoding: "utf8", timeout: 180000,
+      });
+      const candidate = String(setup.stdout || "").trim().split("\n").pop()?.trim() || "";
+      if (setup.status === 0 && candidate && existsSync(candidate)) restreamChromiumPath = candidate;
+    }
+    if (restreamDepsReady && restreamChromiumPath) {
+      const restreamPort = process.env.RESTREAM_CONTROL_PORT ?? "3018";
+      node2.push(["services/restream-control/src/server.js", {
+        PORT: restreamPort,
+        HOST: "127.0.0.1",
+        RESTREAM_PROFILE_DIR: process.env.RESTREAM_PROFILE_DIR ?? "/tmp/apollo-restream-profile",
+        RESTREAM_PROFILE_EPHEMERAL: "1",
+        PLAYWRIGHT_EXECUTABLE_PATH: restreamChromiumPath,
+        RESTREAM_AUTOMATION_ENABLED: process.env.RESTREAM_AUTOMATION_ENABLED ?? "false",
+      }]);
+      node2.push(["services/restream-control/src/watchdog-start.js", {
+        RESTREAM_CONTROL_ORIGIN: "http://127.0.0.1:" + restreamPort,
+      }]);
+      console.info("[restream-control] Lounge broadcast controller and watchdog configured on Node 2 (loopback only; automation " + (process.env.RESTREAM_AUTOMATION_ENABLED === "true" ? "enabled" : "disabled") + ").");
+    } else {
+      console.warn("[restream-control] Lounge broadcast controller deferred: " + (!restreamDepsReady ? "service dependencies could not be installed" : "no Chromium executable could be provisioned") + ".");
+    }
+  } else {
+    console.warn("[restream-control] Lounge broadcast controller deferred: requires RESTREAM_CONTROL_CREDENTIAL (32+ characters) and the vaulted RESTREAM_EMAIL/RESTREAM_PASSWORD secrets.");
+  }
 }
 
 node2.push(
