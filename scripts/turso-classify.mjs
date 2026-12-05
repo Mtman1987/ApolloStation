@@ -101,6 +101,8 @@ async function main() {
   await run("listing_shapes", `SELECT ${LIST_COLS}, CASE WHEN ${S_RIDE} THEN 1 ELSE 0 END AS f_ride, CASE WHEN ${S_BIC} THEN 1 ELSE 0 END AS f_bic, CASE WHEN ${S_SOC} THEN 1 ELSE 0 END AS f_social, CASE WHEN ${S_BOT} THEN 1 ELSE 0 END AS f_bot FROM ${STAGE} WHERE source = 'streamweaver' AND ${S_ANY} ORDER BY tenant_key, source_path LIMIT 800`);
   await run("nebula_listing", `SELECT ${LIST_COLS} FROM ${STAGE} WHERE source = 'nebula-legacy-global' ORDER BY source_path LIMIT 100`);
   await run("nebula_tag_probe", `SELECT json_type(payload_json, '$.tagPlayers') AS tag_players_type, json_extract(record_counts_json, '$.tagPlayers') AS tag_players_count FROM ${STAGE} WHERE source = 'nebula-legacy-global' AND source_path = 'data/app-state.json'`);
+  await run("duplicates", `SELECT source, COUNT(*) AS files, COUNT(DISTINCT payload_sha256) AS distinct_payloads, COUNT(DISTINCT source_sha256) AS distinct_sources FROM ${STAGE} GROUP BY source ORDER BY source`);
+  await run("duplicate_groups", `SELECT source, COUNT(*) AS dup_groups, SUM(c) AS files_in_dup_groups FROM (SELECT source, payload_sha256, COUNT(*) AS c FROM ${STAGE} GROUP BY source, payload_sha256 HAVING COUNT(*) > 1) GROUP BY source ORDER BY source`);
   await run("destinations", `SELECT namespace, COUNT(*) AS records, COUNT(DISTINCT tenant_id) AS tenants FROM apollo_async_json_records_v1 GROUP BY namespace ORDER BY namespace LIMIT 100`);
 
   const report = {
@@ -175,6 +177,12 @@ function digestMarkdown(report) {
   L.push("");
   L.push("## Nebula Tag probe (data/app-state.json)");
   for (const r of R.nebula_tag_probe) L.push(`- tagPlayers type: ${r.tag_players_type}, tagPlayers count (from record_counts): ${r.tag_players_count}`);
+  L.push("");
+  L.push("## Duplicate payloads (source | files | distinct payload_sha256 | distinct source_sha256)");
+  for (const r of R.duplicates) L.push(`- ${r.source}: ${r.files} | ${r.distinct_payloads} | ${r.distinct_sources}`);
+  L.push("");
+  L.push("## Duplicate groups (source | payload groups with >1 file | files in those groups)");
+  for (const r of R.duplicate_groups) L.push(`- ${r.source}: ${r.dup_groups} | ${r.files_in_dup_groups}`);
   L.push("");
   L.push("## Destination table apollo_async_json_records_v1 (namespace | records | tenants)");
   for (const r of R.destinations) L.push(`- ${r.namespace}: ${r.records} | ${r.tenants}`);
