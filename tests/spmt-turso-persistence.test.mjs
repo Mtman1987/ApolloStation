@@ -87,7 +87,7 @@ function createFakeTurso() {
       const count = table.rows.size;
       return ok(["min", "max", "count"], count === 0 ? [[{ type: "null" }, { type: "null" }, encode(0)]] : [[encode(1), encode(count), encode(count)]]);
     }
-    if ((m = sql.match(/^SELECT ([\\s\\S]+?) FROM "([^"]+)" WHERE "([^"]+)" IN \\((\\?(?:,\\s*\\?)*)\\)$/))) {
+    if ((m = sql.match(/^SELECT ([\s\S]+?) FROM "([^"]+)" WHERE "([^"]+)" IN \((\?(?:,\s*\?)*)\)$/))) {
       const table = tables.get(m[2]);
       if (!table) throw new Error(`no such table: ${m[2]}`);
       const column = m[3];
