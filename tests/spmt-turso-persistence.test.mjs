@@ -87,6 +87,16 @@ function createFakeTurso() {
       const count = table.rows.size;
       return ok(["min", "max", "count"], count === 0 ? [[{ type: "null" }, { type: "null" }, encode(0)]] : [[encode(1), encode(count), encode(count)]]);
     }
+    if ((m = sql.match(/^SELECT ([\\s\\S]+?) FROM "([^"]+)" WHERE "([^"]+)" IN \\((\\?(?:,\\s*\\?)*)\\)$/))) {
+      const table = tables.get(m[2]);
+      if (!table) throw new Error(`no such table: ${m[2]}`);
+      const column = m[3];
+      const selected = new Set(args.map((value) => String(value)));
+      const rows = [...table.rows.values()]
+        .filter((row) => selected.has(String(row.get(column) ?? "")))
+        .map((row) => [encode(row.get(column) ?? null)]);
+      return ok([column], rows);
+    }
     if ((m = sql.match(/^SELECT ([\s\S]+?) FROM "([^"]+)"(?: WHERE rowid > \?(?: AND rowid <= \?)?)?(?: ORDER BY rowid LIMIT (\d+)(?: OFFSET (\d+))?)?$/))) {
       const table = tables.get(m[2]);
       if (!table) throw new Error(`no such table: ${m[2]}`);
