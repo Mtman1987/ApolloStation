@@ -576,8 +576,8 @@ test("incremental Turso sync writes only changed rows and becomes idle after a s
     authority.putProviderLink({ provider:"discord", providerUserId:"provider_incremental", userId:"user_incremental", linkedAt:NOW });
     const linkSeed = await syncSpmtToTurso({ databasePath, fetchImpl:fake.fetchImpl });
     assert.equal(linkSeed.tables.spmt_provider_links.written, 1);
-    const idle = await syncSpmtToTurso({ databasePath, fetchImpl:fake.fetchImpl });
-    assert.equal(idle.tables.spmt_provider_links.written, 0);
+    const linkSeedIdle = await syncSpmtToTurso({ databasePath, fetchImpl:fake.fetchImpl });
+    assert.equal(linkSeedIdle.tables.spmt_provider_links.written, 0);
     authority.putProviderLink({ provider:"discord", providerUserId:"provider_incremental", userId:"user_incremental", linkedAt:"2026-11-26T12:00:00.000Z" });
     const changed = await syncSpmtToTurso({ databasePath, fetchImpl:fake.fetchImpl });
     assert.equal(changed.tables.spmt_provider_links.written, 1);
