@@ -165,7 +165,7 @@ test("Hostless recovery release keeps bounded polling, parallelizes independent 
 
   assert.ok(script.includes('"deploy", "status", String(deploymentId), "--json", "--wait", "--timeout", "60"'));
   assert.ok(script.includes("timeout: 75 * 1000,"));
-  assert.ok(script.includes("timeoutMs: 20 * 60 * 1000,"));
+  assert.ok(script.includes("timeoutMs: 10 * 60 * 1000,"));
   assert.ok(script.includes("checking the exact deployment through the Hostless API"));
   assert.ok(script.includes("waitForHostlessDeployment({"));
   assert.ok(script.includes('event?.type === "deployment"'));
@@ -267,4 +267,20 @@ test("canonical Hostless release wrapper forces both nodes and keeps validation 
   assert.ok(trigger.includes('node: "both"'));
   assert.ok(trigger.includes('detect_changes: "false"'));
   assert.ok(trigger.includes('skip_validation: "false"'));
+});
+
+test("shared Hostless deploy-helper changes do not deploy the unrelated Node 2 app", () => {
+  const workflow = readFileSync(new URL("../.github/workflows/hostless-three-node-deploy.yml", import.meta.url), "utf8");
+  const node2Cases = [...workflow.matchAll(/case "\$file" in([\s\S]*?)esac/g)]
+    .map(match => match[1])
+    .filter(block => block.includes("NODE2=true"));
+  assert.equal(node2Cases.length, 2, "manual and push change-detection branches are both covered");
+  assert.ok(node2Cases.every(block => !block.includes("scripts/hostless/ensure-node-app.mjs")));
+  assert.match(workflow, /scripts\/hostless\/ensure-node-app\.mjs\) NODE1=true/);
+});
+
+test("Bulletin-only changes always enable the Node 1 Turso preflight", () => {
+  const workflow = readFileSync(new URL("../.github/workflows/hostless-three-node-deploy.yml", import.meta.url), "utf8");
+  assert.match(workflow, /tools\/apollo-bulletin\/\*\) NODE1=true; NODE1_TURSO_REQUIRED=true/);
+  assert.match(workflow, /tools\/apollo-bulletin\/\*\)[\s\S]{0,120}NODE1_TURSO_REQUIRED=true/);
 });

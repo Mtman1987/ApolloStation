@@ -11,6 +11,11 @@ on:
       - "apps/discord-stream-hub/**"
       - "tests/*.test.mjs"
       - "docs/deployment/**"
+      - "docs/apollo-bulletin-managed-browser.md"
+      - "tools/apollo-bulletin/**"
+      - "tools/apollo-work-resumer/**"
+      - "apps/spmt-service/**"
+      - "packages/turso-http/**"
       - "tests/spacemountain-overlay-proxy.test.mjs"
       - "package.json"
       - "package-lock.json"
@@ -38,6 +43,17 @@ jobs:
           cache: npm
       - name: Install locked dependencies
         run: npm ci
+      - name: Verify the shared Turso writer when a CI writer is available
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL || vars.TURSO_DATABASE_URL || 'libsql://apollo-persistence-spike-mtman1987.aws-us-east-1.turso.io' }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          APOLLO_TURSO_LIVE_TEST: "1"
+        run: |
+          if [[ -z "$TURSO_AUTH_TOKEN" ]]; then
+            echo "::notice::No shared Turso writer is available in GitHub Actions. The live write probe is deferred to the approved Hostless Node 1 post-deploy readiness check, which uses the existing runtime credential."
+            exit 0
+          fi
+          node --test tools/apollo-bulletin/turso-live-smoke.test.mjs
       - name: Inventory SQLite persistence usage
         run: node scripts/audit-sqlite-usage.mjs --json > /tmp/apollo-sqlite-audit.json && node -e "const r=require('/tmp/apollo-sqlite-audit.json'); console.log(JSON.stringify(r.totals, null, 2))"
       - name: Ensure local media test tools

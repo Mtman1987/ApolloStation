@@ -37,7 +37,8 @@ if (selected.length === 0) {
 }
 
 const concurrency = Math.max(1, Math.min(4, Number(process.env.RELEASE_TEST_CONCURRENCY) || 4));
-const timeoutMs = Math.max(10000, Number(process.env.RELEASE_TEST_FILE_TIMEOUT_MS) || 30000);
+// Large SQLite/Turso hydration fixtures can legitimately exceed 30s on shared GitHub runners.
+const timeoutMs = Math.max(10000, Number(process.env.RELEASE_TEST_FILE_TIMEOUT_MS) || 60000);
 const shardStarted = Date.now();
 console.log(`Release validation shard ${shard}/${shardCount}: ${selected.length} of ${names.length} test files; ${concurrency} workers; per-file timeout ${timeoutMs}ms`);
 console.log("Each test file runs in its own process; progress and per-test output stream live.");
