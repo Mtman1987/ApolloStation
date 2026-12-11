@@ -571,14 +571,21 @@ test("incremental Turso sync writes only changed rows and becomes idle after a s
     const idle = await syncSpmtToTurso({ databasePath, fetchImpl:fake.fetchImpl });
     assert.equal(idle.tables.spmt_users.written, 0);
     assert.equal(idle.tables.spmt_xp_ledger.written, 0);
-    authority.putUser({ id:"user_incremental", createdAt:"2026-11-26T12:00:00.000Z" });
+    // Authority users are intentionally immutable (putUser uses DO NOTHING).
+    // Exercise change tracking with a mutable provider-link row instead.
+    authority.putProviderLink({ provider:"discord", providerUserId:"provider_incremental", userId:"user_incremental", linkedAt:NOW });
+    const linkSeed = await syncSpmtToTurso({ databasePath, fetchImpl:fake.fetchImpl });
+    assert.equal(linkSeed.tables.spmt_provider_links.written, 1);
+    const idle = await syncSpmtToTurso({ databasePath, fetchImpl:fake.fetchImpl });
+    assert.equal(idle.tables.spmt_provider_links.written, 0);
+    authority.putProviderLink({ provider:"discord", providerUserId:"provider_incremental", userId:"user_incremental", linkedAt:"2026-11-26T12:00:00.000Z" });
     const changed = await syncSpmtToTurso({ databasePath, fetchImpl:fake.fetchImpl });
-    assert.equal(changed.tables.spmt_users.written, 1);
+    assert.equal(changed.tables.spmt_provider_links.written, 1);
     assert.equal(changed.tables.spmt_xp_ledger.written, 0);
-    const remoteUser = JSON.parse(fake.tables.get("spmt_users").rows.get(JSON.stringify(["user_incremental"])).get("body"));
-    assert.equal(remoteUser.createdAt, "2026-11-26T12:00:00.000Z");
+    const remoteLink = JSON.parse(fake.tables.get("spmt_provider_links").rows.get(JSON.stringify(["discord","provider_incremental"])).get("body"));
+    assert.equal(remoteLink.linkedAt, "2026-11-26T12:00:00.000Z");
     const idleAgain = await syncSpmtToTurso({ databasePath, fetchImpl:fake.fetchImpl });
-    assert.equal(idleAgain.tables.spmt_users.written, 0);
+    assert.equal(idleAgain.tables.spmt_provider_links.written, 0);
     assert.equal(idleAgain.tables.spmt_xp_ledger.written, 0);
   } finally {
     authority?.close(); platform?.close();
