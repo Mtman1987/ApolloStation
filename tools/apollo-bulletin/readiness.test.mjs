@@ -11,6 +11,16 @@ test("readiness ignores optional browser and persistence fallback", () => {
 test("readiness requires configured persistence when policy requires it", () => {
   assert.deepEqual(readinessStatus({ browserRequired: false, browserStarted: true, persistenceRequired: true, persistenceAvailable: false }), { ready: false, statusCode: 503 });
 });
+test("readiness fails when configured Turso exists but writes are degraded", () => {
+  assert.deepEqual(readinessStatus({
+    browserRequired: true,
+    browserStarted: true,
+    persistenceRequired: true,
+    persistenceAvailable: true,
+    persistenceDegraded: true,
+  }), { ready: false, statusCode: 503 });
+});
+
 test("readiness passes when required dependencies are present", () => {
   assert.deepEqual(readinessStatus({ browserRequired: true, browserStarted: true, persistenceRequired: true, persistenceAvailable: true }), { ready: true, statusCode: 200 });
 });

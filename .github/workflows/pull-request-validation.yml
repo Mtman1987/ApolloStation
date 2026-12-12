@@ -10,6 +10,7 @@ on:
       - "apps/chat-gateway/**"
       - "apps/discord-stream-hub/**"
       - "tests/*.test.mjs"
+      - "tools/apollo-bulletin/**"
       - "docs/deployment/**"
       - "tests/spacemountain-overlay-proxy.test.mjs"
       - "package.json"
