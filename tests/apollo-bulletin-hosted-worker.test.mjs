@@ -178,6 +178,15 @@ test("Hostless cron endpoint is authenticated and wakes one due task per tick", 
   }
 });
 
+test("Bulletin task cards format scheduled times in the task IANA timezone", async () => {
+  const { bulletinWidgetHtml } = await import("../tools/apollo-bulletin/server.mjs");
+  const html = bulletinWidgetHtml("scheduler");
+  assert.match(html, /Intl\.DateTimeFormat/);
+  assert.match(html, /timeZone:zone/);
+  assert.match(html, /task\.schedule\?\.timeZone/);
+  assert.doesNotMatch(html, /new Date\(t\.nextRunAt\)\.toLocaleString/);
+});
+
 test("Hostless deploy config declares one named Bulletin dispatcher cron", async () => {
   const { readFile } = await import("node:fs/promises");
   const hostless = await readFile(new URL("../hostless.yaml", import.meta.url), "utf8");
