@@ -91,11 +91,22 @@ function createFakeTurso() {
       const table = tables.get(m[2]);
       if (!table) throw new Error(`no such table: ${m[2]}`);
       const column = m[3];
+      const cols = m[1].split(",").map((c) => c.trim().replaceAll('"', ""));
       const selected = new Set(args.map((value) => String(value)));
       const rows = [...table.rows.values()]
         .filter((row) => selected.has(String(row.get(column) ?? "")))
-        .map((row) => [encode(row.get(column) ?? null)]);
-      return ok([column], rows);
+        .map((row) => cols.map((c) => encode(row.get(c) ?? null)));
+      return ok(cols, rows);
+    }
+    if ((m = sql.match(/^SELECT ([\s\S]+?) FROM "([^"]+)" WHERE ((?:"[^"]+" = \?)(?: AND "[^"]+" = \?)*)$/))) {
+      const table = tables.get(m[2]);
+      if (!table) throw new Error(`no such table: ${m[2]}`);
+      const cols = m[1].split(",").map((c) => c.trim().replaceAll('"', ""));
+      const whereCols = [...m[3].matchAll(/"([^"]+)" = \?/g)].map((w) => w[1]);
+      const rows = [...table.rows.values()]
+        .filter((row) => whereCols.every((c, i) => String(row.get(c) ?? "") === String(args[i] ?? "")))
+        .map((row) => cols.map((c) => encode(row.get(c) ?? null)));
+      return ok(cols, rows);
     }
     if ((m = sql.match(/^SELECT ([\s\S]+?) FROM "([^"]+)"(?: WHERE rowid > \?(?: AND rowid <= \?)?)?(?: ORDER BY rowid LIMIT (\d+)(?: OFFSET (\d+))?)?$/))) {
       const table = tables.get(m[2]);
