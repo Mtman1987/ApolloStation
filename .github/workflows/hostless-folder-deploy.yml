@@ -3,7 +3,7 @@ name: ApolloStation fast folder deploy (prebuilt)
 # Build on GitHub Actions (cached, fast) and ship the prebuilt folder to
 # Hostless as a source upload, so Hostless skips npm ci + tsc entirely.
 # The archive carries a hostless.yaml whose build command is a no-op.
-# Requires HOSTLESS_TOKEN_NODE1 / HOSTLESS_TOKEN_NODE2 Actions secrets
+# Requires HOSTLESS_NODE1_TOKEN / HOSTLESS_NODE2_TOKEN Actions secrets
 # (API keys with deployments:write, one per Hostless account/project).
 
 on:
@@ -69,7 +69,7 @@ jobs:
       - name: Upload to Hostless
         if: inputs.node == 'both' || inputs.node == matrix.node
         env:
-          HOSTLESS_TOKEN: ${{ matrix.node == 'node1' && secrets.HOSTLESS_TOKEN_NODE1 || secrets.HOSTLESS_TOKEN_NODE2 }}
+          HOSTLESS_TOKEN: ${{ matrix.node == 'node1' && secrets.HOSTLESS_NODE1_TOKEN || secrets.HOSTLESS_NODE2_TOKEN }}
         run: |
           if [ -z "$HOSTLESS_TOKEN" ]; then
             echo "::error::HOSTLESS_TOKEN secret for ${{ matrix.node }} is not set"
