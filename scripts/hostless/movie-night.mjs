@@ -31,9 +31,18 @@ async function playerApi(action, extra = {}) {
   url.searchParams.set("password", PASSWORD);
   if (action) url.searchParams.set("action", action);
   for (const [k, v] of Object.entries(extra)) url.searchParams.set(k, String(v));
-  const res = await fetch(url, { headers: { "user-agent": "Mozilla/5.0" } });
-  if (!res.ok) throw new Error("provider HTTP " + res.status);
-  return res.json();
+  let lastError;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const res = await fetch(url, { headers: { "user-agent": "Mozilla/5.0", "accept-encoding": "gzip" } });
+      if (!res.ok) throw new Error("provider HTTP " + res.status);
+      return await res.json();
+    } catch (error) {
+      lastError = error;
+      await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+    }
+  }
+  throw lastError;
 }
 async function loadCatalog() {
   if (catalog && Date.now() - catalogAt < CATALOG_TTL_MS) return catalog;
@@ -251,5 +260,13 @@ const server = createServer(async (req, res) => {
     else res.destroy();
   }
 });
-server.listen(PORT, "127.0.0.1", () => console.info("[movie-night] listening on 127.0.0.1:" + PORT));
+server.listen(PORT, "127.0.0.1", () => {
+  console.info("[movie-night] listening on 127.0.0.1:" + PORT);
+  // Warm the catalog in the background so the first search is not the one
+  // paying the full provider fetch inside a request timeout.
+  loadCatalog().then(
+    (cat) => console.info("[movie-night] catalog warm: " + cat.movies.length + " movies, " + cat.series.length + " series"),
+    (error) => console.warn("[movie-night] catalog warm failed: " + String(error?.message || error).slice(0, 160)),
+  );
+});
 for (const signal of ["SIGTERM", "SIGINT"]) process.once(signal, () => server.close());
