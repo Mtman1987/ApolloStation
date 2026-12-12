@@ -44,22 +44,61 @@ async function playerApi(action, extra = {}) {
   }
   throw lastError;
 }
+// The full catalog JSON is tens of MB; JSON.parse of 58k+11k objects in
+// parallel OOM-killed the free-tier container. Fetch sequentially and
+// extract only the fields search needs straight from the response text.
+async function playerApiText(action) {
+  const url = new URL(BASE + "/player_api.php");
+  url.searchParams.set("username", USERNAME);
+  url.searchParams.set("password", PASSWORD);
+  url.searchParams.set("action", action);
+  let lastError;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const res = await fetch(url, { headers: { "user-agent": "Mozilla/5.0", "accept-encoding": "gzip" } });
+      if (!res.ok) throw new Error("provider HTTP " + res.status);
+      return await res.text();
+    } catch (error) {
+      lastError = error;
+      await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+    }
+  }
+  throw lastError;
+}
+const field = (chunk, name) => {
+  const m = new RegExp('"' + name + '"\\s*:\\s*(?:"((?:[^"\\\\]|\\\\.)*)"|([0-9.]+))').exec(chunk);
+  if (!m) return "";
+  if (m[2] !== undefined) return m[2];
+  try { return JSON.parse('"' + m[1] + '"'); } catch { return m[1]; }
+};
+function extractCatalog(text, kind) {
+  const items = [];
+  const idField = kind === "movie" ? "stream_id" : "series_id";
+  const posterField = kind === "movie" ? "stream_icon" : "cover";
+  for (const chunk of text.split(/\},\s*\{/)) {
+    const id = field(chunk, idField);
+    const title = field(chunk, "name");
+    if (!id || !title) continue;
+    items.push({
+      kind, id: String(id), title,
+      ext: kind === "movie" ? String(field(chunk, "container_extension") || "mp4").toLowerCase() : "mp4",
+      rating: String(field(chunk, "rating") || ""), poster: String(field(chunk, posterField) || ""),
+    });
+  }
+  return items;
+}
+let catalogLoading = null;
 async function loadCatalog() {
   if (catalog && Date.now() - catalogAt < CATALOG_TTL_MS) return catalog;
-  const [vod, series] = await Promise.all([playerApi("get_vod_streams"), playerApi("get_series")]);
-  catalog = {
-    movies: (Array.isArray(vod) ? vod : []).map((s) => ({
-      kind: "movie", id: String(s.stream_id), title: String(s.name || ""),
-      ext: String(s.container_extension || "mp4").toLowerCase(),
-      rating: s.rating ? String(s.rating) : "", poster: s.stream_icon || "",
-    })),
-    series: (Array.isArray(series) ? series : []).map((s) => ({
-      kind: "series", id: String(s.series_id), title: String(s.name || ""),
-      rating: s.rating ? String(s.rating) : "", poster: s.cover || "",
-    })),
-  };
-  catalogAt = Date.now();
-  return catalog;
+  if (catalogLoading) return catalogLoading;
+  catalogLoading = (async () => {
+    const movies = extractCatalog(await playerApiText("get_vod_streams"), "movie");
+    const series = extractCatalog(await playerApiText("get_series"), "series");
+    catalog = { movies, series };
+    catalogAt = Date.now();
+    return catalog;
+  })().finally(() => { catalogLoading = null; });
+  return catalogLoading;
 }
 
 const json = (res, status, body) => {
