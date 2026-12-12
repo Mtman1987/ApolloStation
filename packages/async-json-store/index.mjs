@@ -76,10 +76,23 @@ export class TursoJsonRecordStore {
     }
     this.adapter = adapter;
     this.ready = false;
+    this.initializeError = null;
   }
   async initialize() {
-    await this.adapter.execute(CREATE_SQL);
-    await this.adapter.execute(INDEX_SQL);
+    if (this.ready && !this.initializeError) return;
+    try {
+      await this.adapter.execute(CREATE_SQL);
+      await this.adapter.execute(INDEX_SQL);
+      this.initializeError = null;
+    } catch (error) {
+      // Degrade, don't die: when Turso writes are blocked (quota), DDL fails
+      // even though the table already exists and reads still work. Record
+      // the failure and let operations proceed; writes surface their own
+      // error to callers. A later initialize() retries the DDL, so recovery
+      // is automatic once writes return. Throwing here killed Nebula on
+      // Node 2 and crash-looped the whole node via the fail-fast supervisor.
+      this.initializeError = error;
+    }
     this.ready = true;
   }
   assertReady() { if (!this.ready) throw new Error("Record store has not been initialized"); }

@@ -15,8 +15,8 @@ health_check:
 scaling:
   min_replicas: 1
   max_replicas: 1
-  max_cpu: 0.5
-  max_memory: 1024
+  max_cpu: 0.49
+  max_memory: 896
 
 # One lightweight dispatcher services the Turso-backed queue. Do not create one
 # Hostless cron job per task; task schedules and continuation state live in Turso.

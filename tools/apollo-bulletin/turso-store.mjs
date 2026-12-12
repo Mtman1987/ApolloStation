@@ -11,10 +11,19 @@ export class TursoBulletinStore {
 
   async initialize() {
     if (this.ready) return;
-    await this.adapter.execute(
-      "CREATE TABLE IF NOT EXISTS apollo_bulletin_state (state_key TEXT PRIMARY KEY, state_json TEXT NOT NULL, updated_at INTEGER NOT NULL)",
-    );
-    this.ready = true;
+    try {
+      await this.adapter.execute(
+        "CREATE TABLE IF NOT EXISTS apollo_bulletin_state (state_key TEXT PRIMARY KEY, state_json TEXT NOT NULL, updated_at INTEGER NOT NULL)",
+      );
+      this.ready = true;
+      this.initializeError = null;
+    } catch (error) {
+      // Degrade, don't die: when Turso writes are blocked (quota), this DDL
+      // fails even though the table already exists and reads still work.
+      // Record the failure and let reads proceed; writes surface their own
+      // error to callers that require durability.
+      this.initializeError = error;
+    }
   }
 
   async read(key) {

@@ -1,0 +1,35 @@
+name: Xtream catalog probe
+
+# Manual, read-only verification of the provisioned HEARMEOUT_XTREAM_* login:
+# authenticates, counts live/VOD/series catalogs, searches titles, and range-
+# probes one movie stream. Logs never contain the server address or credentials.
+
+on:
+  workflow_dispatch:
+    inputs:
+      search:
+        description: Title text to search for
+        required: true
+        type: string
+        default: South Park
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: Probe Xtream catalog
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Search catalog and probe video data
+        env:
+          HEARMEOUT_XTREAM_BASE_URL: ${{ secrets.HEARMEOUT_XTREAM_BASE_URL }}
+          HEARMEOUT_XTREAM_USERNAME: ${{ secrets.HEARMEOUT_XTREAM_USERNAME }}
+          HEARMEOUT_XTREAM_PASSWORD: ${{ secrets.HEARMEOUT_XTREAM_PASSWORD }}
+          XTREAM_SEARCH: ${{ inputs.search }}
+        run: node scripts/xtream-catalog-probe.mjs
