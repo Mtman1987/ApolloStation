@@ -1,0 +1,14 @@
+.git
+.github
+tests
+docs
+archive
+mt-delete-me-archive
+sandbox
+deploy
+coverage
+playwright-report
+test-results
+**/__pycache__
+*.log
+*.tmp
