@@ -106,5 +106,13 @@ jobs:
           APOLLO_RUNTIME_SHARED_HEARMEOUT_XTREAM_BASE_URL: ${{ secrets.HEARMEOUT_XTREAM_BASE_URL }}
           APOLLO_RUNTIME_SHARED_HEARMEOUT_XTREAM_USERNAME: ${{ secrets.HEARMEOUT_XTREAM_USERNAME }}
           APOLLO_RUNTIME_SHARED_HEARMEOUT_XTREAM_PASSWORD: ${{ secrets.HEARMEOUT_XTREAM_PASSWORD }}
+          # Lounge rehearsal (MT go 2026-12-12): Restream login + control
+          # credential sync to Node 2 only. Automation stays disabled until
+          # RESTREAM_AUTOMATION_ENABLED secret is set true for rehearsal.
+          APOLLO_RUNTIME_NODE2_RESTREAM_EMAIL: ${{ secrets.RESTREAM_EMAIL }}
+          APOLLO_RUNTIME_NODE2_RESTREAM_PASSWORD: ${{ secrets.RESTREAM_PASSWORD }}
+          APOLLO_RUNTIME_NODE2_RESTREAM_TOTP_SECRET: ${{ secrets.RESTREAM_TOTP_SECRET }}
+          APOLLO_RUNTIME_NODE2_RESTREAM_CONTROL_CREDENTIAL: ${{ secrets.RESTREAM_CONTROL_CREDENTIAL }}
+          APOLLO_RUNTIME_NODE2_RESTREAM_AUTOMATION_ENABLED: ${{ secrets.RESTREAM_AUTOMATION_ENABLED }}
           APOLLO_NODE_ROLE: node2
         run: node scripts/hostless/ensure-node-app.mjs node2 "${GITHUB_SHA}"
