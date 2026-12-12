@@ -185,9 +185,25 @@ export class AsyncSqliteNebulaGameMixStore {
  * this store deliberately does not silently copy or discard legacy local rows.
  */
 export class TursoNebulaGameMixStore {
+  initializeError: unknown = null;
+
   constructor(private readonly adapter: TursoHttpAdapter) {}
 
   async initialize(): Promise<void> {
+    try {
+      await this.initializeSchema();
+      this.initializeError = null;
+    } catch (error) {
+      // Degrade, don't die: when Turso writes are blocked (quota), DDL fails
+      // even though the table already exists and reads still work. Record
+      // the failure and let reads proceed; writes surface their own error.
+      // Throwing here exited Nebula at startup and crash-looped Node 2 via
+      // the fail-fast supervisor (2026-12-12).
+      this.initializeError = error;
+    }
+  }
+
+  private async initializeSchema(): Promise<void> {
     await this.adapter.execute(`CREATE TABLE IF NOT EXISTS nebula_game_mixes (
       tenant_id TEXT NOT NULL,
       mix_id TEXT NOT NULL,
