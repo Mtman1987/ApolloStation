@@ -32,6 +32,10 @@ export function createBulletinServer({ statePath = process.env.APOLLO_BULLETIN_S
   let browserWorker;
   let timer;
   let saveTail = Promise.resolve();
+  let persistenceDegraded = false;
+  let stateFromPersistence = false;
+  let degradedSaveAttempts = 0;
+  let lastRecoveryAttemptAt = 0;
   const persistence = store ?? createTursoBulletinStoreFromEnvironment();
   if (process.env.APOLLO_BULLETIN_REQUIRE_TURSO === "1" && !persistence) throw new Error("Apollo Bulletin requires TURSO_DATABASE_URL or SHARED_TURSO_DATABASE_URL and TURSO_AUTH_TOKEN or NODE1_TURSO_AUTH_TOKEN");
   async function deliver(task) {
@@ -39,7 +43,14 @@ export function createBulletinServer({ statePath = process.env.APOLLO_BULLETIN_S
     if (!browserWorker) return { submitted: false, reason: "dedicated-chromium-browser-not-ready" };
     return browserWorker.sendTask(task);
   }
-  function save() {
+  function save({ strict = false } = {}) {
+    if (persistence && persistenceDegraded) {
+      degradedSaveAttempts += 1;
+      if (degradedSaveAttempts === 1 || degradedSaveAttempts % 30 === 0)
+        console.error("[apollo-bulletin] Persistence degraded; save skipped (attempt " + degradedSaveAttempts + "). State is held in memory only until Turso writes recover.");
+      if (strict) return Promise.reject(new Error("Apollo Bulletin persistence is degraded; refusing to proceed without a durable save"));
+      return Promise.resolve();
+    }
     const operation = saveTail.then(async () => {
       if (persistence) { await persistence.saveQueue(state); return; }
       await mkdir(dirname(statePath), { recursive: true });
@@ -48,10 +59,51 @@ export function createBulletinServer({ statePath = process.env.APOLLO_BULLETIN_S
       finally { await unlink(temp).catch(() => {}); }
     });
     saveTail = operation.catch(() => {});
-    return operation;
+    return operation.catch((error) => {
+      // A persistence outage (e.g. Turso write quota exhausted) must degrade
+      // Bulletin, not kill it: the supervisor stops the whole node when any
+      // service exits, which turned a quota block into a node crash loop and
+      // failed every deployment. Strict callers still see the failure.
+      if (persistence && !persistenceDegraded) {
+        persistenceDegraded = true;
+        console.error("[apollo-bulletin] Persistence save failed; entering degraded mode:", String(error?.message || error).slice(0, 300));
+      } else if (!persistence) {
+        console.error("[apollo-bulletin] Local state save failed:", String(error?.message || error).slice(0, 300));
+      }
+      if (strict) throw error;
+    });
+  }
+  async function retryPersistenceRecovery() {
+    if (!persistence || !persistenceDegraded) return;
+    const retryMs = Number(process.env.APOLLO_BULLETIN_RECOVERY_RETRY_MS || 30000);
+    if (now() - lastRecoveryAttemptAt < retryMs) return;
+    lastRecoveryAttemptAt = now();
+    try {
+      const loaded = await persistence.loadQueue();
+      if (!stateFromPersistence && loaded) {
+        state = loaded;
+        state.tasks ||= []; state.activity ||= []; state.browserMessages ||= [];
+      }
+      stateFromPersistence = true;
+      persistenceDegraded = false;
+      await save({ strict: true }); // proves writes work again, not just reads
+      degradedSaveAttempts = 0;
+      console.error("[apollo-bulletin] Persistence recovered; degraded mode cleared.");
+    } catch {
+      persistenceDegraded = true; // still blocked; retry on a later tick
+    }
   }
   async function load() {
-    if (persistence) state = await persistence.loadQueue() ?? { tasks: [], activity: [] };
+    if (persistence) {
+      try {
+        state = await persistence.loadQueue() ?? { tasks: [], activity: [] };
+        stateFromPersistence = true;
+      } catch (error) {
+        persistenceDegraded = true;
+        console.error("[apollo-bulletin] Persistence load failed; starting degraded with empty in-memory state:", String(error?.message || error).slice(0, 300));
+        state = { tasks: [], activity: [] };
+      }
+    }
     else {
       try { state = JSON.parse(await readFile(statePath, "utf8")); }
       catch (e) { if (e.code !== "ENOENT") throw e; state = { tasks: [], activity: [] }; }
@@ -76,13 +128,14 @@ export function createBulletinServer({ statePath = process.env.APOLLO_BULLETIN_S
     if (busy) return { processed: 0, busy: true };
     busy = true;
     let processed = 0;
+    await retryPersistenceRecovery();
     try {
       if (source === "hostless-cron") { log("hostless-cron-tick-started", null); await save(); }
       for (const task of state.tasks) {
         if (task.status !== "scheduled" || !task.nextRunAt || task.nextRunAt > now()) continue;
         // Claim and persist before touching the browser. An uncertain send is never retried.
         task.status = "dispatching"; task.lastDispatchAt = now(); task.nextRunAt = null; log("dispatch-intent-persisted", task.id);
-        try { await save(); } catch (error) { task.status = "paused"; task.nextRunAt = null; task.lastEvent = "Dispatch was not attempted because the intent claim could not be persisted: " + String(error?.message || error).slice(0, 300); log("dispatch-claim-persistence-failed", task.id); try { await save(); } catch (retryError) { console.error("[apollo-bulletin] Could not persist paused task after claim failure:", String(retryError?.message || retryError)); } processed += 1; break; }
+        try { await save({ strict: true }); } catch (error) { task.status = "paused"; task.nextRunAt = null; task.lastEvent = "Dispatch was not attempted because the intent claim could not be persisted: " + String(error?.message || error).slice(0, 300); log("dispatch-claim-persistence-failed", task.id); try { await save(); } catch (retryError) { console.error("[apollo-bulletin] Could not persist paused task after claim failure:", String(retryError?.message || retryError)); } processed += 1; break; }
         try {
           log("browser-task-start", task.id, task.destination + " · " + (task.conversationUrl || "default target"));
           const result = await (dispatch ?? deliver)(task);
@@ -173,7 +226,7 @@ export function createBulletinServer({ statePath = process.env.APOLLO_BULLETIN_S
       if (req.method === "GET" && url.pathname === "/api/browser/view") return send(200, '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;background:#212121;color:#eee;font:15px system-ui}.top{padding:13px;border-bottom:1px solid #444}.wrap{max-width:720px;margin:auto;padding:18px 14px 85px}.msg{padding:13px;border-radius:12px;margin:12px 0;white-space:pre-wrap;line-height:1.5}.user{background:#303030;margin-left:12%}.assistant{background:#292929;margin-right:12%}.bar{position:fixed;bottom:0;left:0;right:0;padding:12px;background:#212121}.form{max-width:720px;margin:auto;display:flex;gap:8px;background:#303030;padding:8px;border-radius:16px}textarea{flex:1;min-height:42px;resize:vertical;background:transparent;color:white;border:0;font:inherit}button{border:0;border-radius:12px;padding:0 16px}</style><div class="top">ChatGPT <b style="color:#8ee6b6">· SIMULATION</b></div><main class="wrap" id="messages"><div class="msg assistant">Hello! This is Apollo’s simulated ChatGPT browser. Send a message to test the flow. Nothing leaves Apollo.</div></main><div class="bar"><form class="form" id="send"><textarea id="prompt" placeholder="Message ChatGPT (simulated)"></textarea><button>Send</button></form></div><script>const box=document.querySelector("#messages"),input=document.querySelector("#prompt");function add(role,text){const d=document.createElement("div");d.className="msg "+role;d.textContent=text;box.append(d)}document.querySelector("#send").onsubmit=async e=>{e.preventDefault();const prompt=input.value.trim();if(!prompt)return;input.value="";add("user",prompt);const r=await fetch("/bulletin/api/browser/send",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({prompt})});const d=await r.json();add("assistant",d.reply||d.error||"No reply")};</script>', "text/html; charset=utf-8");
       if (req.method === "POST" && url.pathname === "/api/browser/send") { const input=await body(); if(typeof input.prompt!=="string"||!input.prompt.trim()) return send(400,{error:"Enter a message first"}); const prompt=input.prompt.trim().slice(0,4000); const id="browser-"+randomUUID(); const reply="SIMULATED CHATGPT REPLY: Apollo received your message in the browser proof of concept: "+prompt.slice(0,1000); state.browserMessages.push({id,at:now(),prompt,reply}); state.browserMessages=state.browserMessages.slice(-100); log("browser-message-sent",id,prompt.slice(0,240)); log("browser-simulated-reply",id,reply.slice(0,240)); await save(); return send(200,{id,reply,simulated:true}); }
       if (req.method === "GET" && url.pathname === "/api/browser/log") return send(200,{activity:state.activity.slice(-100).reverse()});
-      if (req.method === "GET" && url.pathname === "/health/ready") { const browserRequired = process.env.APOLLO_BULLETIN_ENABLE_BROWSER === "1"; const persistenceRequired = process.env.APOLLO_BULLETIN_REQUIRE_TURSO === "1"; const ownerActorConfigured = Boolean(process.env.APOLLO_BULLETIN_OWNER_ACTOR_ID?.trim()); const readiness = readinessStatus({ browserRequired, browserStarted: Boolean(browserWorker), persistenceRequired, persistenceAvailable: Boolean(persistence) }); return send(readiness.statusCode, { ready: readiness.ready, browser: browserWorker ? "chromium-ready" : "browser-not-started", browserRequired, persistence: persistence ? "turso" : "local-fallback", persistenceRequired, ownerActorConfigured }); }
+      if (req.method === "GET" && url.pathname === "/health/ready") { const browserRequired = process.env.APOLLO_BULLETIN_ENABLE_BROWSER === "1"; const persistenceRequired = process.env.APOLLO_BULLETIN_REQUIRE_TURSO === "1"; const ownerActorConfigured = Boolean(process.env.APOLLO_BULLETIN_OWNER_ACTOR_ID?.trim()); const readiness = readinessStatus({ browserRequired, browserStarted: Boolean(browserWorker), persistenceRequired, persistenceAvailable: Boolean(persistence) }); return send(readiness.statusCode, { ready: readiness.ready, browser: browserWorker ? "chromium-ready" : "browser-not-started", browserRequired, persistence: persistence ? "turso" : "local-fallback", persistenceRequired, persistenceDegraded, ownerActorConfigured }); }
       send(404,{error:"not_found"});
     } catch (error) { send(error.statusCode || 500,{error:error.message || String(error)}); }
   });
