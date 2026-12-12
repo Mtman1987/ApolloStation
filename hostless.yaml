@@ -4,7 +4,7 @@ build:
   max_cpu: 4
   min_memory: 1024
   max_memory: 4096
-  command: "npm ci --prefer-offline --no-audit --no-fund --no-progress && npm run build:hostless"
+  command: "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=true npm ci --prefer-offline --no-audit --no-fund --no-progress && node scripts/hostless/build-node.mjs"
 working_directory: /
 build_context_directory: /
 start_command: "node scripts/hostless/start-node.mjs"
