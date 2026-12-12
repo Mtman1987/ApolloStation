@@ -1,0 +1,25 @@
+name: Keep Hostless nodes warm
+
+# Free-tier apps sleep when idle and wake slowly (>20s), which reads as
+# "won't load" on a phone. A light health ping every 10 minutes keeps
+# both nodes awake for movie night and the Lounge.
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Ping both nodes
+        run: |
+          for app in apollo-node-1 apollo-node-2; do
+            code=$(curl -s -m 60 -o /dev/null -w '%{http_code}' -H 'User-Agent: Mozilla/5.0' https://$app.hostless.app/health/ready || echo 000)
+            echo "$app -> $code"
+          done

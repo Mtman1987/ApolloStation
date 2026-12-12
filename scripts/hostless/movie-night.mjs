@@ -5,7 +5,7 @@
 // are proxied server-side. Per-person continue-watching lives in a local
 // JSON file (ephemeral on Hostless; acceptable for dev phase).
 import { createServer } from "node:http";
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 
@@ -22,6 +22,17 @@ const saveState = () => {
   try { mkdirSync(dirname(STATE_PATH), { recursive: true }); writeFileSync(STATE_PATH, JSON.stringify(state)); } catch {}
 };
 const hashPassword = (salt, password) => createHash("sha256").update(salt + ":" + password).digest("hex");
+// Cast receivers cannot send our session cookie, so cast stream URLs carry a
+// short-lived HMAC token scoped to one title (keyed by the provider password,
+// which never leaves the server).
+const castToken = (kind, id, ext, exp) =>
+  createHmac("sha256", PASSWORD).update(`${kind}:${id}.${ext}:${exp}`).digest("hex").slice(0, 32);
+const validCastToken = (kind, id, ext, exp, token) => {
+  if (!token || !Number.isFinite(exp) || exp < Date.now()) return false;
+  const expected = Buffer.from(castToken(kind, id, ext, exp));
+  const given = Buffer.from(String(token));
+  return expected.length === given.length && timingSafeEqual(expected, given);
+};
 
 let catalog = null;
 let catalogAt = 0;
@@ -145,6 +156,15 @@ async function handleApi(req, res, url) {
     });
     return res.end(JSON.stringify({ name: profile.name, progress: profile.progress }));
   }
+  if (path === "/api/movie-night/stream" && url.searchParams.get("t")) {
+    const kind = url.searchParams.get("kind") === "series" ? "series" : "movie";
+    const id = (url.searchParams.get("id") || "").replace(/[^0-9]/g, "");
+    const ext = (url.searchParams.get("ext") || "mp4").replace(/[^a-z0-9]/gi, "").toLowerCase() || "mp4";
+    if (!validCastToken(kind, id, ext, Number(url.searchParams.get("exp")), url.searchParams.get("t"))) {
+      return json(res, 401, { error: "cast link expired; tap cast again" });
+    }
+    return streamTitle(req, res, kind, id, ext);
+  }
   const user = sessionUser(req);
   if (!user) return json(res, 401, { error: "sign in first" });
   const profile = state.profiles[user];
@@ -182,11 +202,25 @@ async function handleApi(req, res, url) {
     }
     return json(res, 200, { progress: profile.progress });
   }
+  if (path === "/api/movie-night/cast-url") {
+    const kind = url.searchParams.get("kind") === "series" ? "series" : "movie";
+    const id = (url.searchParams.get("id") || "").replace(/[^0-9]/g, "");
+    const ext = (url.searchParams.get("ext") || "mp4").replace(/[^a-z0-9]/gi, "").toLowerCase() || "mp4";
+    if (!id) return json(res, 400, { error: "id required" });
+    const exp = Date.now() + 6 * 60 * 60 * 1000;
+    return json(res, 200, { url: `/api/movie-night/stream?kind=${kind}&id=${id}&ext=${ext}&exp=${exp}&t=${castToken(kind, id, ext, exp)}` });
+  }
   if (path === "/api/movie-night/stream") {
     const kind = url.searchParams.get("kind") === "series" ? "series" : "movie";
     const id = (url.searchParams.get("id") || "").replace(/[^0-9]/g, "");
     const ext = (url.searchParams.get("ext") || "mp4").replace(/[^a-z0-9]/gi, "").toLowerCase() || "mp4";
     if (!id) return json(res, 400, { error: "id required" });
+    return streamTitle(req, res, kind, id, ext);
+  }
+  return json(res, 404, { error: "not found" });
+}
+
+async function streamTitle(req, res, kind, id, ext) {
     const upstreamUrl = `${BASE}/${kind}/${encodeURIComponent(USERNAME)}/${encodeURIComponent(PASSWORD)}/${id}.${ext}`;
     const headers = { "user-agent": "Mozilla/5.0" };
     if (req.headers.range) headers.range = req.headers.range;
@@ -205,8 +239,6 @@ async function handleApi(req, res, url) {
       if (!res.write(Buffer.from(value))) await new Promise((r) => res.once("drain", r));
     }
     return res.end();
-  }
-  return json(res, 404, { error: "not found" });
 }
 
 const PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -240,9 +272,12 @@ video{width:100%;background:#000}
 <input id="search" placeholder="Search movies and shows…">
 <div id="results"></div>
 <div id="episodes"></div>
+<div id="castBar" class="hidden"><button id="castBtn">📺 Cast to TV</button> <span id="castStatus"></span></div>
 <video id="player" controls class="hidden"></video>
 </section>
-</main><script>
+</main>
+<script src="https://www.gstatic.com/cv/js/sender/v1/cast_sender.js?loadCastFramework=1"></script>
+<script>
 const $=id=>document.getElementById(id);
 let progress={};
 async function api(path,opts){const r=await fetch(path,opts);const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||r.status);return d}
@@ -280,7 +315,20 @@ b.textContent=(saved&&saved.episodeId===ep.id?"▶ Resume ":"")+label+(ep.title?
 b.onclick=()=>play({kind:"series",id:ep.id,ext:ep.ext,label,key:"series:"+show.id,episodeId:ep.id});
 $("episodes").appendChild(b)}
 $("episodes").scrollIntoView({behavior:"smooth"})}
-async function play(it){const v=$("player");v.classList.remove("hidden");
+let current=null;
+window.__onGCastApiAvailable=(ok)=>{if(ok&&window.cast){cast.framework.CastContext.getInstance().setOptions({receiverApplicationId:chrome.cast.media.DEFAULT_MEDIA_RECEIVER_APP_ID,autoJoinPolicy:chrome.cast.AutoJoinPolicy.ORIGIN_SCOPED})}};
+$("castBtn").onclick=async()=>{if(!current)return;
+try{const d=await api("/api/movie-night/cast-url?kind="+current.kind+"&id="+current.id+"&ext="+encodeURIComponent(current.ext||"mp4"));
+const mediaUrl=new URL(d.url,location.origin).href;
+const ctx=cast.framework.CastContext.getInstance();
+let session=ctx.getCurrentSession();
+if(!session){await ctx.requestSession();session=ctx.getCurrentSession()}
+const info=new chrome.cast.media.MediaInfo(mediaUrl,(current.ext||"mp4")==="mkv"?"video/x-matroska":"video/mp4");
+info.metadata=new chrome.cast.media.MovieMediaMetadata();info.metadata.title=current.label||"Movie Night";
+await session.loadMedia(new chrome.cast.media.LoadRequest(info));
+$("castStatus").textContent="Casting to "+(session.getCastDevice()?.friendlyName||"TV");
+$("player").pause()}catch(e){$("castStatus").textContent="Cast failed: "+(e.message||e)}};
+async function play(it){current=it;const v=$("player");v.classList.remove("hidden");$("castBar").classList.remove("hidden");
 v.src="/api/movie-night/stream?kind="+it.kind+"&id="+it.id+"&ext="+encodeURIComponent(it.ext||"mp4");
 progress[it.key]={...it,at:new Date().toISOString()};renderContinue();
 api("/api/movie-night/progress",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({key:it.key,value:it})}).catch(()=>{});
