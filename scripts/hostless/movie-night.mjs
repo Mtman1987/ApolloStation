@@ -6,7 +6,7 @@
 // JSON file (ephemeral on Hostless; acceptable for dev phase).
 import { createServer } from "node:http";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, createWriteStream, openSync, readSync, closeSync, statSync, unlinkSync } from "node:fs";
 import { dirname } from "node:path";
 
 const PORT = Number(process.env.MOVIE_NIGHT_PORT || 3204);
@@ -83,8 +83,12 @@ async function fetchCatalogKind(action, kind) {
       const id = field(chunk, idField);
       const title = field(chunk, "name");
       if (!id || !title) continue;
+      const quality = /\b(4k|2160p?)\b/i.test(title) ? "4K"
+        : /\b1080p?\b/i.test(title) ? "1080p"
+        : /\b720p?\b/i.test(title) ? "720p"
+        : /\b(480p?|sd)\b/i.test(title) ? "480p" : "";
       items.push({
-        kind, id: String(id), title,
+        kind, id: String(id), title, quality,
         ext: kind === "movie" ? String(field(chunk, "container_extension") || "mp4").toLowerCase() : "mp4",
         rating: String(field(chunk, "rating") || ""), poster: "",
       });
@@ -196,7 +200,10 @@ async function handleApi(req, res, url) {
   }
   if (path === "/api/movie-night/progress" && req.method === "POST") {
     const body = await readBody(req);
-    if (body.key) {
+    if (body.key && body.remove) {
+      delete profile.progress[String(body.key)];
+      saveState();
+    } else if (body.key) {
       profile.progress[String(body.key)] = { ...body.value, at: new Date().toISOString() };
       saveState();
     }
@@ -220,25 +227,97 @@ async function handleApi(req, res, url) {
   return json(res, 404, { error: "not found" });
 }
 
+// Read-ahead spool: the provider allows ONE connection and stalls when a
+// player (especially Chromecast) opens many range requests. So we pull the
+// title once, sequentially, into a spool file and serve every range request
+// from the spool, waiting for the download to reach the requested offset.
+let spool = null;
+async function ensureSpool(kind, id, ext, startAt) {
+  const key = kind + ":" + id + "." + ext;
+  if (spool && spool.key === key && startAt >= spool.base && startAt < spool.base + spool.downloaded + 64 * 1024 * 1024) {
+    spool.lastUsed = Date.now();
+    return spool;
+  }
+  if (spool) { spool.abort?.abort(); try { unlinkSync(spool.path); } catch {} }
+  const path = "/tmp/apollo-movie-night-spool.bin";
+  const abort = new AbortController();
+  const current = { key, path, base: startAt, downloaded: 0, total: 0, done: false, error: null, abort, lastUsed: Date.now(), contentType: ext === "mkv" ? "video/x-matroska" : "video/mp4" };
+  spool = current;
+  (async () => {
+    try {
+      const upstreamUrl = `${BASE}/${kind}/${encodeURIComponent(USERNAME)}/${encodeURIComponent(PASSWORD)}/${id}.${ext}`;
+      const upstream = await fetch(upstreamUrl, {
+        headers: { "user-agent": "Mozilla/5.0", range: `bytes=${startAt}-` },
+        redirect: "follow", signal: abort.signal,
+      });
+      if (!upstream.ok && upstream.status !== 206) throw new Error("provider HTTP " + upstream.status);
+      const range = upstream.headers.get("content-range");
+      const totalMatch = range && /\/(\d+)$/.exec(range);
+      current.total = totalMatch ? Number(totalMatch[1]) : startAt + Number(upstream.headers.get("content-length") || 0);
+      if (upstream.headers.get("content-type")) current.contentType = upstream.headers.get("content-type");
+      const out = createWriteStream(path);
+      const reader = upstream.body.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!out.write(Buffer.from(value))) await new Promise((r) => out.once("drain", r));
+        current.downloaded += value.length;
+        // Keep the spool bounded on the small /tmp: pause pulling when far
+        // ahead of the playhead is handled by TCP backpressure on drain;
+        // hard-stop only near the tmp ceiling.
+        if (current.downloaded > 420 * 1024 * 1024) break;
+      }
+      out.end();
+      current.done = true;
+    } catch (error) {
+      if (!abort.signal.aborted) current.error = error;
+      current.done = true;
+    }
+  })();
+  return current;
+}
+
 async function streamTitle(req, res, kind, id, ext) {
-    const upstreamUrl = `${BASE}/${kind}/${encodeURIComponent(USERNAME)}/${encodeURIComponent(PASSWORD)}/${id}.${ext}`;
-    const headers = { "user-agent": "Mozilla/5.0" };
-    if (req.headers.range) headers.range = req.headers.range;
-    const upstream = await fetch(upstreamUrl, { headers, redirect: "follow" });
-    const out = { "cache-control": "no-store", "accept-ranges": "bytes" };
-    for (const h of ["content-type", "content-length", "content-range"]) {
-      if (upstream.headers.get(h)) out[h] = upstream.headers.get(h);
+  const rangeHeader = req.headers.range || "";
+  const m = /bytes=(\d*)-(\d*)/.exec(rangeHeader);
+  let start = m && m[1] ? Number(m[1]) : 0;
+  let end = m && m[2] ? Number(m[2]) : null;
+  const current = await ensureSpool(kind, id, ext, start);
+  // Wait briefly for total size so headers are correct.
+  for (let i = 0; i < 100 && !current.total && !current.done; i++) await new Promise((r) => setTimeout(r, 100));
+  if (current.error && !current.downloaded) return json(res, 502, { error: "provider stream failed" });
+  const total = current.total || 0;
+  if (end === null || (total && end >= total)) end = total ? total - 1 : start + 16 * 1024 * 1024 - 1;
+  const length = Math.max(0, end - start + 1);
+  res.writeHead(total ? 206 : 200, {
+    "content-type": current.contentType,
+    "accept-ranges": "bytes",
+    "cache-control": "no-store",
+    ...(total ? { "content-range": `bytes ${start}-${end}/${total}`, "content-length": String(length) } : {}),
+  });
+  let offset = start;
+  const fd = openSync(current.path, "r");
+  try {
+    while (offset <= end) {
+      const available = current.base + current.downloaded;
+      if (offset >= available) {
+        if (current.done) break;
+        await new Promise((r) => setTimeout(r, 120));
+        if (res.destroyed) return;
+        continue;
+      }
+      const want = Math.min(256 * 1024, end - offset + 1, available - offset);
+      const buf = Buffer.alloc(want);
+      const read = readSync(fd, buf, 0, want, offset - current.base);
+      if (!read) { await new Promise((r) => setTimeout(r, 60)); continue; }
+      offset += read;
+      if (!res.write(buf.subarray(0, read))) await new Promise((r) => res.once("drain", r));
+      if (res.destroyed) return;
     }
-    res.writeHead(upstream.status, out);
-    if (!upstream.body) return res.end();
-    const reader = upstream.body.getReader();
-    req.on("close", () => reader.cancel().catch(() => {}));
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!res.write(Buffer.from(value))) await new Promise((r) => res.once("drain", r));
-    }
-    return res.end();
+  } finally {
+    closeSync(fd);
+  }
+  return res.end();
 }
 
 const PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -270,6 +349,7 @@ video{width:100%;background:#000}
 <p id="hello"></p>
 <div id="continue"></div>
 <input id="search" placeholder="Search movies and shows…">
+<label>Quality preference <select id="qualityPref"><option value="">Any</option><option value="720">720p or lower (smoothest)</option><option value="1080">1080p or lower</option></select></label>
 <div id="results"></div>
 <div id="episodes"></div>
 <div id="castBar" class="hidden"><button id="castBtn">📺 Cast to TV</button> <span id="castStatus"></span></div>
@@ -280,13 +360,21 @@ video{width:100%;background:#000}
 <script>
 const $=id=>document.getElementById(id);
 let progress={};
-async function api(path,opts){const r=await fetch(path,opts);const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||r.status);return d}
+async function api(path,opts){const r=await fetch(path,opts);const d=await r.json().catch(()=>({}));
+if(r.status===401&&!path.endsWith("/login")){$("app").classList.add("hidden");$("login").classList.remove("hidden");
+$("loginError").textContent="Session expired (the server restarted) — sign in again, same name and password."}
+if(!r.ok)throw new Error(d.error||r.status);return d}
 function showApp(name){$("login").classList.add("hidden");$("app").classList.remove("hidden");$("hello").textContent="Hi "+name+" — what are we watching?";renderContinue()}
 $("loginBtn").onclick=async()=>{try{const d=await api("/api/movie-night/login",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({name:$("name").value,password:$("password").value})});progress=d.progress||{};showApp(d.name)}catch(e){$("loginError").textContent=e.message}};
 api("/api/movie-night/me").then(d=>{progress=d.progress||{};showApp(d.name)}).catch(()=>{});
 function renderContinue(){const items=Object.values(progress).sort((a,b)=>String(b.at).localeCompare(String(a.at))).slice(0,8);
 $("continue").innerHTML=items.length?"<h2>Continue watching</h2>":"";
-for(const it of items){const b=document.createElement("button");b.className="ep";b.textContent="▶ "+it.label;b.onclick=()=>play(it);$("continue").appendChild(b)}}
+for(const it of items){const row=document.createElement("div");row.style.display="flex";row.style.gap="8px";
+const b=document.createElement("button");b.className="ep";b.style.flex="1";b.textContent="▶ "+it.label;b.onclick=()=>play(it);
+const x=document.createElement("button");x.textContent="✕";x.title="Remove from Continue watching";
+x.onclick=async()=>{delete progress[it.key];renderContinue();
+api("/api/movie-night/progress",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({key:it.key,remove:true})}).catch(()=>{})};
+row.appendChild(b);row.appendChild(x);$("continue").appendChild(row)}}
 let timer,searchSeq=0;
 $("search").oninput=()=>{clearTimeout(timer);timer=setTimeout(search,350)};
 async function search(){const q=$("search").value.trim();if(q.length<2){$("results").innerHTML="";return}
@@ -295,17 +383,20 @@ $("results").textContent="Searching…";
 try{const d=await api("/api/movie-night/search?q="+encodeURIComponent(q));
 if(seq!==searchSeq)return;
 $("results").innerHTML="";
-for(const [label,items] of [["Movies",d.movies],["TV shows",d.series]]){
+const pref=Number($("qualityPref").value||0);
+const qRank=q=>q==="4K"?2160:q==="1080p"?1080:q==="720p"?720:q==="480p"?480:0;
+const movies=pref?d.movies.filter(it=>!qRank(it.quality)||qRank(it.quality)<=pref):d.movies;
+for(const [label,items] of [["Movies",movies],["TV shows",d.series]]){
 if(!items.length)continue;
 const h=document.createElement("h2");h.textContent=label;$("results").appendChild(h);
 const grid=document.createElement("div");grid.className="grid";
 for(const it of items){const card=document.createElement("div");card.className="card";
 card.innerHTML=(it.poster?'<img loading="lazy" src="'+it.poster.replace(/"/g,"")+'">':"")+"<div></div>";
-card.querySelector("div").textContent=it.title+(it.rating?" · ★"+it.rating:"")+(it.ext?" · "+it.ext.toUpperCase():"");
+card.querySelector("div").textContent=it.title+(it.rating?" · ★"+it.rating:"")+(it.quality?" · "+it.quality:"")+(it.ext?" · "+it.ext.toUpperCase():"");
 card.onclick=()=>it.kind==="movie"?play({kind:"movie",id:it.id,ext:it.ext,label:it.title,key:"movie:"+it.id}):openSeries(it);
 grid.appendChild(card)}
 $("results").appendChild(grid)}
-if(!d.movies.length&&!d.series.length)$("results").textContent="Nothing found for that."}
+if(!movies.length&&!d.series.length)$("results").textContent="Nothing found for that (try Quality: Any)."}
 catch(e){$("results").textContent=e.message}}
 async function openSeries(show){$("episodes").textContent="Loading episodes…";
 const d=await api("/api/movie-night/series?id="+encodeURIComponent(show.id));
