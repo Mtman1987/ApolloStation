@@ -7,9 +7,14 @@ const password = process.env.HEARMEOUT_XTREAM_PASSWORD || "";
 const search = (process.env.XTREAM_SEARCH || "South Park").toLowerCase();
 // Results also go out as workflow annotations so they are readable through
 // the check-runs API (job logs are not fetchable through every client).
-const emit = (line) => {
-  console.log(line);
-  if (process.env.GITHUB_ACTIONS) console.log(`::notice::${line.replace(/%/g, "%25")}`);
+const report = [];
+const emit = (line) => { console.log(line); report.push(line); };
+const flushReport = () => {
+  // One multi-line annotation: GitHub drops notices past ~10 per step.
+  if (process.env.GITHUB_ACTIONS && report.length) {
+    const encoded = report.join("\n").replace(/%/g, "%25").replace(/\n/g, "%0A");
+    console.log(`::notice::${encoded}`);
+  }
 };
 if (!base || !username || !password) {
   console.error("HEARMEOUT_XTREAM_BASE_URL/_USERNAME/_PASSWORD secrets are not all set.");
@@ -70,7 +75,9 @@ try {
   } else {
     emit("video probe: no VOD hit with a stream id to test");
   }
+  flushReport();
 } catch (error) {
+  flushReport();
   // Never print the URL (it embeds credentials); name/code only.
   console.error(`probe failed: ${error?.name || "Error"} ${error?.cause?.code || ""}`.trim());
   process.exit(3);
