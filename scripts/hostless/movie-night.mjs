@@ -287,11 +287,13 @@ api("/api/movie-night/me").then(d=>{progress=d.progress||{};showApp(d.name)}).ca
 function renderContinue(){const items=Object.values(progress).sort((a,b)=>String(b.at).localeCompare(String(a.at))).slice(0,8);
 $("continue").innerHTML=items.length?"<h2>Continue watching</h2>":"";
 for(const it of items){const b=document.createElement("button");b.className="ep";b.textContent="▶ "+it.label;b.onclick=()=>play(it);$("continue").appendChild(b)}}
-let timer;
+let timer,searchSeq=0;
 $("search").oninput=()=>{clearTimeout(timer);timer=setTimeout(search,350)};
 async function search(){const q=$("search").value.trim();if(q.length<2){$("results").innerHTML="";return}
+const seq=++searchSeq;
 $("results").textContent="Searching…";
 try{const d=await api("/api/movie-night/search?q="+encodeURIComponent(q));
+if(seq!==searchSeq)return;
 $("results").innerHTML="";
 for(const [label,items] of [["Movies",d.movies],["TV shows",d.series]]){
 if(!items.length)continue;
@@ -299,7 +301,7 @@ const h=document.createElement("h2");h.textContent=label;$("results").appendChil
 const grid=document.createElement("div");grid.className="grid";
 for(const it of items){const card=document.createElement("div");card.className="card";
 card.innerHTML=(it.poster?'<img loading="lazy" src="'+it.poster.replace(/"/g,"")+'">':"")+"<div></div>";
-card.querySelector("div").textContent=it.title+(it.rating?" · ★"+it.rating:"");
+card.querySelector("div").textContent=it.title+(it.rating?" · ★"+it.rating:"")+(it.ext?" · "+it.ext.toUpperCase():"");
 card.onclick=()=>it.kind==="movie"?play({kind:"movie",id:it.id,ext:it.ext,label:it.title,key:"movie:"+it.id}):openSeries(it);
 grid.appendChild(card)}
 $("results").appendChild(grid)}
@@ -309,9 +311,12 @@ async function openSeries(show){$("episodes").textContent="Loading episodes…";
 const d=await api("/api/movie-night/series?id="+encodeURIComponent(show.id));
 $("episodes").innerHTML="<h2></h2>";$("episodes").querySelector("h2").textContent=show.title;
 const saved=progress["series:"+show.id];
-for(const ep of d.episodes){const label=show.title+" S"+String(ep.season).padStart(2,"0")+"E"+String(ep.episode).padStart(2,"0");
+let lastSeason=null;
+for(const ep of d.episodes){
+if(ep.season!==lastSeason){lastSeason=ep.season;const h=document.createElement("h3");h.textContent="Season "+ep.season;$("episodes").appendChild(h)}
+const label=show.title+" S"+String(ep.season).padStart(2,"0")+"E"+String(ep.episode).padStart(2,"0");
 const b=document.createElement("button");b.className="ep";
-b.textContent=(saved&&saved.episodeId===ep.id?"▶ Resume ":"")+label+(ep.title?" — "+ep.title:"");
+b.textContent=(saved&&saved.episodeId===ep.id?"▶ Resume ":"")+label+(ep.title?" — "+ep.title:"")+(ep.ext?" · "+ep.ext.toUpperCase():"");
 b.onclick=()=>play({kind:"series",id:ep.id,ext:ep.ext,label,key:"series:"+show.id,episodeId:ep.id});
 $("episodes").appendChild(b)}
 $("episodes").scrollIntoView({behavior:"smooth"})}
