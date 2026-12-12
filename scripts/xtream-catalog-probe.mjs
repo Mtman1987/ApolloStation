@@ -5,6 +5,12 @@ const base = (process.env.HEARMEOUT_XTREAM_BASE_URL || "").replace(/\/$/, "");
 const username = process.env.HEARMEOUT_XTREAM_USERNAME || "";
 const password = process.env.HEARMEOUT_XTREAM_PASSWORD || "";
 const search = (process.env.XTREAM_SEARCH || "South Park").toLowerCase();
+// Results also go out as workflow annotations so they are readable through
+// the check-runs API (job logs are not fetchable through every client).
+const emit = (line) => {
+  console.log(line);
+  if (process.env.GITHUB_ACTIONS) console.log(`::notice::${line.replace(/%/g, "%25")}`);
+};
 if (!base || !username || !password) {
   console.error("HEARMEOUT_XTREAM_BASE_URL/_USERNAME/_PASSWORD secrets are not all set.");
   process.exit(1);
@@ -26,13 +32,13 @@ async function api(action) {
 }
 
 function hits(list, label) {
-  if (!Array.isArray(list)) { console.log(`${label}: not a list`); return []; }
+  if (!Array.isArray(list)) { emit(`${label}: not a list`); return []; }
   const found = list.filter((item) => String(item?.name || "").toLowerCase().includes(search));
-  console.log(`${label}: ${list.length} entries, ${found.length} match "${search}"`);
+  emit(`${label}: ${list.length} entries, ${found.length} match "${search}"`);
   for (const item of found.slice(0, 10)) {
     const extra = [item.container_extension, item.releaseDate || item.year, item.rating]
       .filter(Boolean).join(" · ");
-    console.log(`  - ${item.name}${extra ? ` (${extra})` : ""}`);
+    emit(`  - ${item.name}${extra ? ` (${extra})` : ""}`);
   }
   return found;
 }
@@ -40,7 +46,7 @@ function hits(list, label) {
 try {
   const auth = await api();
   const info = auth.data?.user_info;
-  console.log(`auth: HTTP ${auth.status}, authenticated=${info?.auth === 1}, status=${info?.status ?? "unknown"}` +
+  emit(`auth: HTTP ${auth.status}, authenticated=${info?.auth === 1}, status=${info?.status ?? "unknown"}` +
     (info?.exp_date ? `, expires=${new Date(Number(info.exp_date) * 1000).toISOString().slice(0, 10)}` : "") +
     (info?.max_connections ? `, max_connections=${info.max_connections}, active=${info.active_cons ?? "?"}` : ""));
   if (info?.auth !== 1) process.exit(2);
@@ -60,9 +66,9 @@ try {
       signal: AbortSignal.timeout(30_000),
     });
     const body = await response.arrayBuffer();
-    console.log(`video probe "${first.name}": HTTP ${response.status}, content-type=${response.headers.get("content-type")}, bytes=${body.byteLength}`);
+    emit(`video probe "${first.name}": HTTP ${response.status}, content-type=${response.headers.get("content-type")}, bytes=${body.byteLength}`);
   } else {
-    console.log("video probe: no VOD hit with a stream id to test");
+    emit("video probe: no VOD hit with a stream id to test");
   }
 } catch (error) {
   // Never print the URL (it embeds credentials); name/code only.
