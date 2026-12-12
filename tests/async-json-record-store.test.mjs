@@ -84,3 +84,27 @@ test("async JSON record store rejects use before initialization and invalid tena
   await assert.rejects(store.put("players", "", "player-1", {}), /tenantId/);
   await assert.rejects(store.put("players", "tenant-a", "undefined", undefined), /JSON serializable/);
 });
+
+test("Turso store degrades instead of dying when writes are blocked", async () => {
+  const blocked = () => new Error(
+    "Turso SQL error: Operation was blocked: SQL write operations are forbidden (writes are blocked, do you need to upgrade your plan?)",
+  );
+  const adapter = new FakeTursoAdapter();
+  adapter.rows.set(["nebula", "tenant-1", "state"].join("\0"), JSON.stringify({ coins: 42 }));
+  const realExecute = adapter.execute.bind(adapter);
+  adapter.execute = async (sql, args = []) => {
+    if (/^(CREATE|INSERT|DELETE)/.test(sql)) throw blocked();
+    return realExecute(sql, args);
+  };
+  const store = new TursoJsonRecordStore(adapter);
+  await store.initialize(); // must not throw
+  assert.ok(store.initializeError);
+  assert.deepEqual(await store.get("nebula", "tenant-1", "state"), { coins: 42 });
+  await assert.rejects(() => store.put("nebula", "tenant-1", "state", { coins: 43 }), /write operations are forbidden/);
+  // Recovery: writes return, next initialize() clears the degraded flag.
+  adapter.execute = realExecute;
+  await store.initialize();
+  assert.equal(store.initializeError, null);
+  await store.put("nebula", "tenant-1", "state", { coins: 43 });
+  assert.deepEqual(await store.get("nebula", "tenant-1", "state"), { coins: 43 });
+});
