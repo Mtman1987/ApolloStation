@@ -44,47 +44,50 @@ async function playerApi(action, extra = {}) {
   }
   throw lastError;
 }
-// The full catalog JSON is tens of MB; JSON.parse of 58k+11k objects in
-// parallel OOM-killed the free-tier container. Fetch sequentially and
-// extract only the fields search needs straight from the response text.
-async function playerApiText(action) {
-  const url = new URL(BASE + "/player_api.php");
-  url.searchParams.set("username", USERNAME);
-  url.searchParams.set("password", PASSWORD);
-  url.searchParams.set("action", action);
-  let lastError;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      const res = await fetch(url, { headers: { "user-agent": "Mozilla/5.0", "accept-encoding": "gzip" } });
-      if (!res.ok) throw new Error("provider HTTP " + res.status);
-      return await res.text();
-    } catch (error) {
-      lastError = error;
-      await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
-    }
-  }
-  throw lastError;
-}
+// The full catalog is tens of MB and the free-tier container OOMs if it is
+// materialized. Stream the provider response and extract only the fields
+// search needs, discarding text as it passes; load lazily on first search,
+// never at boot.
 const field = (chunk, name) => {
   const m = new RegExp('"' + name + '"\\s*:\\s*(?:"((?:[^"\\\\]|\\\\.)*)"|([0-9.]+))').exec(chunk);
   if (!m) return "";
   if (m[2] !== undefined) return m[2];
   try { return JSON.parse('"' + m[1] + '"'); } catch { return m[1]; }
 };
-function extractCatalog(text, kind) {
-  const items = [];
+async function fetchCatalogKind(action, kind) {
+  const url = new URL(BASE + "/player_api.php");
+  url.searchParams.set("username", USERNAME);
+  url.searchParams.set("password", PASSWORD);
+  url.searchParams.set("action", action);
+  const res = await fetch(url, { headers: { "user-agent": "Mozilla/5.0", "accept-encoding": "gzip" } });
+  if (!res.ok || !res.body) throw new Error("provider HTTP " + res.status);
   const idField = kind === "movie" ? "stream_id" : "series_id";
-  const posterField = kind === "movie" ? "stream_icon" : "cover";
-  for (const chunk of text.split(/\},\s*\{/)) {
-    const id = field(chunk, idField);
-    const title = field(chunk, "name");
-    if (!id || !title) continue;
-    items.push({
-      kind, id: String(id), title,
-      ext: kind === "movie" ? String(field(chunk, "container_extension") || "mp4").toLowerCase() : "mp4",
-      rating: String(field(chunk, "rating") || ""), poster: String(field(chunk, posterField) || ""),
-    });
+  const items = [];
+  const decoder = new TextDecoder();
+  let buffer = "";
+  const consume = (final) => {
+    const parts = buffer.split(/\},\s*\{/);
+    buffer = final ? "" : parts.pop();
+    for (const chunk of parts) {
+      const id = field(chunk, idField);
+      const title = field(chunk, "name");
+      if (!id || !title) continue;
+      items.push({
+        kind, id: String(id), title,
+        ext: kind === "movie" ? String(field(chunk, "container_extension") || "mp4").toLowerCase() : "mp4",
+        rating: String(field(chunk, "rating") || ""), poster: "",
+      });
+    }
+  };
+  const reader = res.body.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    if (buffer.length > 262144) consume(false);
   }
+  buffer += decoder.decode();
+  consume(true);
   return items;
 }
 let catalogLoading = null;
@@ -92,10 +95,11 @@ async function loadCatalog() {
   if (catalog && Date.now() - catalogAt < CATALOG_TTL_MS) return catalog;
   if (catalogLoading) return catalogLoading;
   catalogLoading = (async () => {
-    const movies = extractCatalog(await playerApiText("get_vod_streams"), "movie");
-    const series = extractCatalog(await playerApiText("get_series"), "series");
+    const movies = await fetchCatalogKind("get_vod_streams", "movie");
+    const series = await fetchCatalogKind("get_series", "series");
     catalog = { movies, series };
     catalogAt = Date.now();
+    console.info("[movie-night] catalog loaded: " + movies.length + " movies, " + series.length + " series");
     return catalog;
   })().finally(() => { catalogLoading = null; });
   return catalogLoading;
@@ -301,11 +305,5 @@ const server = createServer(async (req, res) => {
 });
 server.listen(PORT, "127.0.0.1", () => {
   console.info("[movie-night] listening on 127.0.0.1:" + PORT);
-  // Warm the catalog in the background so the first search is not the one
-  // paying the full provider fetch inside a request timeout.
-  loadCatalog().then(
-    (cat) => console.info("[movie-night] catalog warm: " + cat.movies.length + " movies, " + cat.series.length + " series"),
-    (error) => console.warn("[movie-night] catalog warm failed: " + String(error?.message || error).slice(0, 160)),
-  );
 });
 for (const signal of ["SIGTERM", "SIGINT"]) process.once(signal, () => server.close());
