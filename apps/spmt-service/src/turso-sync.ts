@@ -144,22 +144,17 @@ function chunks<T>(items: T[], size: number): T[][] {
   return result;
 }
 
-const remoteSchemaCache = new Map<string, Set<string>>();
-
 async function syncTable(local: DatabaseSync, remote: TursoHttpAdapter, table: MirrorTable): Promise<{ local: number; written: number; pending: number; error?: string }> {
   if (!tableExists(local, table.local)) return { local:0, written:0, pending:0 };
-  // DDL counts against write quota; resolve the remote schema once per
-  // process instead of CREATE + PRAGMA on every cycle.
-  let remoteColumns = remoteSchemaCache.get(table.remote);
-  if (!remoteColumns) {
-    const pragma = await remote.execute(`PRAGMA table_info(${ident(table.remote)})`, [], true);
-    remoteColumns = new Set(pragma.rows.map((row) => String(row[1] ?? "")));
-    if (!remoteColumns.size) {
-      await remote.execute(table.ddl);
-      const created = await remote.execute(`PRAGMA table_info(${ident(table.remote)})`, [], true);
-      remoteColumns = new Set(created.rows.map((row) => String(row[1] ?? "")));
-    }
-    remoteSchemaCache.set(table.remote, remoteColumns);
+  // DDL counts against write quota, PRAGMA reads do not: check the remote
+  // schema with a read and only CREATE when the table is actually missing,
+  // instead of CREATE IF NOT EXISTS on every cycle.
+  const pragma = await remote.execute(`PRAGMA table_info(${ident(table.remote)})`, [], true);
+  let remoteColumns = new Set(pragma.rows.map((row) => String(row[1] ?? "")));
+  if (!remoteColumns.size) {
+    await remote.execute(table.ddl);
+    const created = await remote.execute(`PRAGMA table_info(${ident(table.remote)})`, [], true);
+    remoteColumns = new Set(created.rows.map((row) => String(row[1] ?? "")));
   }
   const pairs = table.columns
     .map((column) => ({ local:column, remote:column === "id" && !remoteColumns.has("id") && remoteColumns.has("user_id") ? "user_id" : column }))
