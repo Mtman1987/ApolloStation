@@ -16,13 +16,19 @@ export function isHearMeOutPath(path) {
     path === '/api/internal/watch' || path.startsWith('/api/internal/watch/') || path === '/health/hearmeout';
 }
 
-export function createNode2Ingress({ streamweaverPort = 3202, nebulaPort = 3100, hearMeOutPort = 3203 } = {}) {
+export function isMovieNightPath(path) {
+  return path === '/movie-night' || path.startsWith('/movie-night/') ||
+    path === '/api/movie-night' || path.startsWith('/api/movie-night/') || path === '/health/movie-night';
+}
+
+export function createNode2Ingress({ streamweaverPort = 3202, nebulaPort = 3100, hearMeOutPort = 3203, movieNightPort = 3204 } = {}) {
   const server = createServer((req, res) => {
     const url = new URL(req.url || '/', 'http://localhost');
     const hearMeOut = isHearMeOutPath(url.pathname);
-    const nebula = !hearMeOut && isNebulaPath(url.pathname);
+    const movieNight = !hearMeOut && isMovieNightPath(url.pathname);
+    const nebula = !hearMeOut && !movieNight && isNebulaPath(url.pathname);
     const path = url.pathname === '/health/nebula-arcade' || url.pathname === '/health/hearmeout' ? '/health/ready' + url.search : req.url;
-    const port = hearMeOut ? hearMeOutPort : nebula ? nebulaPort : streamweaverPort;
+    const port = hearMeOut ? hearMeOutPort : movieNight ? movieNightPort : nebula ? nebulaPort : streamweaverPort;
     const upstream = httpRequest({ hostname: '127.0.0.1', port, path, method: req.method, headers: req.headers }, reply => {
       res.writeHead(reply.statusCode || 502, reply.headers);
       reply.pipe(res);
@@ -30,7 +36,7 @@ export function createNode2Ingress({ streamweaverPort = 3202, nebulaPort = 3100,
     upstream.on('error', () => {
       if (!res.headersSent) {
         res.writeHead(503, { 'content-type': 'application/json', 'cache-control': 'no-store' });
-        res.end(JSON.stringify({ error: 'app_unavailable', appId: hearMeOut ? 'hearmeout' : nebula ? 'nebula-arcade' : 'streamweaver' }));
+        res.end(JSON.stringify({ error: 'app_unavailable', appId: hearMeOut ? 'hearmeout' : movieNight ? 'movie-night' : nebula ? 'nebula-arcade' : 'streamweaver' }));
       } else res.destroy();
     });
     req.on('aborted', () => upstream.destroy());
@@ -57,7 +63,7 @@ export function createNode2Ingress({ streamweaverPort = 3202, nebulaPort = 3100,
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const server = createNode2Ingress({ streamweaverPort: Number(process.env.STREAMWEAVER_WEB_PORT || 3202), nebulaPort: Number(process.env.NEBULA_ARCADE_PORT || 3100), hearMeOutPort: Number(process.env.HEARMEOUT_WEB_PORT || 3203) });
+  const server = createNode2Ingress({ streamweaverPort: Number(process.env.STREAMWEAVER_WEB_PORT || 3202), nebulaPort: Number(process.env.NEBULA_ARCADE_PORT || 3100), hearMeOutPort: Number(process.env.HEARMEOUT_WEB_PORT || 3203), movieNightPort: Number(process.env.MOVIE_NIGHT_PORT || 3204) });
   server.listen(Number(process.env.PORT || 8000), '0.0.0.0');
   for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => server.close());
 }
