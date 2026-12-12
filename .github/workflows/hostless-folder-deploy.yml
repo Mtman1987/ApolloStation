@@ -1,0 +1,92 @@
+name: ApolloStation fast folder deploy (prebuilt)
+
+# Build on GitHub Actions (cached, fast) and ship the prebuilt folder to
+# Hostless as a source upload, so Hostless skips npm ci + tsc entirely.
+# The archive carries a hostless.yaml whose build command is a no-op.
+# Requires HOSTLESS_NODE1_TOKEN / HOSTLESS_NODE2_TOKEN Actions secrets
+# (API keys with deployments:write, one per Hostless account/project).
+
+on:
+  workflow_dispatch:
+    inputs:
+      node:
+        description: Which node to deploy
+        type: choice
+        options: [node2, node1, both]
+        default: node2
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apollo-hostless-folder-deploy-${{ inputs.node }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Prebuild and upload ${{ matrix.node }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - node: node1
+            app: apollo-node-1
+          - node: node2
+            app: apollo-node-2
+    steps:
+      - name: Skip unselected node
+        if: inputs.node != 'both' && inputs.node != matrix.node
+        run: echo "skipping ${{ matrix.node }}"
+      - uses: actions/checkout@v4
+        if: inputs.node == 'both' || inputs.node == matrix.node
+      - uses: actions/setup-node@v4
+        if: inputs.node == 'both' || inputs.node == matrix.node
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install and build only this node's apps
+        if: inputs.node == 'both' || inputs.node == matrix.node
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "true"
+          APOLLO_NODE_ROLE: ${{ matrix.node }}
+        run: |
+          npm ci --prefer-offline --no-audit --no-fund --no-progress
+          node scripts/hostless/build-node.mjs
+          npm prune --omit=dev --no-audit --no-fund
+      - name: Pack prebuilt folder
+        if: inputs.node == 'both' || inputs.node == matrix.node
+        run: |
+          sed -i 's|^  command:.*|  command: "true"|' hostless.yaml
+          grep 'command:' hostless.yaml
+          tar -czf /tmp/deploy.tar.gz \
+            --exclude='.git' --exclude='.github' --exclude='tests' \
+            --exclude='docs' --exclude='archive' --exclude='mt-delete-me-archive' \
+            --exclude='sandbox' --exclude='deploy' --exclude='.env' --exclude='.env.*' \
+            .
+          ls -lh /tmp/deploy.tar.gz
+      - name: Upload to Hostless
+        if: inputs.node == 'both' || inputs.node == matrix.node
+        env:
+          HOSTLESS_TOKEN: ${{ matrix.node == 'node1' && secrets.HOSTLESS_NODE1_TOKEN || secrets.HOSTLESS_NODE2_TOKEN }}
+        run: |
+          if [ -z "$HOSTLESS_TOKEN" ]; then
+            echo "::error::HOSTLESS_TOKEN secret for ${{ matrix.node }} is not set"
+            exit 1
+          fi
+          curl --fail-with-body -sS \
+            -H "Authorization: Bearer $HOSTLESS_TOKEN" \
+            -F source=@/tmp/deploy.tar.gz \
+            https://api.hostless.cloud/v1/apps/${{ matrix.app }}/deployments/source
+          echo
+      - name: Verify live
+        if: inputs.node == 'both' || inputs.node == matrix.node
+        run: |
+          for i in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' -H 'User-Agent: Mozilla/5.0' https://${{ matrix.app }}.hostless.app/health/ready || true)
+            echo "try $i: $code"
+            [ "$code" = "200" ] && exit 0
+            sleep 20
+          done
+          echo "::warning::health not 200 yet; check Hostless deployment status"
