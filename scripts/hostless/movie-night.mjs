@@ -280,7 +280,10 @@ video{width:100%;background:#000}
 <script>
 const $=id=>document.getElementById(id);
 let progress={};
-async function api(path,opts){const r=await fetch(path,opts);const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||r.status);return d}
+async function api(path,opts){const r=await fetch(path,opts);const d=await r.json().catch(()=>({}));
+if(r.status===401&&!path.endsWith("/login")){$("app").classList.add("hidden");$("login").classList.remove("hidden");
+$("loginError").textContent="Session expired (the server restarted) — sign in again, same name and password."}
+if(!r.ok)throw new Error(d.error||r.status);return d}
 function showApp(name){$("login").classList.add("hidden");$("app").classList.remove("hidden");$("hello").textContent="Hi "+name+" — what are we watching?";renderContinue()}
 $("loginBtn").onclick=async()=>{try{const d=await api("/api/movie-night/login",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({name:$("name").value,password:$("password").value})});progress=d.progress||{};showApp(d.name)}catch(e){$("loginError").textContent=e.message}};
 api("/api/movie-night/me").then(d=>{progress=d.progress||{};showApp(d.name)}).catch(()=>{});
