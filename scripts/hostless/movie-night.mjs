@@ -1,0 +1,255 @@
+// Movie Night: simple search-and-play page for MT and Lainee, backed by the
+// real Xtream catalog (HEARMEOUT_XTREAM_* secrets, Node 2 only). No chat, no
+// room: sign in per person, search, click, whole movie fullscreen. Provider
+// credentials never reach the browser: catalog reads and the video stream
+// are proxied server-side. Per-person continue-watching lives in a local
+// JSON file (ephemeral on Hostless; acceptable for dev phase).
+import { createServer } from "node:http";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+
+const PORT = Number(process.env.MOVIE_NIGHT_PORT || 3204);
+const BASE = (process.env.HEARMEOUT_XTREAM_BASE_URL || "").replace(/\/+$/, "");
+const USERNAME = process.env.HEARMEOUT_XTREAM_USERNAME || "";
+const PASSWORD = process.env.HEARMEOUT_XTREAM_PASSWORD || "";
+const STATE_PATH = process.env.MOVIE_NIGHT_STATE_PATH || "/tmp/apollo-movie-night.json";
+const CATALOG_TTL_MS = 30 * 60 * 1000;
+
+let state = { profiles: {}, sessions: {} };
+try { state = { ...state, ...JSON.parse(readFileSync(STATE_PATH, "utf8")) }; } catch {}
+const saveState = () => {
+  try { mkdirSync(dirname(STATE_PATH), { recursive: true }); writeFileSync(STATE_PATH, JSON.stringify(state)); } catch {}
+};
+const hashPassword = (salt, password) => createHash("sha256").update(salt + ":" + password).digest("hex");
+
+let catalog = null;
+let catalogAt = 0;
+async function playerApi(action, extra = {}) {
+  const url = new URL(BASE + "/player_api.php");
+  url.searchParams.set("username", USERNAME);
+  url.searchParams.set("password", PASSWORD);
+  if (action) url.searchParams.set("action", action);
+  for (const [k, v] of Object.entries(extra)) url.searchParams.set(k, String(v));
+  const res = await fetch(url, { headers: { "user-agent": "Mozilla/5.0" } });
+  if (!res.ok) throw new Error("provider HTTP " + res.status);
+  return res.json();
+}
+async function loadCatalog() {
+  if (catalog && Date.now() - catalogAt < CATALOG_TTL_MS) return catalog;
+  const [vod, series] = await Promise.all([playerApi("get_vod_streams"), playerApi("get_series")]);
+  catalog = {
+    movies: (Array.isArray(vod) ? vod : []).map((s) => ({
+      kind: "movie", id: String(s.stream_id), title: String(s.name || ""),
+      ext: String(s.container_extension || "mp4").toLowerCase(),
+      rating: s.rating ? String(s.rating) : "", poster: s.stream_icon || "",
+    })),
+    series: (Array.isArray(series) ? series : []).map((s) => ({
+      kind: "series", id: String(s.series_id), title: String(s.name || ""),
+      rating: s.rating ? String(s.rating) : "", poster: s.cover || "",
+    })),
+  };
+  catalogAt = Date.now();
+  return catalog;
+}
+
+const json = (res, status, body) => {
+  res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
+  res.end(JSON.stringify(body));
+};
+const readBody = (req) => new Promise((resolve) => {
+  let data = "";
+  req.on("data", (c) => { data += c; if (data.length > 65536) req.destroy(); });
+  req.on("end", () => { try { resolve(JSON.parse(data || "{}")); } catch { resolve({}); } });
+});
+const sessionUser = (req) => {
+  const cookie = /(?:^|;\s*)mn_session=([a-f0-9]+)/.exec(req.headers.cookie || "");
+  return cookie ? state.sessions[cookie[1]] : undefined;
+};
+
+async function handleApi(req, res, url) {
+  const path = url.pathname;
+  if (path === "/api/movie-night/login" && req.method === "POST") {
+    const { name, password } = await readBody(req);
+    const key = String(name || "").trim().toLowerCase();
+    if (!key || !password) return json(res, 400, { error: "name and password required" });
+    let profile = state.profiles[key];
+    if (!profile) {
+      const salt = randomBytes(8).toString("hex");
+      profile = state.profiles[key] = { name: String(name).trim(), salt, hash: hashPassword(salt, password), progress: {} };
+    } else {
+      const attempt = Buffer.from(hashPassword(profile.salt, password));
+      const stored = Buffer.from(profile.hash);
+      if (attempt.length !== stored.length || !timingSafeEqual(attempt, stored)) {
+        return json(res, 401, { error: "wrong password for " + profile.name });
+      }
+    }
+    const token = randomBytes(24).toString("hex");
+    state.sessions[token] = key;
+    saveState();
+    res.writeHead(200, {
+      "content-type": "application/json", "cache-control": "no-store",
+      "set-cookie": `mn_session=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${60 * 60 * 24 * 90}`,
+    });
+    return res.end(JSON.stringify({ name: profile.name, progress: profile.progress }));
+  }
+  const user = sessionUser(req);
+  if (!user) return json(res, 401, { error: "sign in first" });
+  const profile = state.profiles[user];
+  if (path === "/api/movie-night/me") return json(res, 200, { name: profile.name, progress: profile.progress });
+  if (path === "/api/movie-night/search") {
+    const q = (url.searchParams.get("q") || "").trim().toLowerCase();
+    if (q.length < 2) return json(res, 200, { movies: [], series: [] });
+    const cat = await loadCatalog();
+    const match = (item) => item.title.toLowerCase().includes(q);
+    return json(res, 200, {
+      movies: cat.movies.filter(match).slice(0, 60),
+      series: cat.series.filter(match).slice(0, 60),
+    });
+  }
+  if (path === "/api/movie-night/series") {
+    const id = url.searchParams.get("id") || "";
+    const info = await playerApi("get_series_info", { series_id: id });
+    const episodes = [];
+    for (const [season, list] of Object.entries(info?.episodes || {})) {
+      for (const ep of Array.isArray(list) ? list : []) {
+        episodes.push({
+          id: String(ep.id), season: Number(ep.season ?? season), episode: Number(ep.episode_num ?? 0),
+          title: String(ep.title || ""), ext: String(ep.container_extension || "mp4").toLowerCase(),
+        });
+      }
+    }
+    episodes.sort((a, b) => a.season - b.season || a.episode - b.episode);
+    return json(res, 200, { episodes });
+  }
+  if (path === "/api/movie-night/progress" && req.method === "POST") {
+    const body = await readBody(req);
+    if (body.key) {
+      profile.progress[String(body.key)] = { ...body.value, at: new Date().toISOString() };
+      saveState();
+    }
+    return json(res, 200, { progress: profile.progress });
+  }
+  if (path === "/api/movie-night/stream") {
+    const kind = url.searchParams.get("kind") === "series" ? "series" : "movie";
+    const id = (url.searchParams.get("id") || "").replace(/[^0-9]/g, "");
+    const ext = (url.searchParams.get("ext") || "mp4").replace(/[^a-z0-9]/gi, "").toLowerCase() || "mp4";
+    if (!id) return json(res, 400, { error: "id required" });
+    const upstreamUrl = `${BASE}/${kind}/${encodeURIComponent(USERNAME)}/${encodeURIComponent(PASSWORD)}/${id}.${ext}`;
+    const headers = { "user-agent": "Mozilla/5.0" };
+    if (req.headers.range) headers.range = req.headers.range;
+    const upstream = await fetch(upstreamUrl, { headers, redirect: "follow" });
+    const out = { "cache-control": "no-store", "accept-ranges": "bytes" };
+    for (const h of ["content-type", "content-length", "content-range"]) {
+      if (upstream.headers.get(h)) out[h] = upstream.headers.get(h);
+    }
+    res.writeHead(upstream.status, out);
+    if (!upstream.body) return res.end();
+    const reader = upstream.body.getReader();
+    req.on("close", () => reader.cancel().catch(() => {}));
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!res.write(Buffer.from(value))) await new Promise((r) => res.once("drain", r));
+    }
+    return res.end();
+  }
+  return json(res, 404, { error: "not found" });
+}
+
+const PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Movie Night</title>
+<style>
+body{margin:0;background:#0b0e1a;color:#eef;font-family:system-ui,sans-serif}
+main{max-width:900px;margin:0 auto;padding:24px 16px 64px}
+h1{font-size:28px} input,button{font-size:17px;padding:12px;border-radius:10px;border:1px solid #334;background:#151a2e;color:#eef}
+button{background:#7c3aed;border:0;cursor:pointer}
+#search{width:100%;box-sizing:border-box}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:14px;margin-top:16px}
+.card{background:#151a2e;border-radius:12px;padding:10px;cursor:pointer}
+.card img{width:100%;aspect-ratio:2/3;object-fit:cover;border-radius:8px;background:#222}
+.card div{margin-top:8px;font-size:14px}
+video{width:100%;background:#000}
+.ep{display:block;width:100%;text-align:left;margin:6px 0;background:#151a2e}
+.hidden{display:none}
+</style></head><body><main>
+<h1>🎬 Movie Night</h1>
+<section id="login">
+<p>Who's watching? First time sets your password.</p>
+<input id="name" placeholder="Name" autocomplete="username">
+<input id="password" type="password" placeholder="Password" autocomplete="current-password">
+<button id="loginBtn">Sign in</button>
+<p id="loginError"></p>
+</section>
+<section id="app" class="hidden">
+<p id="hello"></p>
+<div id="continue"></div>
+<input id="search" placeholder="Search movies and shows…">
+<div id="results"></div>
+<div id="episodes"></div>
+<video id="player" controls class="hidden"></video>
+</section>
+</main><script>
+const $=id=>document.getElementById(id);
+let progress={};
+async function api(path,opts){const r=await fetch(path,opts);const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||r.status);return d}
+function showApp(name){$("login").classList.add("hidden");$("app").classList.remove("hidden");$("hello").textContent="Hi "+name+" — what are we watching?";renderContinue()}
+$("loginBtn").onclick=async()=>{try{const d=await api("/api/movie-night/login",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({name:$("name").value,password:$("password").value})});progress=d.progress||{};showApp(d.name)}catch(e){$("loginError").textContent=e.message}};
+api("/api/movie-night/me").then(d=>{progress=d.progress||{};showApp(d.name)}).catch(()=>{});
+function renderContinue(){const items=Object.values(progress).sort((a,b)=>String(b.at).localeCompare(String(a.at))).slice(0,8);
+$("continue").innerHTML=items.length?"<h2>Continue watching</h2>":"";
+for(const it of items){const b=document.createElement("button");b.className="ep";b.textContent="▶ "+it.label;b.onclick=()=>play(it);$("continue").appendChild(b)}}
+let timer;
+$("search").oninput=()=>{clearTimeout(timer);timer=setTimeout(search,350)};
+async function search(){const q=$("search").value.trim();if(q.length<2){$("results").innerHTML="";return}
+$("results").textContent="Searching…";
+try{const d=await api("/api/movie-night/search?q="+encodeURIComponent(q));
+$("results").innerHTML="";
+for(const [label,items] of [["Movies",d.movies],["TV shows",d.series]]){
+if(!items.length)continue;
+const h=document.createElement("h2");h.textContent=label;$("results").appendChild(h);
+const grid=document.createElement("div");grid.className="grid";
+for(const it of items){const card=document.createElement("div");card.className="card";
+card.innerHTML=(it.poster?'<img loading="lazy" src="'+it.poster.replace(/"/g,"")+'">':"")+"<div></div>";
+card.querySelector("div").textContent=it.title+(it.rating?" · ★"+it.rating:"");
+card.onclick=()=>it.kind==="movie"?play({kind:"movie",id:it.id,ext:it.ext,label:it.title,key:"movie:"+it.id}):openSeries(it);
+grid.appendChild(card)}
+$("results").appendChild(grid)}
+if(!d.movies.length&&!d.series.length)$("results").textContent="Nothing found for that."}
+catch(e){$("results").textContent=e.message}}
+async function openSeries(show){$("episodes").textContent="Loading episodes…";
+const d=await api("/api/movie-night/series?id="+encodeURIComponent(show.id));
+$("episodes").innerHTML="<h2></h2>";$("episodes").querySelector("h2").textContent=show.title;
+const saved=progress["series:"+show.id];
+for(const ep of d.episodes){const label=show.title+" S"+String(ep.season).padStart(2,"0")+"E"+String(ep.episode).padStart(2,"0");
+const b=document.createElement("button");b.className="ep";
+b.textContent=(saved&&saved.episodeId===ep.id?"▶ Resume ":"")+label+(ep.title?" — "+ep.title:"");
+b.onclick=()=>play({kind:"series",id:ep.id,ext:ep.ext,label,key:"series:"+show.id,episodeId:ep.id});
+$("episodes").appendChild(b)}
+$("episodes").scrollIntoView({behavior:"smooth"})}
+async function play(it){const v=$("player");v.classList.remove("hidden");
+v.src="/api/movie-night/stream?kind="+it.kind+"&id="+it.id+"&ext="+encodeURIComponent(it.ext||"mp4");
+progress[it.key]={...it,at:new Date().toISOString()};renderContinue();
+api("/api/movie-night/progress",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({key:it.key,value:it})}).catch(()=>{});
+await v.play().catch(()=>{});
+if(v.requestFullscreen)v.requestFullscreen().catch(()=>{})}
+</script></body></html>`;
+
+const server = createServer(async (req, res) => {
+  const url = new URL(req.url || "/", "http://localhost");
+  try {
+    if (url.pathname.startsWith("/api/movie-night/")) return await handleApi(req, res, url);
+    if (url.pathname === "/movie-night" || url.pathname === "/movie-night/") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+      return res.end(PAGE);
+    }
+    if (url.pathname === "/health/movie-night") return json(res, 200, { ready: Boolean(BASE && USERNAME && PASSWORD), app: "movie-night" });
+    return json(res, 404, { error: "not found" });
+  } catch (error) {
+    if (!res.headersSent) json(res, 502, { error: String(error?.message || error).slice(0, 200) });
+    else res.destroy();
+  }
+});
+server.listen(PORT, "127.0.0.1", () => console.info("[movie-night] listening on 127.0.0.1:" + PORT));
+for (const signal of ["SIGTERM", "SIGINT"]) process.once(signal, () => server.close());

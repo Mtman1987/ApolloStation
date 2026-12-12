@@ -249,6 +249,13 @@ if (role === "node2") {
   }
 }
 
+if (role === "node2" && process.env.HEARMEOUT_XTREAM_BASE_URL && process.env.HEARMEOUT_XTREAM_USERNAME && process.env.HEARMEOUT_XTREAM_PASSWORD) {
+  node2.push(["scripts/hostless/movie-night.mjs", { MOVIE_NIGHT_PORT: process.env.MOVIE_NIGHT_PORT ?? "3204" }]);
+  console.info("[movie-night] Movie Night search-and-play configured on Node 2.");
+} else if (role === "node2") {
+  console.warn("[movie-night] Movie Night deferred: HEARMEOUT_XTREAM_* secrets are not provisioned.");
+}
+
 node2.push(
   ["apps/chat-gateway/dist/service-start.js", {}],
   ["apps/streamweaver/dist/web-server.js", { PORT: process.env.STREAMWEAVER_WEB_PORT ?? "3202", HOST: "127.0.0.1" }],
