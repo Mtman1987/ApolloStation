@@ -109,4 +109,5 @@ test("Hostless release uses API polling when the CLI wait does not confirm a dep
   assert.match(script, /waitForHostlessDeployment\(/);
   assert.match(script, /--timeout", "60"/);
   assert.match(script, /checking the exact deployment through the Hostless API/);
+  assert.match(script, /timeoutMs: 10 \* 60 \* 1000/);
 });
