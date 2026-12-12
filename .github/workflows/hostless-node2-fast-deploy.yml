@@ -102,5 +102,9 @@ jobs:
           APOLLO_RUNTIME_NODE2_NEBULA_ARCADE_PUBLIC_ORIGIN: ${{ env.APOLLO_NODE2_NEBULA_ENABLED == '1' && 'https://apollo-node-2.hostless.app' || '' }}
           APOLLO_RUNTIME_NODE2_TURSO_AUTH_TOKEN: ${{ secrets.NODE2_TURSO_AUTH_TOKEN }}
           APOLLO_RUNTIME_NODE2_TURSO_DATABASE_URL: ${{ secrets.NODE2_TURSO_DATABASE_URL }}
+          # Xtream movie lane (HearMeOut/Lounge): login provisioned 2026-12-12, catalog verified.
+          APOLLO_RUNTIME_SHARED_HEARMEOUT_XTREAM_BASE_URL: ${{ secrets.HEARMEOUT_XTREAM_BASE_URL }}
+          APOLLO_RUNTIME_SHARED_HEARMEOUT_XTREAM_USERNAME: ${{ secrets.HEARMEOUT_XTREAM_USERNAME }}
+          APOLLO_RUNTIME_SHARED_HEARMEOUT_XTREAM_PASSWORD: ${{ secrets.HEARMEOUT_XTREAM_PASSWORD }}
           APOLLO_NODE_ROLE: node2
         run: node scripts/hostless/ensure-node-app.mjs node2 "${GITHUB_SHA}"
