@@ -1,17 +1,21 @@
 /**
- * Local SQLite -> Turso write-back for SPMT authority and platform stores.
+ * Incremental local SQLite -> Turso write-back for SPMT authority and platform stores.
  *
- * The boot-time hydrate (turso-hydrate.ts) restores local state from Turso,
- * but the Fly -> Hostless migration removed the durable local disk the
- * stores were designed for: on Hostless the SQLite file lives in /tmp and
- * is wiped on every redeploy, so anything written only locally was lost.
- * This module closes the loop the hydrate opened: on an interval and again
- * at shutdown it mirrors the identity/session tables (users, tenants,
- * workspaces, provider links, XP ledger, access sessions, refresh tokens,
- * user profiles, user credentials) into the same spmt_* Turso tables the
- * hydrate reads back, using INSERT OR REPLACE so repeated syncs are
- * idempotent. It never deletes remote rows; expirations and revocations
- * are state inside the mirrored row bodies, so they survive the round trip.
+ * The Hostless SQLite file is ephemeral. Boot hydrates it from Turso; triggers
+ * record only rows changed after hydration. XP hydration can continue in the
+ * background, so XP rows already present remotely are checked and discarded
+ * without writing them back. This prevents the 180k+ seed-era ledger from
+ * being rewritten every minute.
+ *
+ * Adopted from PR #662's incremental design, with three quota guards added
+ * 2026-12-12: tracking self-installs on first sync (no boot wiring needed)
+ * and a fresh install marks existing rows dirty so they reconcile against
+ * Turso by content comparison instead of rewriting; rows already identical
+ * remotely are cleared without a write for every table, not just XP; and a
+ * Turso write-quota block backs the whole sync off for 30 minutes instead
+ * of hammering DDL every cycle. Local deletes never delete remote rows
+ * (revocations/expirations are state inside row bodies); their markers are
+ * cleared and counted, not treated as fatal.
  */
 import { DatabaseSync } from "node:sqlite";
 import { TursoHttpAdapter, type TursoValue } from "@spmt/turso-http";
@@ -20,7 +24,7 @@ export type TursoSyncReport = {
   enabled: boolean;
   reason?: string;
   error?: string;
-  tables: Record<string, { local: number; written: number; error?: string }>;
+  tables: Record<string, { local: number; written: number; pending?: number; error?: string }>;
   durationMs: number;
   syncedAt?: string;
 };
@@ -29,55 +33,35 @@ type MirrorTable = {
   local: string;
   remote: string;
   columns: string[];
+  keyColumns: string[];
   ddl: string;
 };
 
 const MIRROR_TABLES: MirrorTable[] = [
-  {
-    local: "users", remote: "spmt_users", columns: ["id", "body"],
-    ddl: 'CREATE TABLE IF NOT EXISTS "spmt_users" ("id" TEXT PRIMARY KEY, "body" TEXT NOT NULL)',
-  },
-  {
-    local: "tenants", remote: "spmt_tenants", columns: ["id", "owner_user_id", "status", "body"],
-    ddl: 'CREATE TABLE IF NOT EXISTS "spmt_tenants" ("id" TEXT PRIMARY KEY, "owner_user_id" TEXT NOT NULL, "status" TEXT NOT NULL, "body" TEXT NOT NULL)',
-  },
-  {
-    local: "workspaces", remote: "spmt_workspace_profiles", columns: ["tenant_id", "revision", "body"],
-    ddl: 'CREATE TABLE IF NOT EXISTS "spmt_workspace_profiles" ("tenant_id" TEXT PRIMARY KEY, "revision" INTEGER NOT NULL, "body" TEXT NOT NULL)',
-  },
-  {
-    local: "provider_links", remote: "spmt_provider_links", columns: ["provider", "provider_user_id", "user_id", "body"],
-    ddl: 'CREATE TABLE IF NOT EXISTS "spmt_provider_links" ("provider" TEXT NOT NULL, "provider_user_id" TEXT NOT NULL, "user_id" TEXT NOT NULL, "body" TEXT NOT NULL, PRIMARY KEY ("provider", "provider_user_id"))',
-  },
-  {
-    local: "xp_events", remote: "spmt_xp_ledger", columns: ["id", "tenant_id", "user_id", "idempotency_key", "delta", "body"],
-    ddl: 'CREATE TABLE IF NOT EXISTS "spmt_xp_ledger" ("id" TEXT PRIMARY KEY, "tenant_id" TEXT NOT NULL, "user_id" TEXT NOT NULL, "idempotency_key" TEXT NOT NULL, "delta" INTEGER NOT NULL, "body" TEXT NOT NULL)',
-  },
-  {
-    local: "access_sessions", remote: "spmt_access_sessions", columns: ["id", "token_hash", "expires_at", "body"],
-    ddl: 'CREATE TABLE IF NOT EXISTS "spmt_access_sessions" ("id" TEXT PRIMARY KEY, "token_hash" TEXT NOT NULL, "expires_at" TEXT NOT NULL, "body" TEXT NOT NULL)',
-  },
-  {
-    local: "refresh_tokens", remote: "spmt_refresh_tokens", columns: ["id", "token_hash", "family_id", "expires_at", "body"],
-    ddl: 'CREATE TABLE IF NOT EXISTS "spmt_refresh_tokens" ("id" TEXT PRIMARY KEY, "token_hash" TEXT NOT NULL, "family_id" TEXT NOT NULL, "expires_at" TEXT NOT NULL, "body" TEXT NOT NULL)',
-  },
-  {
-    local: "user_profiles", remote: "spmt_user_profiles", columns: ["user_id", "username", "body"],
-    ddl: 'CREATE TABLE IF NOT EXISTS "spmt_user_profiles" ("user_id" TEXT PRIMARY KEY, "username" TEXT NOT NULL, "body" TEXT NOT NULL)',
-  },
-  {
-    local: "user_credentials", remote: "spmt_user_credentials", columns: ["user_id", "salt", "password_hash"],
-    ddl: 'CREATE TABLE IF NOT EXISTS "spmt_user_credentials" ("user_id" TEXT PRIMARY KEY, "salt" TEXT NOT NULL, "password_hash" TEXT NOT NULL)',
-  },
+  { local:"users", remote:"spmt_users", columns:["id","body"], keyColumns:["id"], ddl:'CREATE TABLE IF NOT EXISTS "spmt_users" ("id" TEXT PRIMARY KEY, "body" TEXT NOT NULL)' },
+  { local:"tenants", remote:"spmt_tenants", columns:["id","owner_user_id","status","body"], keyColumns:["id"], ddl:'CREATE TABLE IF NOT EXISTS "spmt_tenants" ("id" TEXT PRIMARY KEY, "owner_user_id" TEXT NOT NULL, "status" TEXT NOT NULL, "body" TEXT NOT NULL)' },
+  { local:"workspaces", remote:"spmt_workspace_profiles", columns:["tenant_id","revision","body"], keyColumns:["tenant_id"], ddl:'CREATE TABLE IF NOT EXISTS "spmt_workspace_profiles" ("tenant_id" TEXT PRIMARY KEY, "revision" INTEGER NOT NULL, "body" TEXT NOT NULL)' },
+  { local:"provider_links", remote:"spmt_provider_links", columns:["provider","provider_user_id","user_id","body"], keyColumns:["provider","provider_user_id"], ddl:'CREATE TABLE IF NOT EXISTS "spmt_provider_links" ("provider" TEXT NOT NULL, "provider_user_id" TEXT NOT NULL, "user_id" TEXT NOT NULL, "body" TEXT NOT NULL, PRIMARY KEY ("provider", "provider_user_id"))' },
+  { local:"xp_events", remote:"spmt_xp_ledger", columns:["id","tenant_id","user_id","idempotency_key","delta","body"], keyColumns:["id"], ddl:'CREATE TABLE IF NOT EXISTS "spmt_xp_ledger" ("id" TEXT PRIMARY KEY, "tenant_id" TEXT NOT NULL, "user_id" TEXT NOT NULL, "idempotency_key" TEXT NOT NULL, "delta" INTEGER NOT NULL, "body" TEXT NOT NULL)' },
+  { local:"access_sessions", remote:"spmt_access_sessions", columns:["id","token_hash","expires_at","body"], keyColumns:["id"], ddl:'CREATE TABLE IF NOT EXISTS "spmt_access_sessions" ("id" TEXT PRIMARY KEY, "token_hash" TEXT NOT NULL, "expires_at" TEXT NOT NULL, "body" TEXT NOT NULL)' },
+  { local:"refresh_tokens", remote:"spmt_refresh_tokens", columns:["id","token_hash","family_id","expires_at","body"], keyColumns:["id"], ddl:'CREATE TABLE IF NOT EXISTS "spmt_refresh_tokens" ("id" TEXT PRIMARY KEY, "token_hash" TEXT NOT NULL, "family_id" TEXT NOT NULL, "expires_at" TEXT NOT NULL, "body" TEXT NOT NULL)' },
+  { local:"user_profiles", remote:"spmt_user_profiles", columns:["user_id","username","body"], keyColumns:["user_id"], ddl:'CREATE TABLE IF NOT EXISTS "spmt_user_profiles" ("user_id" TEXT PRIMARY KEY, "username" TEXT NOT NULL, "body" TEXT NOT NULL)' },
+  { local:"user_credentials", remote:"spmt_user_credentials", columns:["user_id","salt","password_hash"], keyColumns:["user_id"], ddl:'CREATE TABLE IF NOT EXISTS "spmt_user_credentials" ("user_id" TEXT PRIMARY KEY, "salt" TEXT NOT NULL, "password_hash" TEXT NOT NULL)' },
 ];
 
+const DIRTY_TABLE = "spmt_turso_sync_dirty";
 const ROWS_PER_STATEMENT = 100;
 const STATEMENTS_PER_PIPELINE = 20;
+const MAX_DIRTY_ROWS_PER_TABLE_PER_SYNC = 500_000;
 
 const env = (name: string) => process.env[name]?.trim() || undefined;
 const dbUrl = () => env("TURSO_DATABASE_URL") || env("SHARED_TURSO_DATABASE_URL");
-const authToken = () => env("TURSO_AUTH_TOKEN") || env("NODE1_TURSO_AUTH_TOKEN");
+export function resolveSpmtTursoAuthToken(environment: Record<string, string | undefined> = process.env): string | undefined {
+  return environment.TURSO_AUTH_TOKEN?.trim() || environment.NODE1_TURSO_AUTH_TOKEN?.trim() || undefined;
+}
+const authToken = () => resolveSpmtTursoAuthToken(process.env);
 const ident = (value: string) => '"' + value.replaceAll('"', '""') + '"';
+const literal = (value: string) => "'" + value.replaceAll("'", "''") + "'";
 
 function toTursoValue(value: unknown): TursoValue {
   if (value === null || value === undefined) return null;
@@ -86,70 +70,256 @@ function toTursoValue(value: unknown): TursoValue {
   return String(value);
 }
 
-async function syncTable(local: DatabaseSync, remote: TursoHttpAdapter, table: MirrorTable): Promise<{ local: number; written: number; error?: string }> {
-  const present = local.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table.local);
-  if (!present) return { local: 0, written: 0 };
-  await remote.execute(table.ddl);
-  // The Turso copies of some tables were created by the seed import with the
-  // recovered export's column names (users keyed by user_id, not id). Insert
-  // through the columns the remote table actually has, with that one alias.
-  const pragma = await remote.execute(`PRAGMA table_info(${ident(table.remote)})`, [], true);
-  const remoteColumns = new Set(pragma.rows.map((row) => String(row[1] ?? "")));
-  const pairs = table.columns
-    .map((column) => ({ local: column, remote: column === "id" && !remoteColumns.has("id") && remoteColumns.has("user_id") ? "user_id" : column }))
-    .filter((pair) => remoteColumns.has(pair.remote));
-  if (!pairs.length) return { local: 0, written: 0, error: `remote table ${table.remote} has none of the expected columns` };
-  const columnList = pairs.map((pair) => ident(pair.remote)).join(", ");
-  // Page the local read instead of materializing the whole table: the
-  // identity tables are small, but the XP ledger holds ~180k promoted
-  // seed-era rows, and loading every row (plus the per-statement argument
-  // copies) into memory killed the first post-promotion deployment during
-  // its initial sync. One pipeline round of rows is held at a time.
-  const PAGE_SIZE = ROWS_PER_STATEMENT * STATEMENTS_PER_PIPELINE;
-  let localCount = 0, written = 0;
-  for (let offset = 0; ; offset += PAGE_SIZE) {
-    const rows = local.prepare(`SELECT ${table.columns.map(ident).join(", ")} FROM ${ident(table.local)} ORDER BY rowid LIMIT ${PAGE_SIZE} OFFSET ${offset}`).all() as Array<Record<string, unknown>>;
-    if (!rows.length) break;
-    localCount += rows.length;
-    const statements: Array<{ sql: string; args: TursoValue[] }> = [];
-    for (let j = 0; j < rows.length; j += ROWS_PER_STATEMENT) {
-      const chunk = rows.slice(j, Math.min(j + ROWS_PER_STATEMENT, rows.length));
-      const placeholders = chunk.map(() => `(${pairs.map(() => "?").join(", ")})`).join(", ");
-      statements.push({
-        sql: `INSERT OR REPLACE INTO ${ident(table.remote)} (${columnList}) VALUES ${placeholders}`,
-        args: chunk.flatMap((row) => pairs.map((pair) => toTursoValue(row[pair.local]))),
-      });
-    }
-    await remote.pipeline(statements);
-    written += rows.length;
-    if (rows.length < PAGE_SIZE) break;
-  }
-  return { local: localCount, written };
+function safeSyncError(error: unknown, token?: string): string {
+  let message = error instanceof Error ? error.message : String(error);
+  if (token) message = message.split(token).join("[redacted]");
+  return message.replace(/Bearer\s+\S+/gi, "Bearer [redacted]").slice(0, 200);
 }
+
+function tableExists(local: DatabaseSync, tableName: string): boolean {
+  return Boolean(local.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(tableName));
+}
+
+function installTrackingTriggers(local: DatabaseSync, table: MirrorTable): void {
+  if (!tableExists(local, table.local)) return;
+  const keyExpression = (prefix: "NEW" | "OLD") =>
+    "json_array(" + table.keyColumns.map((column) => `CAST(${prefix}.${ident(column)} AS TEXT)`).join(", ") + ")";
+  const dirty = ident(DIRTY_TABLE);
+  const makeTrigger = (event: "INSERT" | "UPDATE" | "DELETE", operation: "upsert" | "delete", prefix: "NEW" | "OLD") => {
+    const name = ident(`apollo_turso_sync_${table.remote}_${event.toLowerCase()}`);
+    local.exec(`CREATE TRIGGER IF NOT EXISTS ${name}
+      AFTER ${event} ON ${ident(table.local)}
+      BEGIN
+        INSERT INTO ${dirty}(table_name, row_key, operation, revision)
+        VALUES(${literal(table.remote)}, ${keyExpression(prefix)}, ${literal(operation)}, 1)
+        ON CONFLICT(table_name, row_key) DO UPDATE
+        SET operation = excluded.operation, revision = ${dirty}.revision + 1;
+      END;`);
+  };
+  makeTrigger("INSERT", "upsert", "NEW");
+  makeTrigger("UPDATE", "upsert", "NEW");
+  makeTrigger("DELETE", "delete", "OLD");
+}
+
+/** Install after Turso hydration and before the HTTP server begins accepting writes. */
+export function prepareTursoSyncTracking(options: { databasePath: string }): { tables: string[] } {
+  const local = new DatabaseSync(options.databasePath, { timeout: 5000 });
+  try {
+    const freshInstall = !tableExists(local, DIRTY_TABLE);
+    local.exec(`CREATE TABLE IF NOT EXISTS ${ident(DIRTY_TABLE)} (
+      table_name TEXT NOT NULL,
+      row_key TEXT NOT NULL,
+      operation TEXT NOT NULL CHECK (operation IN ('upsert','delete')),
+      revision INTEGER NOT NULL DEFAULT 1,
+      PRIMARY KEY (table_name, row_key)
+    ) STRICT;`);
+    const tables: string[] = [];
+    for (const table of MIRROR_TABLES) {
+      if (!tableExists(local, table.local)) continue;
+      installTrackingTriggers(local, table);
+      if (freshInstall) {
+        // Rows already local at first install are mostly hydrated copies of
+        // Turso rows, plus anything written before tracking existed. Mark
+        // them dirty; the sync compares content remotely and clears
+        // identical rows without spending write quota on them.
+        const keyExpression = "json_array(" + table.keyColumns.map((column) => `CAST(${ident(column)} AS TEXT)`).join(", ") + ")";
+        local.exec(`INSERT OR IGNORE INTO ${ident(DIRTY_TABLE)}(table_name, row_key, operation, revision)
+          SELECT ${literal(table.remote)}, ${keyExpression}, 'upsert', 1 FROM ${ident(table.local)};`);
+      }
+      tables.push(table.remote);
+    }
+    return { tables };
+  } finally {
+    local.close();
+  }
+}
+
+type DirtyRow = { row_key: string; operation: string; revision: number };
+type PendingUpsert = { marker: DirtyRow; keyValues: string[]; row: Record<string, unknown> };
+type WriteBatch = { sql: string; args: TursoValue[]; markers: DirtyRow[]; rows: number };
+
+function chunks<T>(items: T[], size: number): T[][] {
+  const result: T[][] = [];
+  for (let offset = 0; offset < items.length; offset += size) result.push(items.slice(offset, offset + size));
+  return result;
+}
+
+const remoteSchemaCache = new Map<string, Set<string>>();
+
+async function syncTable(local: DatabaseSync, remote: TursoHttpAdapter, table: MirrorTable): Promise<{ local: number; written: number; pending: number; error?: string }> {
+  if (!tableExists(local, table.local)) return { local:0, written:0, pending:0 };
+  // DDL counts against write quota; resolve the remote schema once per
+  // process instead of CREATE + PRAGMA on every cycle.
+  let remoteColumns = remoteSchemaCache.get(table.remote);
+  if (!remoteColumns) {
+    const pragma = await remote.execute(`PRAGMA table_info(${ident(table.remote)})`, [], true);
+    remoteColumns = new Set(pragma.rows.map((row) => String(row[1] ?? "")));
+    if (!remoteColumns.size) {
+      await remote.execute(table.ddl);
+      const created = await remote.execute(`PRAGMA table_info(${ident(table.remote)})`, [], true);
+      remoteColumns = new Set(created.rows.map((row) => String(row[1] ?? "")));
+    }
+    remoteSchemaCache.set(table.remote, remoteColumns);
+  }
+  const pairs = table.columns
+    .map((column) => ({ local:column, remote:column === "id" && !remoteColumns.has("id") && remoteColumns.has("user_id") ? "user_id" : column }))
+    .filter((pair) => remoteColumns.has(pair.remote));
+  if (!pairs.length) throw new Error(`remote table ${table.remote} has none of the expected columns`);
+  const remoteForLocal = new Map(pairs.map((pair) => [pair.local, pair.remote]));
+  const keyPairs = table.keyColumns.map((column) => ({ local:column, remote:remoteForLocal.get(column) ?? column }));
+  for (const pair of keyPairs) if (!remoteColumns.has(pair.remote)) throw new Error(`remote table ${table.remote} is missing key column ${pair.remote}`);
+
+  const dirtyRows = local.prepare(`SELECT row_key, operation, revision FROM ${ident(DIRTY_TABLE)} WHERE table_name = ? ORDER BY rowid LIMIT ?`)
+    .all(table.remote, MAX_DIRTY_ROWS_PER_TABLE_PER_SYNC) as DirtyRow[];
+  if (!dirtyRows.length) {
+    const count = local.prepare(`SELECT COUNT(*) AS count FROM ${ident(DIRTY_TABLE)} WHERE table_name = ?`).get(table.remote) as { count:number };
+    return { local:0, written:0, pending:Number(count?.count ?? 0) };
+  }
+
+  const selectLocal = local.prepare(`SELECT ${table.columns.map(ident).join(", ")} FROM ${ident(table.local)} WHERE ${table.keyColumns.map((column) => `${ident(column)} = ?`).join(" AND ")}`);
+  const upserts: PendingUpsert[] = [];
+  const deletes: DirtyRow[] = [];
+  for (const marker of dirtyRows) {
+    let keyValues: string[];
+    try {
+      const parsed = JSON.parse(marker.row_key);
+      if (!Array.isArray(parsed) || parsed.length !== table.keyColumns.length) throw new Error("invalid key shape");
+      keyValues = parsed.map((value) => String(value));
+    } catch {
+      throw new Error(`invalid incremental sync key for ${table.remote}`);
+    }
+    if (marker.operation === "delete") {
+      deletes.push(marker);
+      continue;
+    }
+    const row = selectLocal.get(...keyValues) as Record<string, unknown> | undefined;
+    // A concurrent delete/update changes the marker revision. Leave this
+    // marker for the next pass instead of clearing or replaying stale data.
+    if (!row) continue;
+    upserts.push({ marker, keyValues, row });
+  }
+  if (deletes.length) {
+    // Sync never deletes remote rows: expirations and revocations are state
+    // inside row bodies and hydrate skips dead rows. Clear the markers so a
+    // local cleanup cannot wedge the table's sync forever.
+    const clearDelete = local.prepare(`DELETE FROM ${ident(DIRTY_TABLE)} WHERE table_name = ? AND row_key = ? AND revision = ?`);
+    for (const marker of deletes) clearDelete.run(table.remote, marker.row_key, marker.revision);
+  }
+
+  // Rows that are already identical in Turso must not be rewritten: the XP
+  // background hydrate and the fresh-install reconcile both surface rows
+  // Turso already holds. Read the dirty keys back in bounded batches and
+  // clear markers whose remote content matches local exactly, without
+  // charging write quota. Reads are the cheap axis; writes are not.
+  const identicalRemote = new Set<string>();
+  if (upserts.length) {
+    const remoteColumnList = pairs.map((pair) => ident(pair.remote)).join(", ");
+    const keyWhere = keyPairs.map((pair) => `${ident(pair.remote)} = ?`).join(" AND ");
+    const remoteByKey = new Map<string, unknown[]>();
+    if (keyPairs.length === 1) {
+      const keyColumn = ident(keyPairs[0]!.remote);
+      const ids = upserts.map((item) => item.keyValues[0]).filter((value): value is string => typeof value === "string");
+      for (const group of chunks(ids, ROWS_PER_STATEMENT)) {
+        const placeholders = group.map(() => "?").join(", ");
+        const response = await remote.execute(`SELECT ${remoteColumnList} FROM ${ident(table.remote)} WHERE ${keyColumn} IN (${placeholders})`, group, true);
+        for (const row of response.rows) remoteByKey.set(JSON.stringify([String(row[pairs.findIndex((pair) => pair.local === table.keyColumns[0])] ?? "")]), row);
+      }
+    } else {
+      for (const item of upserts) {
+        const response = await remote.execute(`SELECT ${remoteColumnList} FROM ${ident(table.remote)} WHERE ${keyWhere}`, item.keyValues, true);
+        if (response.rows[0]) remoteByKey.set(JSON.stringify(item.keyValues), response.rows[0]);
+      }
+    }
+    for (const item of upserts) {
+      const remoteRow = remoteByKey.get(JSON.stringify(item.keyValues));
+      if (!remoteRow) continue;
+      const identical = pairs.every((pair, index) => {
+        const localValue = toTursoValue(item.row[pair.local]);
+        const remoteValue = remoteRow[index];
+        if (localValue === null || remoteValue === null || remoteValue === undefined) return localValue === null && (remoteValue === null || remoteValue === undefined);
+        return String(localValue) === String(remoteValue);
+      });
+      if (identical) identicalRemote.add(item.marker.row_key);
+    }
+  }
+
+  const isAlreadyRemote = (item: PendingUpsert) => identicalRemote.has(item.marker.row_key);
+  const processedWithoutWrite = upserts.filter(isAlreadyRemote);
+  const rowsToWrite = upserts.filter((item) => !isAlreadyRemote(item));
+  const clearMarker = local.prepare(`DELETE FROM ${ident(DIRTY_TABLE)} WHERE table_name = ? AND row_key = ? AND revision = ?`);
+  for (const item of processedWithoutWrite) clearMarker.run(table.remote, item.marker.row_key, item.marker.revision);
+
+  const writeBatches: WriteBatch[] = [];
+  const columnList = pairs.map((pair) => ident(pair.remote)).join(", ");
+  for (const group of chunks(rowsToWrite, ROWS_PER_STATEMENT)) {
+    const placeholders = group.map(() => `(${pairs.map(() => "?").join(", ")})`).join(", ");
+    writeBatches.push({
+      sql: `INSERT OR REPLACE INTO ${ident(table.remote)} (${columnList}) VALUES ${placeholders}`,
+      args: group.flatMap((item) => pairs.map((pair) => toTursoValue(item.row[pair.local]))),
+      markers: group.map((item) => item.marker),
+      rows: group.length,
+    });
+  }
+
+  let written = 0;
+  for (const batchGroup of chunks(writeBatches, STATEMENTS_PER_PIPELINE)) {
+    await remote.pipeline(batchGroup.map(({ sql, args }) => ({ sql, args })));
+    for (const batch of batchGroup) {
+      for (const marker of batch.markers) clearMarker.run(table.remote, marker.row_key, marker.revision);
+      written += batch.rows;
+    }
+  }
+  const count = local.prepare(`SELECT COUNT(*) AS count FROM ${ident(DIRTY_TABLE)} WHERE table_name = ?`).get(table.remote) as { count:number };
+  return { local:dirtyRows.length, written, pending:Number(count?.count ?? 0) };
+}
+
+let writeBlockBackoffUntil = 0;
+const WRITE_BLOCK_BACKOFF_MS = 30 * 60 * 1000;
 
 export async function syncSpmtToTurso(options: { databasePath: string; fetchImpl?: typeof fetch }): Promise<TursoSyncReport> {
   const started = Date.now();
-  const report: TursoSyncReport = { enabled: false, tables: {}, durationMs: 0 };
+  const report: TursoSyncReport = { enabled:false, tables:{}, durationMs:0 };
+  if (Date.now() < writeBlockBackoffUntil) {
+    report.enabled = true;
+    report.reason = `Turso writes blocked (quota); sync backing off until ${new Date(writeBlockBackoffUntil).toISOString()}`;
+    report.durationMs = Date.now() - started;
+    report.syncedAt = new Date().toISOString();
+    return report;
+  }
   const url = dbUrl(), token = authToken();
   if (!url || !token) {
-    report.reason = "TURSO_DATABASE_URL / TURSO_AUTH_TOKEN not set; local SQLite only";
+    report.reason = "TURSO_DATABASE_URL / TURSO_AUTH_TOKEN (or NODE1_TURSO_AUTH_TOKEN fallback) not set; local SQLite only";
+    console.warn("[spmt] Turso sync is disabled:", report.reason);
     report.durationMs = Date.now() - started;
     return report;
   }
   report.enabled = true;
-  const remote = new TursoHttpAdapter({ url, authToken: token, ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}) });
+  const remote = new TursoHttpAdapter({ url, authToken:token, ...(options.fetchImpl ? { fetchImpl:options.fetchImpl } : {}) });
   let local: DatabaseSync | undefined;
   try {
-    local = new DatabaseSync(options.databasePath, { readOnly: true, timeout: 5000 });
+    const probe = new DatabaseSync(options.databasePath, { readOnly:true, timeout:5000 });
+    const trackingInstalled = tableExists(probe, DIRTY_TABLE);
+    probe.close();
+    if (!trackingInstalled) prepareTursoSyncTracking({ databasePath: options.databasePath });
+    local = new DatabaseSync(options.databasePath, { timeout:5000 });
     for (const table of MIRROR_TABLES) {
       try {
         report.tables[table.remote] = await syncTable(local, remote, table);
       } catch (error) {
-        report.tables[table.remote] = { local: 0, written: 0, error: error instanceof Error ? error.message.slice(0, 200) : "sync failed" };
+        const message = safeSyncError(error, token);
+        if (/write operations are forbidden/i.test(message)) {
+          writeBlockBackoffUntil = Date.now() + WRITE_BLOCK_BACKOFF_MS;
+        }
+        const pending = tableExists(local, DIRTY_TABLE)
+          ? Number((local.prepare(`SELECT COUNT(*) AS count FROM ${ident(DIRTY_TABLE)} WHERE table_name = ?`).get(table.remote) as { count:number } | undefined)?.count ?? 0)
+          : 0;
+        report.tables[table.remote] = { local:0, written:0, pending, error:message };
+        console.error(`[spmt] Turso sync failed for ${table.remote}: ${message}`);
       }
     }
   } catch (error) {
-    report.error = error instanceof Error ? error.message.slice(0, 200) : "local database open failed";
+    report.error = safeSyncError(error, token);
+    console.error("[spmt] Turso sync could not open the local database:", report.error);
   } finally {
     local?.close();
   }
