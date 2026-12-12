@@ -64,7 +64,12 @@ export function createBulletinServer({ statePath = process.env.APOLLO_BULLETIN_S
       // Bulletin, not kill it: the supervisor stops the whole node when any
       // service exits, which turned a quota block into a node crash loop and
       // failed every deployment. Strict callers still see the failure.
-      if (persistence && !persistenceDegraded) {
+      if (persistence && !strict && !persistenceDegraded) {
+        // Only lenient saves latch degraded mode. A strict caller (dispatch
+        // claim) owns its failure handling, and its immediate follow-up save
+        // must still be attempted: a one-shot transient failure must not
+        // wedge persistence, while a real outage fails that lenient save too
+        // and latches here.
         persistenceDegraded = true;
         console.error("[apollo-bulletin] Persistence save failed; entering degraded mode:", String(error?.message || error).slice(0, 300));
       } else if (!persistence) {
