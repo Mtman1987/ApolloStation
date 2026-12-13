@@ -92,7 +92,18 @@ jobs:
       - name: Build focused Node 1 and Node 2 Hostless runtime
         run: npm run build:hostless
       - name: Check dedicated browser worker syntax
-        run: node --check tools/apollo-bulletin/browser-worker.mjs && node --check tools/apollo-bulletin/server.mjs && node --check tools/apollo-bulletin/turso-store.mjs && node --check tools/apollo-bulletin/cron-tick.mjs && node --test tools/apollo-bulletin/degraded-persistence.test.mjs tools/apollo-bulletin/readiness.test.mjs tools/apollo-bulletin/schedule.test.mjs tools/apollo-bulletin/recovery.test.mjs tests/apollo-bulletin-hosted-worker.test.mjs tests/apollo-bulletin-browser-sim.test.mjs tests/apollo-bulletin-overlay.test.mjs tests/hostless-runtime-config-bootstrap.test.mjs
+        run: |
+          set +e
+          node --check tools/apollo-bulletin/browser-worker.mjs && node --check tools/apollo-bulletin/server.mjs && node --check tools/apollo-bulletin/turso-store.mjs && node --check tools/apollo-bulletin/cron-tick.mjs
+          syntax_status=$?
+          node --test tools/apollo-bulletin/degraded-persistence.test.mjs tools/apollo-bulletin/readiness.test.mjs tools/apollo-bulletin/schedule.test.mjs tools/apollo-bulletin/recovery.test.mjs tests/apollo-bulletin-hosted-worker.test.mjs tests/apollo-bulletin-browser-sim.test.mjs tests/apollo-bulletin-overlay.test.mjs tests/hostless-runtime-config-bootstrap.test.mjs > /tmp/gate-tests.log 2>&1
+          test_status=$?
+          tail -60 /tmp/gate-tests.log
+          if [ "$syntax_status" -ne 0 ] || [ "$test_status" -ne 0 ]; then
+            summary=$(grep -E "✖|Error|error" /tmp/gate-tests.log | head -12 | tr '\n' ' ' | cut -c1-900)
+            echo "::error::gate-failure syntax=$syntax_status tests=$test_status $summary"
+            exit 1
+          fi
 
   detect-deploy-targets:
     name: Detect which Hostless nodes changed
