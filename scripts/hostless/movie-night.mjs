@@ -338,6 +338,11 @@ async function streamTitle(req, res, kind, id, ext) {
 
 const PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0b0e1a">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="/movie-night/manifest.webmanifest">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎬</text></svg>">
 <title>Movie Night</title>
 <style>
 body{margin:0;background:#0b0e1a;color:#eef;font-family:system-ui,sans-serif}
@@ -446,6 +451,7 @@ progress[it.key]={...it,at:new Date().toISOString()};renderContinue();
 api("/api/movie-night/progress",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({key:it.key,value:it})}).catch(()=>{});
 await v.play().catch(()=>{});
 if(v.requestFullscreen)v.requestFullscreen().catch(()=>{})}
+if("serviceWorker" in navigator)navigator.serviceWorker.register("/movie-night/sw.js").catch(()=>{});
 </script></body></html>`;
 
 const server = createServer(async (req, res) => {
@@ -455,6 +461,18 @@ const server = createServer(async (req, res) => {
     if (url.pathname === "/movie-night" || url.pathname === "/movie-night/") {
       res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
       return res.end(PAGE);
+    }
+    if (url.pathname === "/movie-night/manifest.webmanifest") {
+      res.writeHead(200, { "content-type": "application/manifest+json", "cache-control": "no-store" });
+      return res.end(JSON.stringify({
+        name: "Movie Night", short_name: "Movie Night", start_url: "/movie-night",
+        scope: "/movie-night", display: "standalone", background_color: "#0b0e1a", theme_color: "#0b0e1a",
+        icons: [{ src: "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎬</text></svg>", sizes: "any", type: "image/svg+xml", purpose: "any" }],
+      }));
+    }
+    if (url.pathname === "/movie-night/sw.js") {
+      res.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-store" });
+      return res.end("self.addEventListener('fetch',e=>{e.respondWith(fetch(e.request))});");
     }
     if (url.pathname === "/health/movie-night") return json(res, 200, { ready: Boolean(BASE && USERNAME && PASSWORD), app: "movie-night" });
     return json(res, 404, { error: "not found" });
