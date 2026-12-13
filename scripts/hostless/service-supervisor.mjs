@@ -1,4 +1,5 @@
 import { setTimeout as defaultSetTimeout, clearTimeout as defaultClearTimeout } from "node:timers";
+import { resolve } from "node:path";
 
 export function superviseServices({
   services,
@@ -37,16 +38,10 @@ export function superviseServices({
   function launch(entry) {
     if (stopping) return;
     const [file, overrides = {}, policy = {}] = entry;
-    let child;
-    try {
-      child = spawnImpl(processImpl.execPath, [root ? new URL(file, `file://${root.replace(/\\\\/g, "/").replace(/\\/$/, "")}/`).pathname : file], {
-        ...common,
-        env: { ...processImpl.env, ...overrides },
-      });
-    } catch (error) {
-      failed(error);
-      return;
-    }
+    const child = spawnImpl(processImpl.execPath, [resolve(root, file)], {
+      ...common,
+      env: { ...processImpl.env, ...overrides },
+    });
     children.add(child);
     let handled = false;
     const failed = (error, code) => {
