@@ -1,0 +1,43 @@
+name: Dev-store DM probe
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Post test store file to MT DM channel
+        env:
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import gzip, json, os, urllib.request, uuid
+          token = os.environ["DISCORD_BOT_TOKEN"]
+          channel = "1416041303707353119"
+          payload = gzip.compress(json.dumps({"probe": True, "from": "dev-store-probe"}).encode())
+          boundary = uuid.uuid4().hex
+          body = b""
+          def part(name, value, filename=None, ctype=None):
+              global body
+              body += f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"".encode()
+              if filename: body += f"; filename=\"{filename}\"".encode()
+              body += b"\r\n"
+              if ctype: body += f"Content-Type: {ctype}\r\n".encode()
+              body += b"\r\n" + (value if isinstance(value, bytes) else value.encode()) + b"\r\n"
+          part("payload_json", json.dumps({"content": "spacemountain-dev-store:probe", "attachments": [{"id": 0, "filename": "probe.json.gz"}]}), ctype="application/json")
+          part("files[0]", payload, filename="probe.json.gz", ctype="application/gzip")
+          body += f"--{boundary}--\r\n".encode()
+          req = urllib.request.Request(
+              f"https://discord.com/api/v10/channels/{channel}/messages",
+              data=body, method="POST",
+              headers={"Authorization": f"Bot {token}", "Content-Type": f"multipart/form-data; boundary={boundary}"})
+          try:
+              with urllib.request.urlopen(req) as res:
+                  data = json.load(res)
+                  print(f"::notice::dev-store-probe status={res.status} message={data.get('id')}")
+          except urllib.error.HTTPError as e:
+              print(f"::error::dev-store-probe status={e.code} {e.read().decode()[:300]}")
+              raise SystemExit(1)
+          PY
