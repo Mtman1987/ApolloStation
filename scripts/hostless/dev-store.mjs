@@ -1,0 +1,82 @@
+// Discord dev-store: MT's dev-override persistence while Turso writes are
+// blocked. One DM message per store key in MT's inbox carries a gzipped JSON
+// file attachment; edits replace the file in place (stable message ID, no
+// inbox pile-up). Bot token stays server-side. Debounced whole-file writes.
+// Later this becomes the user-opted-in data transparency/recovery export:
+// same mechanism, per-user DM, code-verified ownership.
+import { gzipSync, gunzipSync } from "node:zlib";
+
+const TOKEN = process.env.DISCORD_BOT_TOKEN || "";
+const USER_ID = process.env.DEV_STORE_DISCORD_USER_ID || "";
+const API = "https://discord.com/api/v10";
+
+export const devStoreEnabled = Boolean(TOKEN && USER_ID);
+
+let channelId = null;
+const messageIds = new Map();
+const timers = new Map();
+
+async function discord(path, options = {}) {
+  const res = await fetch(API + path, {
+    ...options,
+    headers: { authorization: `Bot ${TOKEN}`, ...(options.headers || {}) },
+  });
+  if (!res.ok) throw new Error(`discord ${path} HTTP ${res.status}`);
+  return res.status === 204 ? null : res.json();
+}
+
+async function dmChannel() {
+  if (channelId) return channelId;
+  const channel = await discord("/users/@me/channels", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ recipient_id: USER_ID }),
+  });
+  channelId = channel.id;
+  return channelId;
+}
+
+const marker = (key) => `spacemountain-dev-store:${key}`;
+
+async function findMessage(key) {
+  if (messageIds.has(key)) return messageIds.get(key);
+  const channel = await dmChannel();
+  const messages = await discord(`/channels/${channel}/messages?limit=50`);
+  const found = messages.find((m) => m.content === marker(key) && m.attachments?.length);
+  if (found) messageIds.set(key, found.id);
+  return found || null;
+}
+
+export async function devStoreLoad(key) {
+  if (!devStoreEnabled) return null;
+  const message = await findMessage(key);
+  if (!message) return null;
+  const res = await fetch(message.attachments[0].url);
+  if (!res.ok) throw new Error("dev-store download HTTP " + res.status);
+  const buf = Buffer.from(await res.arrayBuffer());
+  return JSON.parse(gunzipSync(buf).toString("utf8"));
+}
+
+async function devStoreWrite(key, value) {
+  const channel = await dmChannel();
+  const file = gzipSync(Buffer.from(JSON.stringify(value), "utf8"));
+  const form = new FormData();
+  form.append("payload_json", JSON.stringify({ content: marker(key), attachments: [{ id: 0, filename: `${key.replace(/[^a-z0-9-]/gi, "-")}.json.gz` }] }));
+  form.append("files[0]", new Blob([file], { type: "application/gzip" }), `${key.replace(/[^a-z0-9-]/gi, "-")}.json.gz`);
+  const existing = await findMessage(key);
+  const message = existing
+    ? await discord(`/channels/${channel}/messages/${existing.id}`, { method: "PATCH", body: form })
+    : await discord(`/channels/${channel}/messages`, { method: "POST", body: form });
+  messageIds.set(key, message.id);
+  return message.id;
+}
+
+// Debounced save: coalesce bursts into one edit.
+export function devStoreSave(key, value) {
+  if (!devStoreEnabled) return;
+  clearTimeout(timers.get(key));
+  timers.set(key, setTimeout(() => {
+    devStoreWrite(key, value).catch((error) =>
+      console.error("[dev-store] save failed for " + key + ": " + error.message));
+  }, 3000));
+}
