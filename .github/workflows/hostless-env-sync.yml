@@ -1,0 +1,34 @@
+name: Hostless env sync only
+on:
+  workflow_dispatch:
+    inputs:
+      node:
+        description: node1 or node2
+        required: true
+        default: node2
+permissions:
+  contents: read
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install Hostless CLI
+        run: |
+          curl -fsSL https://hostless.cloud/install.sh | bash
+          hostless --version
+      - name: Sync runtime secrets only (no deploy)
+        env:
+          HOSTLESS_TOKEN: ${{ inputs.node == 'node1' && secrets.HOSTLESS_NODE1_TOKEN || secrets.HOSTLESS_NODE2_TOKEN }}
+          APOLLO_SYNC_RUNTIME_SECRETS: "1"
+          APOLLO_SYNC_ONLY: "1"
+          APOLLO_RUNTIME_NODE2_SPMT_ORIGIN: "https://apollo-node-1.hostless.app"
+          APOLLO_RUNTIME_NODE2_DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          APOLLO_RUNTIME_NODE1_DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          APOLLO_RUNTIME_NODE2_DEV_STORE_DISCORD_USER_ID: "767875979561009173"
+        run: node scripts/hostless/ensure-node-app.mjs "${{ inputs.node }}" "${GITHUB_SHA}"
