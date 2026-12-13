@@ -32,7 +32,7 @@ jobs:
           req = urllib.request.Request(
               f"https://discord.com/api/v10/channels/{channel}/messages",
               data=body, method="POST",
-              headers={"Authorization": f"Bot {token}", "Content-Type": f"multipart/form-data; boundary={boundary}"})
+              headers={"Authorization": f"Bot {token}", "Content-Type": f"multipart/form-data; boundary={boundary}", "User-Agent": "DiscordBot (https://spacemountain.live, 1.0)"})
           try:
               with urllib.request.urlopen(req) as res:
                   data = json.load(res)

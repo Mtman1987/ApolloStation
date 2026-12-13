@@ -19,7 +19,7 @@ const timers = new Map();
 async function discord(path, options = {}) {
   const res = await fetch(API + path, {
     ...options,
-    headers: { authorization: `Bot ${TOKEN}`, ...(options.headers || {}) },
+    headers: { authorization: `Bot ${TOKEN}`, "user-agent": "DiscordBot (https://spacemountain.live, 1.0)", ...(options.headers || {}) },
   });
   if (!res.ok) throw new Error(`discord ${path} HTTP ${res.status}`);
   return res.status === 204 ? null : res.json();
