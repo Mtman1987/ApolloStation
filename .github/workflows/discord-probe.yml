@@ -13,5 +13,5 @@ jobs:
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
         run: |
           code=$(curl -s -o /tmp/me.json -w '%{http_code}' -H "Authorization: Bot $DISCORD_BOT_TOKEN" https://discord.com/api/v10/users/@me)
-          echo "GET /users/@me -> $code"
-          python3 -c "import json;d=json.load(open('/tmp/me.json'));print('username:',d.get('username'),'id:',d.get('id'),'bot:',d.get('bot'))" || true
+          echo "::notice::discord-probe status=$code"
+          python3 -c "import json;d=json.load(open('/tmp/me.json'));print('::notice::discord-probe user='+str(d.get('username'))+' bot='+str(d.get('bot')))" || true
