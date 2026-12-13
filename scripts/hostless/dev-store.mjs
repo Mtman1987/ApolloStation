@@ -7,7 +7,7 @@
 import { gzipSync, gunzipSync } from "node:zlib";
 
 const TOKEN = process.env.DISCORD_BOT_TOKEN || "";
-const USER_ID = process.env.DEV_STORE_DISCORD_USER_ID || "";
+const USER_ID = process.env.DEV_STORE_DISCORD_USER_ID || "767875979561009173"; // MT, dev sandbox owner (not a secret)
 const API = "https://discord.com/api/v10";
 
 export const devStoreEnabled = Boolean(TOKEN && USER_ID);
