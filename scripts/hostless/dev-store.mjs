@@ -12,7 +12,7 @@ const API = "https://discord.com/api/v10";
 
 export const devStoreEnabled = Boolean(TOKEN && USER_ID);
 
-let channelId = null;
+let channelId = process.env.DEV_STORE_CHANNEL_ID || "1416041303707353119"; // MT <-> SPMT DM, already open
 const messageIds = new Map();
 const timers = new Map();
 
