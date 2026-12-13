@@ -1,0 +1,17 @@
+name: Discord bot token probe
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check bot identity (status only)
+        env:
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+        run: |
+          code=$(curl -s -o /tmp/me.json -w '%{http_code}' -H "Authorization: Bot $DISCORD_BOT_TOKEN" https://discord.com/api/v10/users/@me)
+          echo "GET /users/@me -> $code"
+          python3 -c "import json;d=json.load(open('/tmp/me.json'));print('username:',d.get('username'),'id:',d.get('id'),'bot:',d.get('bot'))" || true
