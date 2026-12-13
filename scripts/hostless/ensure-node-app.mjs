@@ -277,10 +277,15 @@ if (nodeKey === "node2" && !process.env.SPMT_ORIGIN) {
         parsedOrigin.search || parsedOrigin.hash || parsedOrigin.username || parsedOrigin.password) {
       fail("APOLLO_RUNTIME_NODE2_SPMT_ORIGIN must be a clean HTTPS origin without credentials, path, query, or fragment.");
     }
-    const health = await fetch(`${parsedOrigin.origin}/health/ready`, {
-      headers: { accept: "application/json" },
-      signal: AbortSignal.timeout(8000),
-    });
+    let health;
+    try {
+      health = await fetch(`${parsedOrigin.origin}/health/ready`, {
+        headers: { accept: "application/json", "user-agent": "Mozilla/5.0 (ApolloStation deploy)" },
+        signal: AbortSignal.timeout(20000),
+      });
+    } catch (error) {
+      fail(`Configured Node 1 origin readiness check failed: ${error?.message || error}`);
+    }
     if (!health.ok) fail(`Configured Node 1 origin readiness returned HTTP ${health.status}; Node 2 will not deploy against an unhealthy authority.`);
     process.env.SPMT_ORIGIN = parsedOrigin.origin;
     console.log("Using the configured, healthy Node 1 SPMT origin.");
