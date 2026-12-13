@@ -8,6 +8,7 @@ import { createServer } from "node:http";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { readFileSync, writeFileSync, mkdirSync, createWriteStream, openSync, readSync, closeSync, statSync, unlinkSync } from "node:fs";
 import { dirname } from "node:path";
+import { devStoreEnabled, devStoreLoad, devStoreSave } from "./dev-store.mjs";
 
 const PORT = Number(process.env.MOVIE_NIGHT_PORT || 3204);
 const BASE = (process.env.HEARMEOUT_XTREAM_BASE_URL || "").replace(/\/+$/, "");
@@ -151,9 +152,23 @@ async function handleApi(req, res, url) {
         return json(res, 401, { error: "wrong password for " + profile.name });
       }
     }
+    if (devStoreEnabled && !profile.fromDevStore) {
+      try {
+        const saved = await devStoreLoad("movie-night:" + key);
+        if (saved && saved.hash) {
+          const attempt = Buffer.from(hashPassword(saved.salt, password));
+          const stored = Buffer.from(saved.hash);
+          if (attempt.length !== stored.length || !timingSafeEqual(attempt, stored)) {
+            return json(res, 401, { error: "wrong password for " + saved.name });
+          }
+          profile = state.profiles[key] = { ...saved, fromDevStore: true };
+        }
+      } catch (error) { console.error("[movie-night] dev-store load failed: " + error.message); }
+    }
     const token = randomBytes(24).toString("hex");
     state.sessions[token] = key;
     saveState();
+    if (devStoreEnabled) devStoreSave("movie-night:" + key, { name: profile.name, salt: profile.salt, hash: profile.hash, progress: profile.progress });
     res.writeHead(200, {
       "content-type": "application/json", "cache-control": "no-store",
       "set-cookie": `mn_session=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${60 * 60 * 24 * 90}`,
@@ -207,6 +222,7 @@ async function handleApi(req, res, url) {
       profile.progress[String(body.key)] = { ...body.value, at: new Date().toISOString() };
       saveState();
     }
+    if (devStoreEnabled) devStoreSave("movie-night:" + user, { name: profile.name, salt: profile.salt, hash: profile.hash, progress: profile.progress });
     return json(res, 200, { progress: profile.progress });
   }
   if (path === "/api/movie-night/cast-url") {
