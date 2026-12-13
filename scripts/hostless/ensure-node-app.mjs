@@ -262,7 +262,7 @@ if (matching.length === 0) {
   );
 }
 // Preserve existing Nebula tenant/channel/runtime settings when Actions has no replacement values.\n// Runtime sync below only updates explicitly supplied non-empty values.
-if (nodeKey === "node2" && !process.env.SPMT_ORIGIN) {
+if (nodeKey === "node2" && !process.env.SPMT_ORIGIN && process.env.APOLLO_SYNC_ONLY !== "1") {
   // Prefer the explicit, workflow-provisioned Node 1 origin. The Hostless app
   // details response may expose both its default and custom domains; treating
   // those as competing origins would incorrectly block a correctly configured
