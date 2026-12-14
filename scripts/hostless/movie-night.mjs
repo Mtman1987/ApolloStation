@@ -8,7 +8,7 @@ import { createServer } from "node:http";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { readFileSync, writeFileSync, mkdirSync, createWriteStream, openSync, readSync, closeSync, statSync, unlinkSync } from "node:fs";
 import { dirname } from "node:path";
-import { devStoreEnabled, devStoreLoad, devStoreSave } from "./dev-store.mjs";
+import { devStoreEnabled, devStoreLoad, devStoreSave, devStoreStatus } from "./dev-store.mjs";
 
 const PORT = Number(process.env.MOVIE_NIGHT_PORT || 3204);
 const BASE = (process.env.HEARMEOUT_XTREAM_BASE_URL || "").replace(/\/+$/, "");
@@ -474,7 +474,7 @@ const server = createServer(async (req, res) => {
       res.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-store" });
       return res.end("self.addEventListener('fetch',e=>{e.respondWith(fetch(e.request))});");
     }
-    if (url.pathname === "/health/movie-night") return json(res, 200, { ready: Boolean(BASE && USERNAME && PASSWORD), app: "movie-night" });
+    if (url.pathname === "/health/movie-night") return json(res, 200, { ready: Boolean(BASE && USERNAME && PASSWORD), app: "movie-night", devStore: devStoreStatus });
     return json(res, 404, { error: "not found" });
   } catch (error) {
     if (!res.headersSent) json(res, 502, { error: String(error?.message || error).slice(0, 200) });
