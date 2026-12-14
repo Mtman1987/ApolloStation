@@ -193,7 +193,7 @@ test("Hostless deploy uses a focused Node 1 and Node 2 build graph", () => {
   }
   assert.match(build, /scripts\/build-rtc-browser\.mjs$/);
   for (const setting of ["min_cpu: 1", "max_cpu: 4", "min_memory: 1024", "max_memory: 4096"]) assert.ok(hostless.includes(setting), "Hostless build resources must include " + setting);
-  assert.match(hostless, /npm ci --prefer-offline --no-audit --no-fund --no-progress && (?:npm run build:hostless|node scripts\\/hostless\\/build-node\\.mjs)/);
+  assert.match(hostless, /npm ci --prefer-offline --no-audit --no-fund --no-progress && (?:npm run build:hostless|node scripts\/hostless\/build-node\.mjs)/);
   const workflow = readFileSync(new URL("../.github/workflows/hostless-three-node-deploy.yml", import.meta.url), "utf8");
   assert.match(workflow, /Build focused Node 1 and Node 2 Hostless runtime[\s\S]*?run: npm run build:hostless/);
   assert.match(workflow, /\[node1-only\]/);
