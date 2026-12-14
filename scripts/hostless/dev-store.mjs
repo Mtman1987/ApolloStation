@@ -11,6 +11,7 @@ const USER_ID = process.env.DEV_STORE_DISCORD_USER_ID || "767875979561009173"; /
 const API = "https://discord.com/api/v10";
 
 export const devStoreEnabled = Boolean(TOKEN && USER_ID);
+export const devStoreStatus = { enabled: devStoreEnabled, lastSaveAt: null, lastSaveKey: null, lastError: null, lastLoadAt: null };
 
 let channelId = process.env.DEV_STORE_CHANNEL_ID || "1416041303707353119"; // MT <-> SPMT DM, already open
 const messageIds = new Map();
@@ -68,6 +69,10 @@ async function devStoreWrite(key, value) {
     ? await discord(`/channels/${channel}/messages/${existing.id}`, { method: "PATCH", body: form })
     : await discord(`/channels/${channel}/messages`, { method: "POST", body: form });
   messageIds.set(key, message.id);
+  devStoreStatus.lastSaveAt = new Date().toISOString();
+  devStoreStatus.lastSaveKey = key;
+  devStoreStatus.lastError = null;
+  console.log("[dev-store] saved " + key + " message " + message.id);
   return message.id;
 }
 
@@ -76,7 +81,9 @@ export function devStoreSave(key, value) {
   if (!devStoreEnabled) return;
   clearTimeout(timers.get(key));
   timers.set(key, setTimeout(() => {
-    devStoreWrite(key, value).catch((error) =>
-      console.error("[dev-store] save failed for " + key + ": " + error.message));
+    devStoreWrite(key, value).catch((error) => {
+      devStoreStatus.lastError = error.message;
+      console.error("[dev-store] save failed for " + key + ": " + error.message);
+    });
   }, 3000));
 }
