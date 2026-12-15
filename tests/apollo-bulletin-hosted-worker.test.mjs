@@ -400,11 +400,11 @@ test("Pause during an in-flight ChatGPT cycle resumes with a continuation, not t
 });
 
 
-test("Hostless cron dispatcher uses the same token fallback order as gateway auth", async () => {
+test("Hostless cron dispatcher requires its dedicated machine credential", async () => {
   const { resolveCronToken } = await import("../tools/apollo-bulletin/cron-auth.mjs");
-  assert.equal(resolveCronToken({ APOLLO_BULLETIN_CRON_TOKEN: "cron", APOLLO_BROWSER_CONTROL_PASSWORD: "browser", APOLLO_PREVIEW_PASSWORD: "preview" }), "cron");
-  assert.equal(resolveCronToken({ APOLLO_BROWSER_CONTROL_PASSWORD: "browser", APOLLO_PREVIEW_PASSWORD: "preview" }), "browser");
-  assert.equal(resolveCronToken({ APOLLO_PREVIEW_PASSWORD: "preview" }), "preview");
+  assert.equal(resolveCronToken({ APOLLO_BULLETIN_CRON_TOKEN: " cron " }), "cron");
+  assert.equal(resolveCronToken({ APOLLO_BROWSER_CONTROL_PASSWORD: "browser", APOLLO_PREVIEW_PASSWORD: "preview" }), "");
+  assert.equal(resolveCronToken({ APOLLO_PREVIEW_PASSWORD: "preview" }), "");
   assert.equal(resolveCronToken({}), "");
 });
 
