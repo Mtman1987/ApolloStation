@@ -242,14 +242,21 @@ test("Hostless cron proxy uses a bearer secret and does not need an interactive 
   );
   assert.equal(denied.authorized, false);
   assert.equal(denied.status, 401);
-  const previewAllowed = await authorizeBulletinRequest(
-    { headers: { authorization: "Bearer preview-only-token" } },
-    "/bulletin/api/cron/tick",
-    "http://127.0.0.1:3000",
-    async () => { throw new Error("cron auth must not call SPMT session check"); },
+  for (const environment of [
+    { APOLLO_BROWSER_CONTROL_PASSWORD: "browser-only-token" },
     { APOLLO_PREVIEW_PASSWORD: "preview-only-token" },
-  );
-  assert.equal(previewAllowed.authorized, true);
+  ]) {
+    const fallbackToken = Object.values(environment)[0];
+    const fallbackDenied = await authorizeBulletinRequest(
+      { headers: { authorization: "Bearer " + fallbackToken } },
+      "/bulletin/api/cron/tick",
+      "http://127.0.0.1:3000",
+      async () => { throw new Error("cron auth must not call SPMT session check"); },
+      environment,
+    );
+    assert.equal(fallbackDenied.authorized, false);
+    assert.equal(fallbackDenied.status, 503, "without the dedicated cron credential, cron auth fails closed");
+  }
 });
 
 test("Node 1 disables its private polling loop when Hostless cron owns scheduling", async () => {
