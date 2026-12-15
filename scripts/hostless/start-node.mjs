@@ -6,6 +6,7 @@ import { resolve } from "node:path";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { mergeNebulaRuntimeConfig, resolveNebulaServerTarget } from "./nebula-runtime-config.mjs";
 import { optionalWorkerEnabled } from "./worker-flags.mjs";
+import { superviseServices } from "./service-supervisor.mjs";
 
 // Hostless does not guarantee Node environment defaults. Set production explicitly
 // before spawning child services so browser session cookies are shared across the
@@ -49,7 +50,7 @@ function writeVersionedRuntimeConfig({ json, path, fallbackPath, label, emptyCon
 }
 
 const node1 = [
-  ["tools/apollo-bulletin/server.mjs", { APOLLO_BULLETIN_PORT: "3210", APOLLO_BULLETIN_STATE_PATH: process.env.APOLLO_BULLETIN_STATE_PATH ?? "/tmp/apollo-bulletin/state.json", APOLLO_BULLETIN_ENABLE_BROWSER: "1", APOLLO_BULLETIN_REQUIRE_TURSO: "1", APOLLO_BULLETIN_USE_HOSTLESS_CRON: "1", APOLLO_BULLETIN_PUBLIC_URL: process.env.APOLLO_BULLETIN_PUBLIC_URL ?? "https://apollo-node-1.hostless.app", APOLLO_BROWSER_PROFILE_PATH: process.env.APOLLO_BROWSER_PROFILE_PATH ?? "/tmp/apollo-browser-profile" }],
+  ["tools/apollo-bulletin/server.mjs", { APOLLO_BULLETIN_PORT: "3210", APOLLO_BULLETIN_STATE_PATH: process.env.APOLLO_BULLETIN_STATE_PATH ?? "/tmp/apollo-bulletin/state.json", APOLLO_BULLETIN_ENABLE_BROWSER: "1", APOLLO_BULLETIN_REQUIRE_TURSO: "1", APOLLO_BULLETIN_USE_HOSTLESS_CRON: "1", APOLLO_BULLETIN_PUBLIC_URL: process.env.APOLLO_BULLETIN_PUBLIC_URL ?? "https://apollo-node-1.hostless.app", APOLLO_BROWSER_PROFILE_PATH: process.env.APOLLO_BROWSER_PROFILE_PATH ?? "/tmp/apollo-browser-profile" }, { restartOnExit: true }],
   ["apps/spmt-service/dist/provider-identity-start.js", { PORT: "3000", DATABASE_PATH: process.env.DATABASE_PATH ?? "/tmp/apollo-spmt.sqlite", SPMT_STELLAR_CHAT_ENABLED: stellarChatEnabled ? "1" : "" }],
 ];
 
@@ -308,21 +309,12 @@ if (role === "node2" && stellarCredential && hasHostedChatProvider) {
 const services = ({ node1, node2 })[role];
 if (!services) throw new Error("APOLLO_NODE_ROLE must be node1 or node2");
 if (!process.env.PORT) process.env.PORT = "8080";
-const children = [];
-let stopping = false;
-function stop(code = 0) {
-  if (stopping) return;
-  stopping = true;
-  for (const child of children) if (child.exitCode === null) child.kill("SIGTERM");
-  const deadline = setTimeout(() => { for (const child of children) if (child.exitCode === null) child.kill("SIGKILL"); process.exit(code); }, 8000);
-  deadline.unref();
-}
-process.once("SIGTERM", () => stop(0));
-process.once("SIGINT", () => stop(0));
-for (const [file, overrides] of services) {
-  const child = spawn(process.execPath, [resolve(root, file)], { ...common, env: { ...process.env, ...overrides } });
-  children.push(child);
-  child.once("error", error => { console.error("Apollo service failed to start:", file, error.message); stop(1); });
-  child.once("exit", code => { if (!stopping) { console.error("Apollo service exited; stopping this node:", file, code); stop(code || 1); } });
-}
-console.log(`ApolloStation ${role} started ${services.length} supervised production services.`);
+superviseServices({
+  services,
+  root,
+  common,
+  spawnImpl: spawn,
+  processImpl: process,
+  logger: console,
+});
+
