@@ -108,6 +108,8 @@ export function createIntegratedSpaceMountainWebHost(options:IntegratedSpaceMoun
       return json(response, ready ? 200 : 503, {...core.detail, ready, apps: Object.fromEntries(apps.map(({appId, ...health}) => [appId, health]))});
     }
 
+    const shellAppId=(request.method==="GET"||request.method==="HEAD")?shellRedirectAppId(url.pathname,url.searchParams,request.headers.accept):undefined;
+    if(shellAppId){const target=new URLSearchParams();target.set("app",shellAppId);for(const[key,value]of url.searchParams)target.append(key,value);response.writeHead(302,{location:`/?${target}`,"cache-control":"no-store"});response.end();return;}
     if(request.method==="GET"&&(url.pathname==="/apps/companion"||url.pathname==="/apps/mountainview")) { response.writeHead(302,{location:url.pathname==="/apps/companion"?"/downloads/companion":"/downloads/mountainview","cache-control":"no-store"}); response.end(); return; }
     if(SPMT_OVERLAY.test(url.pathname))return proxyDirect(request,response,options.spmtOrigin,url.pathname+url.search,true);
     if(NEBULA_RUNTIME.test(url.pathname)&&options.nebulaArcadeOrigin)return proxyDirect(request,response,options.nebulaArcadeOrigin,url.pathname+url.search,true);
@@ -139,6 +141,20 @@ function isPreviewAuthorized(header:string|undefined,password:string):boolean{
   return supplied.byteLength===expected.byteLength&&timingSafeEqual(supplied,expected);
 }
 function greenAppForPath(pathname:string):GreenAppId|undefined{for(const appId of GREEN_APP_IDS)if(pathname===`/apps/${appId}`||pathname.startsWith(`/apps/${appId}/`)||pathname===`/api/${appId}`||pathname.startsWith(`/api/${appId}/`)||pathname===`/health/${appId}`)return appId;return undefined;}
+// Apps live inside the Apollo shell (universal header, rocket dock, universal
+// settings, workspace tray). A bare browser navigation to an app page must
+// land in the shell with that app open instead of the raw standalone page
+// the green-app proxy would otherwise serve. The shell iframe
+// (surface=shell), explicit standalone popouts, APIs, overlays (e.g. the
+// Lounge) and non-browser tooling keep routing to the app itself.
+const SHELL_REDIRECT_APP_IDS=new Set(["streamweaver","nebula-arcade","hearmeout","discord-stream-hub"]);
+export function shellRedirectAppId(pathname:string,searchParams:URLSearchParams,accept:string|undefined):string|undefined{
+  const match=/^\/apps\/([^/]+)\/?$/.exec(pathname);
+  if(!match||!SHELL_REDIRECT_APP_IDS.has(match[1]!))return undefined;
+  if(searchParams.has("surface"))return undefined;
+  if(!String(accept??"").includes("text/html"))return undefined;
+  return match[1];
+}
 function proxyDirect(request:IncomingMessage,response:ServerResponse,originValue:string,path:string,rewriteOrigin:boolean){
   const target=validateProxyOrigin(originValue);
   const headers={...request.headers};

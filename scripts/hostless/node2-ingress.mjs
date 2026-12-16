@@ -37,10 +37,43 @@ export function isIdentityPath(path) {
   return path === '/v1/identity' || path.startsWith('/v1/identity/');
 }
 
-export function createNode2Ingress({ streamweaverPort = 3202, nebulaPort = 3100, hearMeOutPort = 3203, movieNightPort = 3204, spmtOrigin = process.env.SPMT_ORIGIN || 'https://apollo-node-1.hostless.app' } = {}) {
+// Core SPMT browser lanes the shared product surface calls same-origin from
+// Node 2 (workspace/universal settings, personal overlay outputs, session).
+// Without this they fell through to StreamWeaver and 404'd, so universal
+// settings/theme/workspace controls were dead inside Node 2 apps.
+const CORE_SPMT_PATHS = new Set(['/v1/workspace/profile', '/v1/overlay/tenant-outputs', '/v1/session', '/v1/auth/session/check']);
+export function isCoreSpmtPath(path) {
+  return isIdentityPath(path) || CORE_SPMT_PATHS.has(path);
+}
+
+// Apps are showcase surfaces inside the Apollo shell (universal header,
+// rocket dock, universal settings, workspace tray on Node 1). A bare browser
+// navigation to the app page must land in the shell with the app open, not
+// on the raw standalone page. The shell iframe (surface=shell), an explicit
+// standalone popout (surface=standalone), APIs, overlays and non-browser
+// tooling (no text/html Accept) keep routing to the app itself.
+const SHELL_APP_IDS = new Set(['streamweaver', 'nebula-arcade', 'hearmeout']);
+export function shellRedirectAppId(path, searchParams, accept) {
+  const match = /^\/apps\/([^/]+)\/?$/.exec(path);
+  if (!match || !SHELL_APP_IDS.has(match[1])) return null;
+  if (searchParams.has('surface')) return null;
+  if (!String(accept || '').includes('text/html')) return null;
+  return match[1];
+}
+
+export function createNode2Ingress({ streamweaverPort = 3202, nebulaPort = 3100, hearMeOutPort = 3203, movieNightPort = 3204, spmtOrigin = process.env.SPMT_ORIGIN || 'https://apollo-node-1.hostless.app', shellOrigin = process.env.APOLLO_SHELL_ORIGIN || 'https://apollo-node-1.hostless.app' } = {}) {
   const server = createServer((req, res) => {
     const url = new URL(req.url || '/', 'http://localhost');
-    if (isIdentityPath(url.pathname) && spmtOrigin) {
+    const shellAppId = (req.method === 'GET' || req.method === 'HEAD') ? shellRedirectAppId(url.pathname, url.searchParams, req.headers.accept) : null;
+    if (shellAppId && shellOrigin) {
+      const target = new URL('/', shellOrigin);
+      target.searchParams.set('app', shellAppId);
+      for (const [key, value] of url.searchParams) target.searchParams.append(key, value);
+      res.writeHead(302, { location: target.toString(), 'cache-control': 'no-store' });
+      res.end();
+      return;
+    }
+    if (isCoreSpmtPath(url.pathname) && spmtOrigin) {
       let target;
       try { target = new URL(req.url || '/', spmtOrigin); } catch { target = null; }
       if (target) {
