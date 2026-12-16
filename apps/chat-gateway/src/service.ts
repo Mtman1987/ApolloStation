@@ -336,7 +336,20 @@ export class SupervisedChatGatewayService {
           getXpLeaderboard: (tenantId, limit) => xpClient.getXpLeaderboard(tenantId, limit),
         },
         modProviderIds: (process.env.LOUNGE_MOD_PROVIDER_IDS ?? "").split(",").map((v) => v.trim()).filter(Boolean),
-        aiReady: process.env.LOUNGE_AI_COMMANDS_READY === "1",
+        aiReady: Boolean(process.env.VENICE_API_KEY?.trim()),
+        ...(process.env.VENICE_API_KEY?.trim() ? { aiTranslate: async (text: string) => {
+          const response = await fetch("https://api.venice.ai/api/v1/chat/completions", {
+            method: "POST",
+            headers: { authorization: `Bearer ${process.env.VENICE_API_KEY!.trim()}`, "content-type": "application/json" },
+            body: JSON.stringify({ model: process.env.VENICE_CHAT_MODEL || "deepseek-v4-1-flash-1017-uncensored", max_tokens: 200, messages: [{ role: "system", content: "You are a chat translation command. The user gives a target language code/name then text, or just text to translate to English. Reply with only the translation, no quotes or explanation." }, { role: "user", content: text.slice(0, 500) }] }),
+            signal: AbortSignal.timeout(15_000),
+          });
+          if (!response.ok) throw new Error(`Venice translation HTTP ${response.status}`);
+          const payload = await response.json() as { choices?: Array<{ message?: { content?: string } }> };
+          const translated = payload.choices?.[0]?.message?.content?.trim();
+          if (!translated) throw new Error("Venice translation empty");
+          return translated;
+        } } : {}),
         enabledProviders: loungeMode === "all" ? ["discord", "twitch"] : ["discord"],
         send: (message) => {
           if (!connectedGateway) throw new Error("Chat Gateway egress is not ready");
