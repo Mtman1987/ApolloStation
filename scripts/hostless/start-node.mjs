@@ -176,12 +176,16 @@ if (nebulaConfigRequested) {
   process.env.NEBULA_ARCADE_RUNTIME_CONFIG_PATH = nebulaConfig.configPath;
   nebulaConfigForServer = nebulaConfig;
 }
-// HearMeOut remains a separate room/voice authority. Start it only when its
-// existing database path is explicitly configured; never create an ephemeral
-// /tmp database and imply that room state is persistent.
-const hearMeOutDatabasePath = process.env.HEARMEOUT_ROOM_DATABASE_PATH?.trim();
-const hearMeOutSpmtOrigin = process.env.SPMT_ORIGIN?.trim();
-if (hearMeOutDatabasePath && hearMeOutSpmtOrigin) {
+// HearMeOut remains a separate room/voice authority. Parity bring-over
+// (MT, 2026-12-15): the old apps need to run on Hostless with Apollo now
+// that dev-store persistence exists. Start HearMeOut by default on Node 2
+// with an ephemeral /tmp room database (room state is development state;
+// durable user state rides the dev-store / Turso lanes, never implied
+// persistent here) and the Node 1 SPMT authority as default origin.
+// Explicit env still wins; HEARMEOUT_ENABLED=0 opts out entirely.
+const hearMeOutDatabasePath = process.env.HEARMEOUT_ROOM_DATABASE_PATH?.trim() || "/tmp/apollo-hearmeout-rooms.db";
+const hearMeOutSpmtOrigin = process.env.SPMT_ORIGIN?.trim() || "https://apollo-node-1.hostless.app";
+if (process.env.HEARMEOUT_ENABLED !== "0") {
   node2.push(["apps/hearmeout/dist/web-server.js", {
     PORT: process.env.HEARMEOUT_WEB_PORT ?? "3203",
     HOST: "127.0.0.1",
@@ -190,7 +194,7 @@ if (hearMeOutDatabasePath && hearMeOutSpmtOrigin) {
   }]);
   console.info("[hearmeout] Room and voice web runtime configured on Node 2.");
 } else {
-  console.warn("[hearmeout] Web runtime deferred: both HEARMEOUT_ROOM_DATABASE_PATH (persistent storage) and SPMT_ORIGIN (Node 1 authority) are required.");
+  console.warn("[hearmeout] Web runtime disabled via HEARMEOUT_ENABLED=0.");
 }
 
 // The Lounge broadcast controller (Restream) joins Node 2 only when its
