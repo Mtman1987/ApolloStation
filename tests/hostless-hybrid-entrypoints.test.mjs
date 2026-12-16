@@ -29,7 +29,7 @@ test("Node 1 shell routes Nebula, StreamWeaver, and HearMeOut to Node 2", async 
   }
 });
 
-test("HearMeOut is built and launched only with its explicit persistent database and Node 1 authority", async () => {
+test("HearMeOut is built and launched by default on Node 2 (parity), explicit env wins, HEARMEOUT_ENABLED=0 opts out", async () => {
   const [pkg, launcher, ingress] = await Promise.all([
     read("package.json"),
     read("scripts/hostless/start-node.mjs"),
@@ -37,7 +37,7 @@ test("HearMeOut is built and launched only with its explicit persistent database
   ]);
   assert.match(pkg, /build:hostless[^\n]*apps\/hearmeout/);
   assert.match(launcher, /const hearMeOutDatabasePath = process\.env\.HEARMEOUT_ROOM_DATABASE_PATH\?\.trim\(\)/);
-  assert.match(launcher, /if \(hearMeOutDatabasePath && hearMeOutSpmtOrigin\)/);
+  assert.match(launcher, /if \(process\.env\.HEARMEOUT_ENABLED !== "0"\)/);
   assert.match(launcher, /apps\/hearmeout\/dist\/web-server\.js/);
   assert.match(ingress, /isHearMeOutPath/);
   assert.match(ingress, /hearMeOutPort/);
