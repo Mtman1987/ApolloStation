@@ -38,3 +38,17 @@ test('Lounge main panel embeds Spotlight via Twitch player and music via YouTube
  assert.equal(state.media.music.nowPlaying,null);assert.equal(state.media.spotlight.current,null);
  assert.equal(state.media.movie.playbackEnabled,false);
 });
+test('Lounge presentation layer: avatar video, status strip, marquee, BRB card (Wave 2B)',async t=>{
+ const dir=mkdtempSync(join(tmpdir(),'dsh-lounge-overlay-2b-')),overlay=new DshLoungeOverlayWeb(join(dir,'state.sqlite')),server=createServer(async(req,res)=>{const url=new URL(req.url,'http://local');if(!await overlay.handle(req,res,url)){res.writeHead(404);res.end();}});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(async()=>{overlay.close();await new Promise(resolve=>server.close(resolve));rmSync(dir,{recursive:true,force:true})});
+ const base='http://127.0.0.1:'+server.address().port,html=await (await fetch(base+'/apps/discord-stream-hub/overlay/lounge?tenant=spacemountainlive')).text();
+ // Donor idle/talking clips are CDN-referenced, never copied onto the node.
+ assert.match(html,/id="stellaVideo"/);assert.match(html,/cdn\.jsdelivr\.net\/gh\/Mtman1987\/streamweaver@main\/public\/avatars/);
+ assert.match(html,/id="stripHost"/);assert.match(html,/id="liveLabel"/);
+ assert.match(html,/id="marqueeTrack"/);assert.match(html,/POWERED BY/);
+ assert.match(html,/id="brbCard"/);assert.match(html,/BE RIGHT BACK/);
+ assert.match(html,/gesture-wave/);
+ const state=await (await fetch(base+'/apps/discord-stream-hub/api/lounge/state?tenant=spacemountainlive')).json();
+ assert.equal(state.media.presentation.brb.active,false);
+ assert.equal(state.host.persistent,'idle');
+});

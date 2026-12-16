@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createBroadcastOverlayScene,createOverlayScene,createOverlaySource,fitOverlaySourceToBroadcastSlot,mergeOverlaySceneEdits} from '../apps/spacemountain/dist/overlay-scenes.js';
+import {createBroadcastOverlayScene,createLoungeOverlayScene,loungeOverlayRendererUrl,createOverlayScene,createOverlaySource,fitOverlaySourceToBroadcastSlot,mergeOverlaySceneEdits} from '../apps/spacemountain/dist/overlay-scenes.js';
 import {OverlayBayParityController} from '../apps/spacemountain/dist/overlay-bay-ui.js';
 const root={querySelector(){return null},querySelectorAll(){return []}};
 function fixture(){const scene=createOverlayScene('Personal'),alert={...createOverlaySource('alert','Alerts'),id:'alerts',x:0,y:0,width:25,height:25},chat={...createOverlaySource('widget','Chat'),id:'chat',x:70,y:0,width:25,height:25,zIndex:1};scene.sources=[alert,chat];return{scene,alert,chat,snapshot:{tenantId:'tenant-a',workspace:{revision:1,activePersonalOverlaySceneId:scene.id,activePublicOverlaySceneId:scene.id,overlayScenes:[scene]},apps:[],session:{scopes:['workspace:write','overlay:outputs:write']}}};}
@@ -36,4 +36,15 @@ test('24/7 channel preset layers a looping starfield under a transparent frame',
  assert.equal(scene.sources[0].locked,true);assert.equal(scene.sources[1].locked,true);
  const activity=fitOverlaySourceToBroadcastSlot(createOverlaySource('widget','Activity'),'activity');
  assert.deepEqual({x:activity.x,y:activity.y,width:activity.width,height:activity.height,slot:activity.config.layoutSlot},{x:75.5,y:44,width:22,height:49,slot:'activity'});
+});
+
+test('Lounge scene preset composes the fullscreen Lounge widget for one browser-source URL',()=>{
+ const scene=createLoungeOverlayScene('https://apollo-node-1.hostless.app','spacemountainlive','Lounge','2026-12-16T19:00:00.000Z');
+ assert.equal(scene.name,'Lounge');assert.deepEqual(scene.sources.map(source=>source.kind),['widget','frame']);
+ const lounge=scene.sources[0];
+ assert.deepEqual({x:lounge.x,y:lounge.y,width:lounge.width,height:lounge.height},{x:0,y:0,width:100,height:100});
+ assert.equal(lounge.config.appId,'discord-stream-hub');assert.equal(lounge.config.widgetId,'lounge');
+ assert.equal(lounge.config.rendererUrl,'https://apollo-node-1.hostless.app/apps/discord-stream-hub/overlay/lounge?tenant=spacemountainlive');
+ assert.equal(loungeOverlayRendererUrl('https://apollo-node-1.hostless.app'),lounge.config.rendererUrl);
+ assert.throws(()=>loungeOverlayRendererUrl('ftp://example.invalid'));
 });
