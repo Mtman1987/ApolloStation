@@ -2,15 +2,20 @@ import sharp from "sharp";
 import { MOSAIC_COLORS, MOSAIC_HEIGHT, MOSAIC_WIDTH, type MosaicColorCode } from "./mosaic-core.js";
 import type { MosaicGenerationResult, MosaicGenerator } from "./mosaic-runtime.js";
 
-export type StreamWeaverMosaicGeneratorOptions = {
-  serviceToken?: string;
-  streamWeaverUrl?: string;
+export type MosaicGeneratorOptions = {
   provider?: string;
   fallbackProviders?: string[];
   fetchImpl?: typeof fetch;
+  /** Test hook: override the free-tier rate-limit retry wait. */
+  retryDelayMs?: number;
+  /** @deprecated Ignored: generation no longer routes through StreamWeaver. */
+  serviceToken?: string;
+  /** @deprecated Ignored: the dead Fly default is gone; see below. */
+  streamWeaverUrl?: string;
 };
-const DEFAULT_STREAMWEAVER_URL = "https://streamweaver-new.fly.dev";
+export type StreamWeaverMosaicGeneratorOptions = MosaicGeneratorOptions;
 const VERIFIED_FREE_IMAGE_PROVIDERS = new Set(["pollinations"]);
+const POLLINATIONS_ORIGIN = "https://image.pollinations.ai";
 const NEGATIVE_PROMPT = "unrelated subject, substituted subject, people, animals, collage, multiple main subjects, text, letters, numbers, UI, controls, grid labels, gradients, blur, watermark, logo";
 
 function cleanTheme(theme: string): string {
@@ -31,7 +36,6 @@ function promptForTheme(theme: string): string {
     "ARTWORK ONLY. No grid lines, letters, numbers, captions, labels, frame, interface, logo, or watermark.",
   ].join(" ");
 }
-function unwrap(value: any): any { return value?.data && typeof value.data === "object" ? value.data : value; }
 function hexRgb(hex: string): [number, number, number] {
   const value = hex.replace("#", "");
   return [Number.parseInt(value.slice(0, 2), 16), Number.parseInt(value.slice(2, 4), 16), Number.parseInt(value.slice(4, 6), 16)];
@@ -57,19 +61,30 @@ async function imageToTarget(bytes: Buffer): Promise<MosaicColorCode[]> {
   if (target.length !== MOSAIC_WIDTH * MOSAIC_HEIGHT) throw new Error("Generated artwork did not produce exactly 2,000 cells.");
   return target;
 }
-function safeImageUrl(value: unknown, base: URL): URL {
-  const url = new URL(String(value || ""), base);
+function safeImageUrl(value: unknown): URL {
+  const url = new URL(String(value || ""));
   const configuredHosts = String(process.env.MOSAIC_IMAGE_DOWNLOAD_HOSTS || "").split(",").map((host) => host.trim().toLowerCase()).filter(Boolean);
-  const allowedHosts = new Set([base.hostname.toLowerCase(), "image.pollinations.ai", ...configuredHosts]);
+  const allowedHosts = new Set(["image.pollinations.ai", ...configuredHosts]);
   if (url.protocol !== "https:" || url.username || url.password || !allowedHosts.has(url.hostname.toLowerCase())) throw new Error("Generated Mosaic image URL is outside the configured HTTPS download allowlist.");
   return url;
 }
 
-export function createStreamWeaverMosaicGenerator(options: StreamWeaverMosaicGeneratorOptions = {}): MosaicGenerator | undefined {
-  const serviceToken = String(options.serviceToken ?? process.env.MOSAIC_STREAMWEAVER_SERVICE_TOKEN ?? "").trim();
-  if (!serviceToken) return undefined;
-  const base = new URL(String(options.streamWeaverUrl ?? process.env.STREAMWEAVER_URL ?? DEFAULT_STREAMWEAVER_URL).replace(/\/$/, "") + "/");
-  if (base.protocol !== "https:" || base.username || base.password) throw new Error("StreamWeaver Mosaic URL must be a credential-free HTTPS origin.");
+/**
+ * Cosmic Mosaic artwork generation (Wave 2A, gap #6).
+ *
+ * Min-max: pollinations renders the image on their server (verified free,
+ * no key); Node 2 only downsizes it to the 40x50 board with the existing
+ * sharp pipeline. The old path POSTed <STREAMWEAVER_URL>/api/ai/image with
+ * a dead Fly default (streamweaver-new.fly.dev), Apollo StreamWeaver does
+ * not serve that path (404), and MOSAIC_STREAMWEAVER_SERVICE_TOKEN is
+ * absent, so generation was silently off. There is no token gate and no
+ * StreamWeaver hop for the free provider anymore.
+ *
+ * Free-tier rate limit is ~1 image / 45s per network (HTTP 402/429 with a
+ * retry hint): wait once and retry, then surface the failure so the queue
+ * records it for a later attempt instead of hammering the free tier.
+ */
+export function createMosaicGenerator(options: MosaicGeneratorOptions = {}): MosaicGenerator {
   const fetchImpl = options.fetchImpl ?? fetch;
   const configuredProvider = String(options.provider ?? process.env.MOSAIC_IMAGE_PROVIDER ?? "pollinations").trim().toLowerCase();
   const configuredFallbacks = options.fallbackProviders ?? String(process.env.MOSAIC_IMAGE_FALLBACK_PROVIDERS || "pollinations").split(",").map((item) => item.trim().toLowerCase()).filter(Boolean);
@@ -77,33 +92,30 @@ export function createStreamWeaverMosaicGenerator(options: StreamWeaverMosaicGen
   const disallowed = providers.filter((provider) => !VERIFIED_FREE_IMAGE_PROVIDERS.has(provider));
   if (disallowed.length) throw new Error(`Unverified or potentially paid Mosaic image providers are disabled: ${disallowed.join(", ")}. Configure a verified free provider.`);
 
-  return async (theme: string, context?: { tenantId: string; channel: string }): Promise<MosaicGenerationResult> => {
+  return async (theme: string, _context?: { tenantId: string; channel: string }): Promise<MosaicGenerationResult> => {
     const subject = cleanTheme(theme);
+    const prompt = `${promptForTheme(subject)} Avoid: ${NEGATIVE_PROMPT}.`;
     const failures: string[] = [];
     for (const provider of providers) {
       try {
-        const response = await fetchImpl(new URL("api/ai/image", base), {
-          method: "POST", signal: AbortSignal.timeout(45_000),
-          headers: { "Content-Type": "application/json", "x-mountainview-bridge": "1", Authorization: `Bearer ${serviceToken}`, "x-bot-secret": serviceToken },
-          body: JSON.stringify({
-            prompt: promptForTheme(subject), scope: "public", tenantId: String(process.env.MOSAIC_STREAMWEAVER_TENANT_ID || context?.tenantId || "spacemountainlive"),
-            resolution: "1024x1024", numImages: 1, providerOverride: provider,
-            providerParams: { quality: "low", seed: Math.floor(Math.random() * 2_147_483_646) + 1, negativePrompt: NEGATIVE_PROMPT },
-          }),
-        });
-        const raw = await response.json().catch(() => null);
-        const data = unwrap(raw);
-        const candidate = [
-          ...(Array.isArray(data?.persistedImageUrls) ? data.persistedImageUrls : []),
-          ...(Array.isArray(data?.images) ? data.images : []), data?.persistedImageUrl, data?.image, data?.imageResourceUrl,
-        ].map((item) => String(item || "").trim()).find(Boolean);
-        if (!response.ok || raw?.ok === false || !candidate) throw new Error(String(raw?.error || data?.error || raw?.message || `No generated artwork (HTTP ${response.status}).`).slice(0, 240));
-        const imageUrl = safeImageUrl(candidate, base);
-        const imageResponse = await fetchImpl(imageUrl, { signal: AbortSignal.timeout(45_000) });
-        if (!imageResponse.ok) throw new Error(`Generated Mosaic could not be downloaded (HTTP ${imageResponse.status}).`);
-        const bytes = Buffer.from(await imageResponse.arrayBuffer());
+        const seed = Math.floor(Math.random() * 2_147_483_646) + 1;
+        const imageUrl = safeImageUrl(
+          `${POLLINATIONS_ORIGIN}/prompt/${encodeURIComponent(prompt)}?width=800&height=1000&seed=${seed}&nologo=true&enhance=false`,
+        );
+        let response = await fetchImpl(imageUrl, { signal: AbortSignal.timeout(90_000), headers: { accept: "image/*" } });
+        if (response.status === 402 || response.status === 429) {
+          const hint = await response.text().catch(() => "");
+          const retrySeconds = Number(/Retry after (\d+)s/i.exec(hint)?.[1] ?? 45);
+          const waitMs = options.retryDelayMs ?? Math.min(60, Math.max(1, retrySeconds)) * 1000;
+          await new Promise((resolve) => setTimeout(resolve, waitMs));
+          response = await fetchImpl(imageUrl, { signal: AbortSignal.timeout(90_000), headers: { accept: "image/*" } });
+        }
+        if (!response.ok) throw new Error(`Free image provider returned HTTP ${response.status}.`);
+        const contentType = String(response.headers.get("content-type") || "");
+        if (contentType && !contentType.startsWith("image/")) throw new Error(`Free image provider returned ${contentType}, not an image.`);
+        const bytes = Buffer.from(await response.arrayBuffer());
         if (!bytes.length || bytes.length > 20 * 1024 * 1024) throw new Error("Generated Mosaic image was empty or larger than 20 MB.");
-        return { target: await imageToTarget(bytes), provider: String(data?.provider || provider), sourceImageUrl: imageUrl.toString() };
+        return { target: await imageToTarget(bytes), provider, sourceImageUrl: imageUrl.toString() };
       } catch (error) {
         failures.push(`${provider}: ${error instanceof Error ? error.message : "provider unavailable"}`);
       }
@@ -111,3 +123,7 @@ export function createStreamWeaverMosaicGenerator(options: StreamWeaverMosaicGen
     throw new Error(`Mosaic image generation failed: ${failures.join(" | ")}`);
   };
 }
+
+/** Back-compat name for existing callers; no longer StreamWeaver-backed. */
+export const createStreamWeaverMosaicGenerator = createMosaicGenerator;
+export const createPollinationsMosaicGenerator = createMosaicGenerator;

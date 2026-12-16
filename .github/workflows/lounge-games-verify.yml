@@ -1,0 +1,43 @@
+name: Lounge games live verify
+# Wave 2A (gap #6): prove the games lane + Cosmic Mosaic generation path
+# end to end without chat spam. Posts one Discord-shaped command to the
+# Node 1 lounge command ingress (shared credential from Actions secrets,
+# never printed), then reads back games state + the Node 2 mosaic
+# snapshot. The reply text and statuses are the evidence.
+on:
+  workflow_dispatch:
+    inputs:
+      command:
+        description: Command to send through the lounge ingress
+        required: true
+        default: "!mosaic red pixel dragon"
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Send command through lounge ingress and read back state
+        env:
+          LOUNGE_COMMAND_CREDENTIAL: ${{ secrets.LOUNGE_COMMAND_CREDENTIAL }}
+          DSH_SERVICE_SECRET: ${{ secrets.DSH_SERVICE_SECRET }}
+          COMMAND: ${{ inputs.command }}
+        run: |
+          cred="${LOUNGE_COMMAND_CREDENTIAL:-$DSH_SERVICE_SECRET}"
+          if [ -z "$cred" ]; then echo "::error::no lounge command credential secret"; exit 1; fi
+          payload=$(jq -n --arg text "$COMMAND" '{transport:"discord",tenantId:"spacemountainlive",payload:{content:$text,author:{id:"lounge-verify",username:"lounge-verify"}}}')
+          code=$(curl -s -o /tmp/resp.json -w '%{http_code}' -m 180 -X POST \
+            -H "Authorization: Bearer $cred" -H 'content-type: application/json' \
+            -d "$payload" \
+            https://apollo-node-1.hostless.app/apps/discord-stream-hub/api/lounge/command)
+          echo "ingress http=$code"
+          jq '{handled,ok,reply,activeGame:.games.activeGame,mosaic:.games.mosaic}' /tmp/resp.json || cat /tmp/resp.json
+          echo "--- games state"
+          curl -s -m 30 "https://apollo-node-1.hostless.app/apps/discord-stream-hub/api/lounge/games?tenant=spacemountainlive" | jq '{activeGame:.games.activeGame,mosaic:.games.mosaic,catalog:(.games.catalog|length)}'
+          echo "--- mosaic snapshot (Node 2)"
+          curl -s -m 30 "https://apollo-node-2.hostless.app/v1/nebula/mosaic/snapshot" | jq '{artwork:(.artwork|if . then {theme,progressPercent,status} else null end),queueLength,generation}'
+          echo "--- health"
+          for u in https://apollo-node-1.hostless.app/health/ready https://apollo-node-2.hostless.app/health/nebula-arcade "https://apollo-node-1.hostless.app/apps/discord-stream-hub/overlay/lounge?tenant=spacemountainlive" "https://apollo-node-2.hostless.app/mosaic"; do
+            echo "$u -> $(curl -s -o /dev/null -w '%{http_code}' -m 30 -H 'User-Agent: Mozilla/5.0' "$u")"
+          done

@@ -1,0 +1,42 @@
+name: Lounge games lane tests
+# Wave 2A (gap #6): targeted build + tests for the games lane, media-lane
+# non-regression, overlay, and mosaic generation. The full offline suite
+# is red across concurrent wave branches; this keeps the wave's own
+# evidence green and readable.
+on:
+  pull_request:
+    paths:
+      - "apps/discord-stream-hub/src/lounge-games.ts"
+      - "apps/discord-stream-hub/src/lounge-media-lanes.ts"
+      - "apps/discord-stream-hub/src/lounge-overlay.ts"
+      - "apps/nebula-arcade/src/mosaic-generation.ts"
+      - "apps/nebula-arcade/src/nebula-arcade-live-server.ts"
+      - "tests/dsh-lounge-games.test.mjs"
+      - "tests/dsh-lounge-media-lanes.test.mjs"
+      - "tests/dsh-lounge-program.test.mjs"
+      - "tests/nebula-mosaic-generation.test.mjs"
+      - ".github/workflows/lounge-games-ci.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: lounge-games-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  games:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install locked dependencies
+        run: npm ci --prefer-offline --no-audit --no-fund
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "true"
+      - name: Build DSH + Nebula and project references
+        run: npx tsc -b apps/discord-stream-hub apps/nebula-arcade --pretty false
+      - name: Run games/media/overlay/mosaic tests (offline)
+        run: node --import ./scripts/offline-network-guard.mjs --test tests/dsh-lounge-games.test.mjs tests/dsh-lounge-media-lanes.test.mjs tests/dsh-lounge-program.test.mjs tests/nebula-mosaic-generation.test.mjs tests/nebula-game-hub.test.mjs
