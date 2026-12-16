@@ -128,3 +128,23 @@ test('queue state persists in sqlite and mirrors to the dev-store sandbox', asyn
   assert.equal(saved[0].value.music[0].videoId, 'dQw4w9WgXcQ');
   assert.equal(lanes.view('spacemountainlive').commandIngress.configured, true);
 });
+
+test('BRB presentation: mod !brb/!back flip the fallback card state, viewers cannot', t => {
+  const { lanes } = fixture(t);
+  assert.equal(lanes.view('spacemountainlive').presentation.brb.active, false);
+  assert.equal(lanes.handleCommand(discord('!brb')).ok, false, 'viewer brb refused');
+  const brb = lanes.handleCommand({ transport: 'twitch', userId: 'mod1', displayName: 'ModOne', text: '!brb grabbing coffee', isMod: true });
+  assert.equal(brb.ok, true);
+  assert.equal(brb.state.presentation.brb.active, true);
+  assert.equal(brb.state.presentation.brb.message, 'grabbing coffee');
+  assert.equal(brb.state.presentation.brb.by, 'ModOne');
+  assert.equal(brb.state.presentation.brb.since, '2026-12-16T19:00:00.000Z');
+  // Music lane is untouched by BRB.
+  lanes.handleCommand(discord('!sr https://youtu.be/dQw4w9WgXcQ'));
+  assert.equal(lanes.view('spacemountainlive').presentation.brb.active, true);
+  assert.equal(lanes.handleCommand(discord('!back')).ok, false, 'viewer back refused');
+  const back = lanes.handleCommand({ transport: 'discord', userId: 'mod', text: '!back', isMod: true });
+  assert.equal(back.ok, true);
+  assert.equal(back.state.presentation.brb.active, false);
+  assert.equal(back.state.music.nowPlaying.videoId, 'dQw4w9WgXcQ');
+});

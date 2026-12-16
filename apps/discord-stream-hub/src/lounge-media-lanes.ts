@@ -17,6 +17,12 @@ import type { IncomingMessage, ServerResponse } from "node:http";
  * Command ingress is transport-agnostic. Discord and Twitch adapters both
  * normalize into LoungeChatCommandV1 and POST it with the shared command
  * credential; Twitch chat plugs in unchanged once the bot OAuth token lands.
+ * Presentation state (Wave 2B, gap #16): mod `!brb [message]` / `!back`
+ * flip the BRB fallback card in the same stored record, so the overlay,
+ * status strip and marquee all read one state. Wave 1D's chat-gateway
+ * `!brb` only flipped its own Node 2 mode flag; this Node 1 ingress is
+ * the one the Restream browser source actually renders.
+ *
  * Queue state persists in the DSH sqlite file and, for the spacemountainlive
  * sandbox tenant, mirrors to the Discord dev-store (MT's DMs, bot token
  * server-side only) so queues survive redeploys while Turso writes are
@@ -77,6 +83,13 @@ export interface LoungeMovieItemV1 {
   };
 }
 
+export interface LoungeBrbStateV1 {
+  active: boolean;
+  since: string | null;
+  by: string | null;
+  message: string | null;
+}
+
 export interface LoungeMediaStateV1 {
   schemaVersion: 1;
   tenantId: string;
@@ -84,6 +97,7 @@ export interface LoungeMediaStateV1 {
   music: { nowPlaying: LoungeMusicItemV1 | null; queue: LoungeMusicItemV1[] };
   spotlight: { current: LoungeSpotlightCurrentV1 | null; candidates: LoungeSpotlightCandidateV1[]; voteThreshold: number };
   movie: { playbackEnabled: boolean; queue: LoungeMovieItemV1[]; note: string };
+  presentation: { brb: LoungeBrbStateV1 };
   commandIngress: { configured: boolean; transports: LoungeCommandTransportV1[] };
 }
 
@@ -124,6 +138,7 @@ const MOVIE_GATE_REASON =
   "Playback is gated off by default: the Xtream login allows one connection, shared with Movie Night. MT enables the Lounge movie lane explicitly before anything plays.";
 
 interface StoredLanes {
+  brb: LoungeBrbStateV1;
   music: LoungeMusicItemV1[];
   spotlightCurrent: LoungeSpotlightCurrentV1 | null;
   candidates: LoungeSpotlightCandidateV1[];
@@ -131,8 +146,10 @@ interface StoredLanes {
   updatedAt: string;
 }
 
+const IDLE_BRB: LoungeBrbStateV1 = { active: false, since: null, by: null, message: null };
+
 function emptyStored(now: string): StoredLanes {
-  return { music: [], spotlightCurrent: null, candidates: [], movie: [], updatedAt: now };
+  return { brb: { ...IDLE_BRB }, music: [], spotlightCurrent: null, candidates: [], movie: [], updatedAt: now };
 }
 
 export function parseYouTubeVideoId(text: string): string | null {
@@ -249,6 +266,7 @@ export class DshLoungeMediaLanes {
         voteThreshold: this.voteThreshold,
       },
       movie: { playbackEnabled: this.moviePlaybackEnabled, queue: stored.movie, note: MOVIE_GATE_REASON },
+      presentation: { brb: { ...stored.brb } },
       commandIngress: { configured: this.commandIngressConfigured, transports: ["discord", "twitch", "test"] },
     };
   }
@@ -389,6 +407,20 @@ export class DshLoungeMediaLanes {
       return done(true, true, `Movie queue: ${stored.movie.map((item, index) => `${index + 1}. "${item.query}" (${item.requestedByName})`).join(" · ")}`);
     }
 
+    if (name === "brb") {
+      if (!privileged) return done(true, false, "Only a mod can put the Lounge on BRB.");
+      const message = arg.replace(/\s+/g, " ").slice(0, 160) || null;
+      stored.brb = { active: true, since: this.now(), by: displayName, message };
+      return done(true, true, message ? `Lounge is on BRB: ${message}` : "Lounge is on a quick break — back soon! Mods: !back to return.");
+    }
+
+    if (name === "back") {
+      if (!privileged) return done(true, false, "Only a mod can bring the Lounge back.");
+      const wasActive = stored.brb.active;
+      stored.brb = { ...IDLE_BRB };
+      return done(true, true, wasActive ? "We're back! The Lounge rolls on." : "The Lounge was not on BRB.");
+    }
+
     if (name === "wrskip" || name === "wrclear") {
       if (!privileged) return done(true, false, "Only a mod can change the Lounge movie queue.");
       if (name === "wrclear") stored.movie = [];
@@ -501,7 +533,7 @@ export class DshLoungeMediaLanes {
       if (!value || typeof value !== "object") return;
       const restored = sanitizeStored(value, this.now());
       const current = this.load(SANDBOX_TENANT);
-      const localEmpty = current.music.length === 0 && current.movie.length === 0 && !current.spotlightCurrent && current.candidates.length === 0;
+      const localEmpty = current.music.length === 0 && current.movie.length === 0 && !current.spotlightCurrent && current.candidates.length === 0 && !current.brb.active;
       if (localEmpty || Date.parse(restored.updatedAt) > Date.parse(current.updatedAt)) {
         this.prune(restored);
         if (this.db) {
@@ -517,7 +549,16 @@ export class DshLoungeMediaLanes {
 
 function sanitizeStored(value: unknown, now: string): StoredLanes {
   const raw = (value ?? {}) as Partial<StoredLanes>;
+  const brbRaw = (raw.brb ?? {}) as Partial<LoungeBrbStateV1>;
   return {
+    brb: brbRaw.active === true
+      ? {
+          active: true,
+          since: typeof brbRaw.since === "string" ? brbRaw.since : now,
+          by: typeof brbRaw.by === "string" ? brbRaw.by.slice(0, 80) : null,
+          message: typeof brbRaw.message === "string" ? brbRaw.message.slice(0, 160) : null,
+        }
+      : { ...IDLE_BRB },
     music: Array.isArray(raw.music) ? raw.music.filter(item => item && typeof item.videoId === "string").slice(0, MUSIC_QUEUE_MAX) : [],
     spotlightCurrent: raw.spotlightCurrent && typeof raw.spotlightCurrent.login === "string" ? raw.spotlightCurrent : null,
     candidates: Array.isArray(raw.candidates) ? raw.candidates.filter(item => item && typeof item.login === "string" && Array.isArray(item.voters)) : [],
