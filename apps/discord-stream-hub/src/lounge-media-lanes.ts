@@ -77,6 +77,12 @@ export interface LoungeMovieItemV1 {
   };
 }
 
+/** Wave 2C (#8): featured Pokémon card rotating on the overlay. Written only
+ *  via the credentialed command ingress (!showcase from chat-gateway). */
+export interface LoungePokemonFeaturedV1 {
+  cardId: string; cardName: string; rarity: string; ownerName: string; at: string;
+}
+
 export interface LoungeMediaStateV1 {
   schemaVersion: 1;
   tenantId: string;
@@ -85,6 +91,7 @@ export interface LoungeMediaStateV1 {
   spotlight: { current: LoungeSpotlightCurrentV1 | null; candidates: LoungeSpotlightCandidateV1[]; voteThreshold: number };
   movie: { playbackEnabled: boolean; queue: LoungeMovieItemV1[]; note: string };
   commandIngress: { configured: boolean; transports: LoungeCommandTransportV1[] };
+  pokemon: { featured: LoungePokemonFeaturedV1 | null };
 }
 
 export interface LoungeCommandResultV1 {
@@ -126,6 +133,7 @@ interface StoredLanes {
   spotlightCurrent: LoungeSpotlightCurrentV1 | null;
   candidates: LoungeSpotlightCandidateV1[];
   movie: LoungeMovieItemV1[];
+  pokemonFeatured?: LoungePokemonFeaturedV1 | null;
   updatedAt: string;
 }
 
@@ -242,6 +250,7 @@ export class DshLoungeMediaLanes {
       },
       movie: { playbackEnabled: this.moviePlaybackEnabled, queue: stored.movie, note: MOVIE_GATE_REASON },
       commandIngress: { configured: this.commandIngressConfigured, transports: ["discord", "twitch", "test"] },
+      pokemon: { featured: stored.pokemonFeatured ?? null },
     };
   }
 
@@ -388,6 +397,17 @@ export class DshLoungeMediaLanes {
       return done(true, true, stored.movie.length ? `Next in the movie queue: "${stored.movie[0]!.query}".` : "The Lounge movie queue is empty.");
     }
 
+    if (name === "showcase") {
+      // Server-to-server only in practice: ingress requires the shared
+      // credential, and chat-gateway constructs this text from its card set.
+      const [cardId, cardName, rarity, ownerName] = arg.split("|").map((v) => v.trim());
+      if (!/^[a-z0-9-]{1,40}$/.test(cardId ?? "") || !cardName || cardName.length > 40
+        || !["common", "uncommon", "rare", "holo"].includes(rarity ?? "") || !ownerName || ownerName.length > 60)
+        return done(true, false, "Invalid showcase payload.");
+      stored.pokemonFeatured = { cardId: cardId!, cardName, rarity: rarity!, ownerName, at: this.now() };
+      return done(true, true, `${cardName} (${rarity}) from ${ownerName} is featured on the Lounge screen.`);
+    }
+
     return done(false, false, null);
   }
 
@@ -507,6 +527,7 @@ function sanitizeStored(value: unknown, now: string): StoredLanes {
     spotlightCurrent: raw.spotlightCurrent && typeof raw.spotlightCurrent.login === "string" ? raw.spotlightCurrent : null,
     candidates: Array.isArray(raw.candidates) ? raw.candidates.filter(item => item && typeof item.login === "string" && Array.isArray(item.voters)) : [],
     movie: Array.isArray(raw.movie) ? raw.movie.filter(item => item && typeof item.query === "string").slice(0, MOVIE_QUEUE_MAX) : [],
+    pokemonFeatured: raw.pokemonFeatured && typeof raw.pokemonFeatured.cardName === "string" && typeof raw.pokemonFeatured.ownerName === "string" ? raw.pokemonFeatured : null,
     updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : now,
   };
 }
