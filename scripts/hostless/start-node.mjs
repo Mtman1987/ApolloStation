@@ -50,8 +50,8 @@ function writeVersionedRuntimeConfig({ json, path, fallbackPath, label, emptyCon
 }
 
 const node1 = [
-  ["tools/apollo-bulletin/server.mjs", { APOLLO_BULLETIN_PORT: "3210", APOLLO_BULLETIN_STATE_PATH: process.env.APOLLO_BULLETIN_STATE_PATH ?? "/tmp/apollo-bulletin/state.json", APOLLO_BULLETIN_ENABLE_BROWSER: "1", APOLLO_BULLETIN_REQUIRE_TURSO: "1", APOLLO_BULLETIN_USE_HOSTLESS_CRON: "1", APOLLO_BULLETIN_PUBLIC_URL: process.env.APOLLO_BULLETIN_PUBLIC_URL ?? "https://apollo-node-1.hostless.app", APOLLO_BROWSER_PROFILE_PATH: process.env.APOLLO_BROWSER_PROFILE_PATH ?? "/tmp/apollo-browser-profile" }, { restartOnExit: true }],
-  ["apps/spmt-service/dist/provider-identity-start.js", { PORT: "3000", DATABASE_PATH: process.env.DATABASE_PATH ?? "/tmp/apollo-spmt.sqlite", SPMT_STELLAR_CHAT_ENABLED: stellarChatEnabled ? "1" : "" }],
+  ["tools/apollo-bulletin/server.mjs", { APOLLO_BULLETIN_PORT: "3210", APOLLO_BULLETIN_STATE_PATH: process.env.APOLLO_BULLETIN_STATE_PATH ?? "/tmp/apollo-bulletin/state.json", APOLLO_BULLETIN_ENABLE_BROWSER: "1", APOLLO_BULLETIN_REQUIRE_TURSO: "1", APOLLO_BULLETIN_USE_HOSTLESS_CRON: "1", APOLLO_BULLETIN_PUBLIC_URL: process.env.APOLLO_BULLETIN_PUBLIC_URL ?? "https://apollo-node-1.hostless.app", APOLLO_BROWSER_PROFILE_PATH: process.env.APOLLO_BROWSER_PROFILE_PATH ?? "/tmp/apollo-browser-profile" }, { restartOnExit: true, nodeArgs: ["--max-old-space-size=128"] }],
+  ["apps/spmt-service/dist/provider-identity-start.js", { PORT: "3000", DATABASE_PATH: process.env.DATABASE_PATH ?? "/tmp/apollo-spmt.sqlite", SPMT_STELLAR_CHAT_ENABLED: stellarChatEnabled ? "1" : "" }, { restartOnExit: true, nodeArgs: ["--max-old-space-size=384"] }],
 ];
 
 const dshConfigRequested = Boolean(process.env.DSH_RUNTIME_CONFIG_JSON || process.env.DSH_RUNTIME_CONFIG_PATH || process.env.SPMT_DSH_LIVE_RUNTIME_ENABLED === "1");
@@ -81,7 +81,7 @@ node1.push(
     SPMT_ORIGIN: "http://127.0.0.1:3000",
     DSH_DATABASE_PATH: process.env.DSH_DATABASE_PATH ?? "/tmp/apollo-dsh.sqlite",
     ...(dshConfig ? { DSH_RUNTIME_CONFIG_PATH: dshConfig.configPath } : {}),
-  }],
+  }, { restartOnExit: true, nodeArgs: ["--max-old-space-size=160"] }],
   ["apps/spacemountain-web/dist/integrated-server.js", {
     PORT: process.env.PORT ?? "8080",
     SPMT_ORIGIN: "http://127.0.0.1:3000",
@@ -89,7 +89,7 @@ node1.push(
     NEBULA_ARCADE_ORIGIN: process.env.NEBULA_ARCADE_ORIGIN || process.env.APOLLO_NODE2_ORIGIN || "https://apollo-node-2.hostless.app",
     STREAMWEAVER_WEB_ORIGIN: process.env.STREAMWEAVER_WEB_ORIGIN || process.env.APOLLO_NODE2_ORIGIN || "https://apollo-node-2.hostless.app",
     HEARMEOUT_WEB_ORIGIN: process.env.HEARMEOUT_WEB_ORIGIN || process.env.APOLLO_NODE2_ORIGIN || "https://apollo-node-2.hostless.app",
-  }],
+  }, { restartOnExit: true, nodeArgs: ["--max-old-space-size=192"] }],
 );
 
 const node2 = [];
