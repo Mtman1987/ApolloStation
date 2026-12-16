@@ -207,10 +207,126 @@ function moneyView(money: DshLoungeMoneyEvents, tenantId: string) {
  */
 const STELLA_DONOR_AVATAR_BASE = "https://cdn.jsdelivr.net/gh/Mtman1987/streamweaver@main/public/avatars";
 
+// Resurrected old Lounge composite (MT screenshots 2026-12-16): OverlayBay starfield
+// video + neon broadcast frame (#21e6ff, tenant-output.html), Stella bottom-left,
+// right rail (now/clock, music worker panel, Space Mountain Chat/Top 5), bottom
+// live-creator + ChatTag cards, Powered by spacemountain.live / Built by Mtman1987.
 function renderOverlay(endpoint: string) {
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SpaceMountainLive Lounge</title><style>
-html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#030713;color:white;font-family:system-ui,-apple-system,Segoe UI,sans-serif}*{box-sizing:border-box}.stage{position:relative;width:100vw;height:100vh;background:radial-gradient(circle at 65% 35%,#17305d66,transparent 40%),linear-gradient(145deg,#040715,#09152d 55%,#050918)}.stars{position:absolute;inset:0;opacity:.25;background-image:radial-gradient(#fff 1px,transparent 1px);background-size:52px 52px}.brand{position:absolute;left:4vw;top:3.2vh;font-weight:900;letter-spacing:.14em;font-size:clamp(18px,2vw,34px);z-index:5}.brand small{display:block;font-size:.42em;letter-spacing:.3em;opacity:.7;margin-top:.5em}.strip{position:absolute;top:3.2vh;right:3vw;z-index:6;display:flex;gap:10px;flex-wrap:wrap;justify-content:flex-end;max-width:62vw}.strip .pill{display:inline-flex;align-items:center;gap:8px}.dot{width:.62em;height:.62em;border-radius:50%;background:#ff3b57;box-shadow:0 0 12px #ff3b57;animation:pulse 1.6s infinite}.dot.brb{background:#ffd56a;box-shadow:0 0 12px #ffd56a}@keyframes pulse{50%{opacity:.35}}.card{position:absolute;left:5vw;top:16vh;width:min(64vw,1100px);height:min(58vh,720px);min-height:45vh;padding:0;overflow:hidden;border:1px solid #8fdcff44;border-radius:32px;background:#000;box-shadow:0 25px 80px #0009,0 0 55px #39b8ff18}.spotlight-media{position:absolute;inset:0;width:100%;height:100%;border:0;background:#000}.hmo-card{position:absolute;right:3vw;top:12vh;width:min(24vw,440px);height:min(24vh,270px);min-width:260px;min-height:150px;overflow:hidden;border:1px solid #8fdcff44;border-radius:20px;background:#000;box-shadow:0 18px 50px #0008,0 0 35px #39b8ff14}.hmo-media{display:block;width:100%;height:100%;border:0;background:#000}.card-info{position:absolute;z-index:2;left:0;right:0;bottom:0;padding:clamp(18px,2.6vw,38px);background:linear-gradient(transparent,#030713e8 35%,#030713f7);pointer-events:none}.eyebrow{text-transform:uppercase;letter-spacing:.2em;color:#8fdcff;font-size:clamp(13px,1.3vw,22px)}h1{font-size:clamp(38px,5.8vw,92px);line-height:.98;margin:.18em 0}.detail{font-size:clamp(18px,2vw,34px);line-height:1.35;opacity:.86;max-width:92%}.meta{display:flex;gap:14px;flex-wrap:wrap;margin-top:28px}.pill{padding:9px 14px;border:1px solid #8fdcff44;border-radius:999px;background:#0e2449aa;font-size:clamp(12px,1vw,17px);white-space:nowrap}.stella{position:absolute;right:3vw;bottom:7vh;width:min(27vw,430px);height:min(52vh,590px);display:grid;place-items:end center;z-index:4}.stella .frame{position:relative;width:100%;height:100%;display:grid;place-items:end center;transform-origin:50% 100%}.stella img,.stella video{max-width:100%;max-height:100%;border-radius:24px;filter:drop-shadow(0 15px 28px #000b) drop-shadow(0 0 22px #2cc7ff55)}.stella .name{position:absolute;right:0;bottom:0;padding:8px 16px;border-radius:999px;background:#071126dd;border:1px solid #8fdcff55;font-weight:800;z-index:2}.gesture-wave{animation:gw 1.4s ease-in-out 2}.gesture-jump{animation:gj .7s ease-in-out 3}.gesture-waiting{animation:gwait 2.2s ease-in-out infinite}.gesture-working{animation:gwork .5s ease-in-out 6}.gesture-look-a{animation:gla 1.6s ease-in-out 2}.gesture-look-b{animation:glb 1.6s ease-in-out 2}.gesture-running-right{animation:grr 1.2s ease-in-out 2}.gesture-running-left{animation:grl 1.2s ease-in-out 2}.gesture-failed{animation:gfail .45s ease-in-out 4}.gesture-review{animation:gla 1.2s ease-in-out 2}@keyframes gw{25%{transform:rotate(-4deg) translateY(-2%)}75%{transform:rotate(4deg)}}@keyframes gj{40%{transform:translateY(-9%)}}@keyframes gwait{50%{transform:translateY(1.5%) scale(.995)}}@keyframes gwork{50%{transform:translateY(-1.2%)}}@keyframes gla{50%{transform:rotate(-3deg) translateX(-2%)}}@keyframes glb{50%{transform:rotate(3deg) translateX(2%)}}@keyframes grr{50%{transform:translateX(6%) rotate(2deg)}}@keyframes grl{50%{transform:translateX(-6%) rotate(-2deg)}}@keyframes gfail{25%{transform:translateX(-2%)}75%{transform:translateX(2%)}}.brb-card{position:absolute;inset:0;z-index:3;display:grid;place-items:center;text-align:center;padding:32px;background:radial-gradient(circle at 50% 38%,#17305d88,transparent 62%),linear-gradient(160deg,#040715f2,#09152df2)}.brb-card b{display:block;font-size:clamp(44px,6.5vw,104px);letter-spacing:.06em;line-height:1}.brb-card .sub{font-size:clamp(18px,2vw,32px);opacity:.88;margin-top:.6em;max-width:80%}.brb-card .since{margin-top:1em;color:#8fdcff;letter-spacing:.18em;text-transform:uppercase;font-size:clamp(12px,1.1vw,18px)}.marquee{position:absolute;left:0;right:0;bottom:0;height:46px;display:flex;align-items:center;background:#06142ae8;border-top:1px solid #8fdcff33;font-size:clamp(13px,1.15vw,20px);overflow:hidden;z-index:6}.marquee .track{display:inline-flex;white-space:nowrap;will-change:transform;animation:scroll 60s linear infinite}.marquee .track span{padding-right:4em}.marquee.static .track{animation:none;padding-left:4vw}@keyframes scroll{to{transform:translateX(-50%)}}.money-banner{position:absolute;left:50%;top:9vh;transform:translateX(-50%);z-index:7;max-width:72vw;padding:18px 34px;border:1px solid #ffd56a88;border-radius:24px;background:#1a1206e6;box-shadow:0 18px 60px #000c,0 0 45px #ffd56a33;text-align:center}.money-banner b{display:block;font-size:clamp(26px,3.4vw,54px);color:#ffd56a}.money-banner span{font-size:clamp(15px,1.6vw,26px);opacity:.9}.break-card{position:absolute;inset:0;z-index:4;display:grid;place-items:center;text-align:center;background:#030713d9}.break-card b{display:block;font-size:clamp(40px,6vw,96px);letter-spacing:.06em}.break-card span{font-size:clamp(18px,2.2vw,34px);opacity:.88}.lane-placeholder{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:24px;color:#bfe9ff;font-size:clamp(15px,1.5vw,24px);line-height:1.45;background:radial-gradient(circle at 50% 40%,#12325e55,transparent 65%)}.lane-placeholder b{display:block;font-size:1.35em;letter-spacing:.12em;color:white;margin-bottom:.4em}.music-frame{position:absolute;inset:0;width:100%;height:100%;border:0;background:#000}.maintenance{color:#ffd56a}.img-lane{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#000}.stella.speaking img,.stella.speaking video{filter:drop-shadow(0 15px 28px #000b) drop-shadow(0 0 34px #2cc7ffaa)}.stella.speaking .name{border-color:#2cc7ff;color:#bfe9ff}.hidden{display:none!important}@media(max-aspect-ratio:4/3){.card{width:68vw}.hmo-card{right:2vw;width:27vw;min-width:220px}.stella{width:29vw;bottom:6vh}.strip{max-width:52vw}}
-</style></head><body><main class="stage"><div class="stars"></div><div class="brand">SPACEMOUNTAIN.LIVE<small>COMMUNITY LOUNGE</small></div><div class="strip" aria-label="Lounge status"><span class="pill"><span id="liveDot" class="dot"></span><span id="liveLabel">LIVE</span></span><span id="stripHost" class="pill">STELLA · IDLE</span><span id="stripMusic" class="pill hidden"></span><span id="stripSpot" class="pill hidden"></span><span id="stripMovie" class="pill hidden"></span><span id="stripGame" class="pill hidden"></span><span id="stripMode" class="pill">LOUNGE</span></div><section class="card"><div id="spotlightPlaceholder" class="lane-placeholder"><div><b>COMMUNITY SPOTLIGHT</b>!votebump &lt;twitch login&gt; puts a creator here · spmt &lt;game&gt; join · !say &lt;text&gt; Stella reads it · !img &lt;prompt&gt; art on screen</div></div><iframe id="spotlightFrame" class="spotlight-media hidden" title="Spotlight Media" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen></iframe><iframe id="gameFrame" class="spotlight-media hidden" title="Nebula Arcade game" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen></iframe><img id="imgLane" class="img-lane hidden" alt="Lounge generated art"><div id="brbCard" class="brb-card hidden"><div><b>BE RIGHT BACK</b><div id="brbMessage" class="sub">The Lounge is on a quick break — Stella is holding the room.</div><div id="brbSince" class="since"></div></div></div><div class="card-info"><div id="eyebrow" class="eyebrow">Community online</div><h1 id="headline">SpaceMountainLive Lounge</h1><div id="detail" class="detail">Loading community systems…</div><div class="meta"><span id="mode" class="pill">LOUNGE</span><span id="audience" class="pill hidden"></span><span id="target" class="pill hidden"></span><span id="spotlightPill" class="pill hidden"></span><span id="moviePill" class="pill hidden"></span><span id="gamePill" class="pill hidden"></span><span id="imgPill" class="pill hidden"></span><span id="bitsPill" class="pill hidden"></span><span id="restart" class="pill"></span></div></div></section><div id="moneyBanner" class="money-banner hidden"><b id="moneyTitle"></b><span id="moneyDetail"></span></div><div id="breakCard" class="break-card hidden"><div><b>COMMERCIAL BREAK</b><span id="breakDetail">Back soon — ads keep the Lounge free.</span></div></div><section class="hmo-card" aria-label="Lounge music lane"><div id="musicPlaceholder" class="lane-placeholder"><div><b>MUSIC LANE</b>!sr &lt;YouTube link&gt;</div></div><div id="musicPlayer"></div></section><aside class="stella" id="stellaAside"><div id="stellaFrame" class="frame"><video id="stellaVideo" autoplay muted loop playsinline preload="auto" aria-label="Stella"></video><img id="stella" class="hidden" alt="Stella"></div><div class="name">STELLA · HOST</div></aside><div id="marquee" class="marquee"><div id="marqueeTrack" class="track"><span>Welcome to the SpaceMountain community.</span></div></div><audio id="speech" preload="auto"></audio></main><script>
+/* Resurrected old Lounge composite (MT screenshots 2026-12-16): starfield, neon-cyan
+   frames, Stella bottom-left over stage, right rail, bottom creator + ChatTag cards.
+   Layout/CSS rebuilt lean to match; Stella donor avatar videos via CDN as before. */
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#01030d;color:#fff;font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
+*{box-sizing:border-box}
+.stage{position:relative;width:100vw;height:100vh;padding:1.6vh 1.4vw;background:radial-gradient(circle at 30% 20%,#12265c55,transparent 45%),radial-gradient(circle at 85% 80%,#2a106055,transparent 40%),linear-gradient(160deg,#02040f,#050b24 55%,#02030c)}
+.stars-video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none;opacity:.9}.stars{position:absolute;inset:0;pointer-events:none;background-image:radial-gradient(#fff 1px,transparent 1.4px),radial-gradient(#bfe9ff 1px,transparent 1.4px),radial-gradient(#fff .6px,transparent 1px);background-size:110px 110px,170px 170px,64px 64px;background-position:0 0,40px 70px,15px 30px;opacity:.75}
+.grid{position:relative;z-index:2;display:grid;height:100%;grid-template-columns:minmax(0,1fr) 24.5vw;grid-template-rows:minmax(0,1fr) 17.5vh;gap:1.6vh 1.2vw}
+.frame{border:2px solid #19d7ff;border-radius:18px;background:linear-gradient(165deg,#0a1c4add,#050d2bee);box-shadow:0 0 18px #19d7ff88,inset 0 0 24px #19d7ff22,0 18px 50px #000a}
+.main{position:relative;overflow:hidden;background:#000}
+.spotlight-media,.img-lane{position:absolute;inset:0;width:100%;height:100%;border:0;background:#000}
+.img-lane{object-fit:cover}
+.lane-placeholder{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:24px;color:#bfe9ff;font-size:clamp(15px,1.5vw,24px);line-height:1.45;background:radial-gradient(circle at 50% 40%,#12325e88,transparent 65%),linear-gradient(160deg,#071638,#040a24)}
+.lane-placeholder b{display:block;font-size:1.5em;letter-spacing:.14em;color:#fff;margin-bottom:.4em;text-shadow:0 0 18px #19d7ff}
+.card-info{position:absolute;z-index:3;left:0;right:0;bottom:0;padding:12px 18px 12px 12.5vw;background:linear-gradient(transparent,#02061add 38%,#02061af5);pointer-events:none}
+.eyebrow{text-transform:uppercase;letter-spacing:.22em;color:#8fdcff;font-size:clamp(11px,1vw,17px);font-weight:800}
+h1{font-size:clamp(26px,3.2vw,54px);line-height:1;margin:.12em 0;text-shadow:0 0 22px #19d7ff66}
+.detail{font-size:clamp(14px,1.35vw,23px);line-height:1.3;opacity:.92;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.meta{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.pill{display:inline-flex;align-items:center;gap:7px;padding:5px 12px;border:1px solid #19d7ff77;border-radius:999px;background:#0a2150cc;font-size:clamp(11px,.9vw,16px);white-space:nowrap;font-weight:700}
+.dot{width:.62em;height:.62em;border-radius:50%;background:#ff3b57;box-shadow:0 0 12px #ff3b57;animation:pulse 1.6s infinite}
+.dot.brb{background:#ffd56a;box-shadow:0 0 12px #ffd56a}
+@keyframes pulse{50%{opacity:.35}}
+.maintenance{color:#ffd56a}
+/* Stella bottom-left overlapping stage, as in every old screenshot */
+.stella{position:absolute;z-index:5;left:.2vw;bottom:15vh;width:min(15vw,270px);height:min(42vh,460px);display:grid;place-items:end center;pointer-events:none}
+.stella .frame{position:relative;width:100%;height:100%;display:grid;place-items:end center;border:0;background:none;box-shadow:none;transform-origin:50% 100%}
+.stella img,.stella video{max-width:100%;max-height:100%;filter:drop-shadow(0 12px 24px #000c) drop-shadow(0 0 26px #2cc7ff88)}
+.stella .name{position:absolute;left:50%;transform:translateX(-50%);bottom:-8px;padding:5px 14px;border-radius:999px;background:#071126e6;border:1px solid #19d7ff88;font-weight:900;font-size:clamp(11px,.95vw,16px);white-space:nowrap;z-index:2}
+.stella.speaking .name{border-color:#2cc7ff;color:#bfe9ff;box-shadow:0 0 18px #2cc7ff88}
+.gesture-wave{animation:gw 1.4s ease-in-out 2}.gesture-jump{animation:gj .7s ease-in-out 3}.gesture-waiting{animation:gwait 2.2s ease-in-out infinite}.gesture-working{animation:gwork .5s ease-in-out 6}.gesture-look-a{animation:gla 1.6s ease-in-out 2}.gesture-look-b{animation:glb 1.6s ease-in-out 2}.gesture-running-right{animation:grr 1.2s ease-in-out 2}.gesture-running-left{animation:grl 1.2s ease-in-out 2}.gesture-failed{animation:gfail .45s ease-in-out 4}.gesture-review{animation:gla 1.2s ease-in-out 2}
+@keyframes gw{25%{transform:rotate(-4deg) translateY(-2%)}75%{transform:rotate(4deg)}}@keyframes gj{40%{transform:translateY(-9%)}}@keyframes gwait{50%{transform:translateY(1.5%) scale(.995)}}@keyframes gwork{50%{transform:translateY(-1.2%)}}@keyframes gla{50%{transform:rotate(-3deg) translateX(-2%)}}@keyframes glb{50%{transform:rotate(3deg) translateX(2%)}}@keyframes grr{50%{transform:translateX(6%) rotate(2deg)}}@keyframes grl{50%{transform:translateX(-6%) rotate(-2deg)}}@keyframes gfail{25%{transform:translateX(-2%)}75%{transform:translateX(2%)}}
+/* Right rail */
+.rail{display:grid;grid-template-rows:auto 27% minmax(0,1fr) auto;gap:1.4vh;min-height:0}
+.now-pill{display:flex;align-items:center;gap:12px;padding:10px 16px}
+.now-pill .who{min-width:0}
+.now-pill small{display:block;letter-spacing:.18em;font-size:clamp(10px,.8vw,14px);color:#bfe9ff;font-weight:800}
+.now-pill b{display:block;font-size:clamp(18px,1.9vw,34px);line-height:1.05;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.now-pill .avatar-dot{flex:0 0 auto;width:clamp(34px,3vw,54px);height:clamp(34px,3vw,54px);border-radius:50%;border:2px solid #19d7ff;display:grid;place-items:center;font-weight:900;background:radial-gradient(circle at 35% 30%,#2a6cff,#0a1c4a);box-shadow:0 0 14px #19d7ff77}
+.worker-panel{position:relative;overflow:hidden;background:#000}
+.music-frame{position:absolute;inset:0;width:100%;height:100%;border:0;background:#000}
+.worker-panel .lane-placeholder{font-size:clamp(14px,1.3vw,22px)}
+.chat-panel{display:flex;flex-direction:column;overflow:hidden;background:linear-gradient(180deg,#3b1d8fdd,#071638f2 34%)}
+.chat-panel h2{margin:0;padding:12px 14px 8px;text-align:center;font-size:clamp(16px,1.55vw,28px);letter-spacing:.08em;line-height:1.1;text-shadow:0 0 16px #8fdcff88}
+.chat-feed{flex:1;min-height:0;overflow:hidden;margin:0 12px 12px;padding:14px;border-radius:14px;background:#02061acc;display:flex;flex-direction:column;gap:12px}
+.chat-msg{font-size:clamp(13px,1.15vw,20px);line-height:1.3}
+.chat-msg b{color:#c9a7ff}
+.chat-msg .tag{display:inline-block;padding:1px 7px;border-radius:6px;background:#9146ff;font-size:.68em;font-weight:900;letter-spacing:.08em;vertical-align:2px;margin-left:6px}
+.chat-empty{margin:auto;text-align:center;color:#dbeafe;font-size:clamp(15px,1.4vw,24px);line-height:1.35}
+.chat-empty .spark{font-size:2em;color:#fff;text-shadow:0 0 22px #fff}
+.top5-row{display:flex;align-items:center;gap:10px;padding:7px 4px;border-bottom:1px solid #19d7ff33;font-size:clamp(13px,1.1vw,19px)}
+.top5-row .rank{flex:0 0 1.7em;height:1.7em;border-radius:50%;display:grid;place-items:center;background:#123a7d;border:1px solid #19d7ff88;font-weight:900}
+.top5-row .pts{margin-left:auto;text-align:right;font-weight:900}
+.top5-row .pts small{display:block;font-size:.62em;letter-spacing:.14em;color:#bfe9ff}
+.footer{text-align:right;font-size:clamp(10px,.85vw,15px);letter-spacing:.14em;color:#bfe9ff;line-height:1.35}
+.footer b{display:block;font-size:1.25em;letter-spacing:.02em;color:#fff;font-style:italic}
+/* Bottom row */
+.bottom{display:grid;grid-template-columns:1fr 1fr 1.05fr;gap:1.2vw;min-height:0}
+.creator-card{display:flex;align-items:center;gap:14px;padding:12px 18px;overflow:hidden}
+.creator-card .avatar-dot{flex:0 0 auto;width:clamp(52px,5.2vw,92px);height:clamp(52px,5.2vw,92px);border-radius:50%;border:2px solid #19d7ff;display:grid;place-items:center;font-size:clamp(20px,2vw,34px);font-weight:900;background:radial-gradient(circle at 35% 30%,#2a6cff,#0a1c4a);box-shadow:0 0 16px #19d7ff66}
+.creator-card .who{min-width:0}
+.creator-card .live-badge{display:inline-flex;gap:6px;align-items:center;padding:2px 10px;border-radius:8px;background:#1a0b2e;border:1px solid #ff3b5766;color:#ffd7dd;font-weight:900;font-size:clamp(11px,.95vw,16px)}
+.creator-card .live-badge i{width:.55em;height:.55em;border-radius:50%;background:#ff3b57;box-shadow:0 0 10px #ff3b57}
+.creator-card b{display:block;font-size:clamp(17px,1.7vw,30px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.creator-card span.game{display:block;color:#dbeafe;font-size:clamp(13px,1.15vw,20px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tag-card{display:flex;flex-direction:column;justify-content:center;padding:10px 18px;background:linear-gradient(165deg,#0b5f8fdd,#062b52f2)}
+.tag-card .tag-name{font-size:clamp(24px,2.7vw,46px);font-weight:800;line-height:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tag-stats{display:flex;gap:2.2vw;margin-top:8px}
+.tag-stats div b{display:block;font-size:clamp(20px,2.2vw,38px);line-height:1}
+.tag-stats div span{font-size:clamp(10px,.85vw,14px);letter-spacing:.16em;color:#bfe9ff;font-weight:800}
+/* status strip + marquee kept, tucked into old frame */
+.strip{position:absolute;z-index:6;top:2.2vh;left:2vw;display:flex;gap:8px;flex-wrap:wrap;max-width:60vw}
+.marquee{position:absolute;z-index:6;left:0;right:0;bottom:0;height:34px;display:flex;align-items:center;background:#02061ad9;border-top:1px solid #19d7ff44;font-size:clamp(12px,1vw,17px);overflow:hidden}
+.marquee .track{display:inline-flex;white-space:nowrap;will-change:transform;animation:scroll 60s linear infinite}
+.marquee .track span{padding-right:4em}
+@keyframes scroll{to{transform:translateX(-50%)}}
+.money-banner{position:absolute;z-index:8;left:50%;top:8vh;transform:translateX(-50%);max-width:70vw;padding:16px 32px;border:2px solid #ffd56a;border-radius:20px;background:#1a1206ee;box-shadow:0 0 40px #ffd56a44;text-align:center}
+.money-banner b{display:block;font-size:clamp(24px,3vw,48px);color:#ffd56a}
+.money-banner span{font-size:clamp(14px,1.4vw,22px)}
+.break-card,.brb-card{position:absolute;inset:0;z-index:4;display:grid;place-items:center;text-align:center;padding:32px;background:radial-gradient(circle at 50% 38%,#17305d99,transparent 62%),linear-gradient(160deg,#040715f2,#09152df2)}
+.break-card b,.brb-card b{display:block;font-size:clamp(40px,5.5vw,92px);letter-spacing:.06em;line-height:1}
+.break-card span,.brb-card .sub{font-size:clamp(17px,1.8vw,30px);opacity:.9;margin-top:.5em}
+.brb-card .since{margin-top:1em;color:#8fdcff;letter-spacing:.18em;text-transform:uppercase;font-size:clamp(12px,1.1vw,18px)}
+.hidden{display:none!important}
+</style></head><body><main class="stage"><video class="stars-video" autoplay muted loop playsinline preload="auto" src="/assets/overlay-bay/starfield-pingpong.mp4"></video><div class="stars"></div>
+<div class="strip" aria-label="Lounge status"><span class="pill"><span id="liveDot" class="dot"></span><span id="liveLabel">LIVE</span></span><span id="stripHost" class="pill">STELLA · IDLE</span><span id="stripMusic" class="pill hidden"></span><span id="stripSpot" class="pill hidden"></span><span id="stripMovie" class="pill hidden"></span><span id="stripGame" class="pill hidden"></span><span id="stripMode" class="pill">LOUNGE</span></div>
+<div class="grid">
+<section class="main frame">
+<div id="spotlightPlaceholder" class="lane-placeholder"><div><b>COMMUNITY SPOTLIGHT</b>!votebump &lt;twitch login&gt; puts a creator here · spmt &lt;game&gt; join · !say &lt;text&gt; Stella reads it · !img &lt;prompt&gt; art on screen</div></div>
+<iframe id="spotlightFrame" class="spotlight-media hidden" title="Spotlight Media" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen></iframe>
+<iframe id="gameFrame" class="spotlight-media hidden" title="Nebula Arcade game" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen></iframe>
+<img id="imgLane" class="img-lane hidden" alt="Lounge generated art">
+<div id="brbCard" class="brb-card hidden"><div><b>BE RIGHT BACK</b><div id="brbMessage" class="sub">The Lounge is on a quick break — Stella is holding the room.</div><div id="brbSince" class="since"></div></div></div>
+<div class="card-info"><div id="eyebrow" class="eyebrow">Community online</div><h1 id="headline">SpaceMountainLive Lounge</h1><div id="detail" class="detail">Loading community systems…</div><div class="meta"><span id="mode" class="pill">LOUNGE</span><span id="audience" class="pill hidden"></span><span id="target" class="pill hidden"></span><span id="spotlightPill" class="pill hidden"></span><span id="moviePill" class="pill hidden"></span><span id="gamePill" class="pill hidden"></span><span id="imgPill" class="pill hidden"></span><span id="bitsPill" class="pill hidden"></span><span id="restart" class="pill"></span></div></div>
+</section>
+<aside class="rail">
+<div class="now-pill frame"><div class="avatar-dot" id="nowAvatar">S</div><div class="who"><small id="nowLabel">NOW STREAMING</small><b id="nowWho">@spacemountainlive</b></div></div>
+<section class="worker-panel frame" aria-label="Lounge music lane"><div id="musicPlaceholder" class="lane-placeholder"><div><b>MUSIC LANE</b>!sr &lt;YouTube link&gt;</div></div><div id="musicPlayer"></div></section>
+<section class="chat-panel frame"><h2 id="railTitle">SPACE MOUNTAIN CHAT</h2><div class="chat-feed" id="chatFeed"><div class="chat-empty"><div class="spark">✦</div>Waiting for the next<br>community message…</div></div></section>
+<div class="footer">POWERED BY SPACEMOUNTAIN.LIVE<b>Built by Mtman1987</b></div>
+</aside>
+<div class="bottom">
+<div class="creator-card frame" id="creatorCard0"></div>
+<div class="creator-card frame" id="creatorCard1"></div>
+<div class="tag-card frame"><div class="tag-name" id="tagName">ChatTag</div><div class="tag-stats"><div><b id="tagLive">0</b><span>LIVE</span></div><div><b id="tagIt">—</b><span>IT TIME</span></div><div><b id="tagPlayers">0</b><span>PLAYERS</span></div></div></div>
+</div>
+<div></div>
+</div>
+<aside class="stella" id="stellaAside"><div id="stellaFrame" class="frame"><video id="stellaVideo" autoplay muted loop playsinline preload="auto" aria-label="Stella"></video><img id="stella" class="hidden" alt="Stella"></div><div class="name">STELLA · HOST</div></aside>
+<div id="moneyBanner" class="money-banner hidden"><b id="moneyTitle"></b><span id="moneyDetail"></span></div>
+<div id="breakCard" class="break-card hidden"><div><b>COMMERCIAL BREAK</b><span id="breakDetail">Back soon — ads keep the Lounge free.</span></div></div>
+<div id="marquee" class="marquee"><div id="marqueeTrack" class="track"><span>Welcome to the SpaceMountain community.</span></div></div>
+<audio id="speech" preload="auto"></audio></main>
+<script>
 const endpoint=${JSON.stringify(endpoint)},avatarBase=${JSON.stringify(STELLA_DONOR_AVATAR_BASE)};let lastAudio='',lastGesture=-1,lastAvatar='',lastMarquee='',avatarState='';const img=document.getElementById('stella'),video=document.getElementById('stellaVideo'),frame=document.getElementById('stellaFrame'),audio=document.getElementById('speech');
 function text(id,value){document.getElementById(id).textContent=value||''}function pill(id,value){const el=document.getElementById(id);el.textContent=value||'';el.classList.toggle('hidden',!value)}function fmt(sec){sec=Math.max(0,sec|0);const h=Math.floor(sec/3600),m=Math.floor((sec%3600)/60);return h+'h '+String(m).padStart(2,'0')+'m'}
 function pickAnimation(data){const manifest=data.avatar?.animations||{},host=data.host||{};const desired=host.gesture||host.persistent||'idle';return manifest[desired]||manifest[host.persistent]||manifest.idle||null}
@@ -272,7 +388,7 @@ function applyMedia(media){try{
 }catch{}}
 function applyGames(games,media){try{const active=games?.activeGame||null;const spot=media?.spotlight?.current||null;const frameEl=document.getElementById('gameFrame'),ph=document.getElementById('spotlightPlaceholder');
  pill('gamePill',active?'GAME: '+active.name+' · spmt '+active.id+' join':'');
- const url=active&&!spot&&/^https:\/\//.test(active.embedUrl||'')?active.embedUrl:'';
+ const url=active&&!spot&&/^https:///.test(active.embedUrl||'')?active.embedUrl:'';
  if(url!==lastGameUrl){lastGameUrl=url;if(url){frameEl.src=url;frameEl.classList.remove('hidden');ph.classList.add('hidden')}else{frameEl.removeAttribute('src');frameEl.classList.add('hidden');if(!spot)ph.classList.remove('hidden')}}
 }catch{}}
 function applyMoney(money){try{
@@ -309,7 +425,7 @@ function applyStella(stella){try{
   }catch{speechAckTimer=setTimeout(function(){ackSpeech(current.id)},est)}
  }
  if(!current&&lastSpeechId){lastSpeechId='';clearTimeout(speechAckTimer);try{if('speechSynthesis' in window)window.speechSynthesis.cancel()}catch{}}
- const image=stella&&stella.image&&/^https:\/\/image\.pollinations\.ai\//.test(stella.image.url||'')?stella.image:null;
+ const image=stella&&stella.image&&/^https://image.pollinations.ai//.test(stella.image.url||'')?stella.image:null;
  const showImg=image&&!lastSpotlight&&!lastGameUrl?image.url:'';
  const imgEl=document.getElementById('imgLane'),ph=document.getElementById('spotlightPlaceholder');
  if(showImg!==lastImgUrl){lastImgUrl=showImg;
@@ -317,7 +433,42 @@ function applyStella(stella){try{
   else{imgEl.removeAttribute('src');imgEl.classList.add('hidden');if(!lastSpotlight&&!lastGameUrl)ph.classList.remove('hidden')}}
  pill('imgPill',image?'ART: '+image.prompt+' ('+image.by+')':'');
 }catch{}}
-async function tick(){try{const response=await fetch(endpoint,{cache:'no-store'});if(!response.ok)throw Error('state '+response.status);const data=await response.json(),program=data.program||{},feature=program.feature||{},state=data.state||{},host=data.host||{},clock=data.broadcast||{};text('eyebrow',(program.priority||'normal').replace('-',' ')+' · '+(feature.kind||program.slot?.kind||'community'));text('headline',program.headline||state.headline||'SpaceMountainLive Lounge');text('detail',feature.detail||feature.title||host.currentTopic||'Stella is watching community systems and hanging out with chat.');text('mode',(state.mode||'lounge').toUpperCase());pill('audience',state.physicalAudienceHolder?'PILE HERE: '+state.physicalAudienceHolder:'');pill('target',state.announcedTarget?'NEXT: '+state.announcedTarget:'');const restart=document.getElementById('restart');restart.textContent=clock.due?'RESTART DUE':'Maintenance in '+fmt(clock.secondsRemaining||0);restart.classList.toggle('maintenance',!!clock.warning);applyStrip(data);applyMarquee(data);applyMedia(data.media);applyMoney(data.money);applyGames(data.games,data.media);applyStella(data.stella);applyAvatar(data);if(host.speechAudioUrl&&host.speechAudioUrl!==lastAudio){lastAudio=host.speechAudioUrl;audio.src=lastAudio;audio.play().catch(()=>{})}}catch{ text('detail','Community systems are reconnecting. Stella will be right back.');}finally{setTimeout(tick,2000)}}tick();
+async function tick(){try{const response=await fetch(endpoint,{cache:'no-store'});if(!response.ok)throw Error('state '+response.status);const data=await response.json(),program=data.program||{},feature=program.feature||{},state=data.state||{},host=data.host||{},clock=data.broadcast||{};text('eyebrow',(program.priority||'normal').replace('-',' ')+' · '+(feature.kind||program.slot?.kind||'community'));text('headline',program.headline||state.headline||'SpaceMountainLive Lounge');text('detail',feature.detail||feature.title||host.currentTopic||'Stella is watching community systems and hanging out with chat.');text('mode',(state.mode||'lounge').toUpperCase());pill('audience',state.physicalAudienceHolder?'PILE HERE: '+state.physicalAudienceHolder:'');pill('target',state.announcedTarget?'NEXT: '+state.announcedTarget:'');const restart=document.getElementById('restart');restart.textContent=clock.due?'RESTART DUE':'Maintenance in '+fmt(clock.secondsRemaining||0);restart.classList.toggle('maintenance',!!clock.warning);applyStrip(data);applyRail(data);applyMarquee(data);applyMedia(data.media);applyMoney(data.money);applyGames(data.games,data.media);applyStella(data.stella);applyAvatar(data);if(host.speechAudioUrl&&host.speechAudioUrl!==lastAudio){lastAudio=host.speechAudioUrl;audio.src=lastAudio;audio.play().catch(()=>{})}}catch{ text('detail','Community systems are reconnecting. Stella will be right back.');}finally{setTimeout(tick,2000)}}tick();
+
+let lastRail='';
+function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+function applyRail(data){try{
+ const media=data.media||{},presence=data.presence||{},games=data.games||{},state=data.state||{};
+ const spot=media.spotlight?.current,movie=media.movie?.queue?.[0],song=media.music?.nowPlaying;
+ const nowLabel=document.getElementById('nowLabel'),nowWho=document.getElementById('nowWho'),nowAvatar=document.getElementById('nowAvatar');
+ if(spot){nowLabel.textContent='NOW STREAMING';nowWho.textContent='@'+spot.login;nowAvatar.textContent=spot.login[0].toUpperCase()}
+ else if(movie){nowLabel.textContent='NOW WATCHING';nowWho.textContent=movie.query;nowAvatar.textContent='▶'}
+ else if(games.activeGame){nowLabel.textContent='NOW PLAYING';nowWho.textContent=games.activeGame.name;nowAvatar.textContent='✦'}
+ else{const d=new Date();nowLabel.textContent='STATION TIME';nowWho.textContent=d.toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})+' · UTC '+d.toISOString().slice(11,16);nowAvatar.textContent='◷'}
+ const creators=presence.liveCreators||[];
+ for(let i=0;i<2;i++){const el=document.getElementById('creatorCard'+i),c=creators[i];
+  if(c){el.innerHTML='<div class="avatar-dot">'+esc((c.displayName||c.twitchLogin||'?')[0].toUpperCase())+'</div><div class="who"><span class="live-badge"><i></i>LIVE '+(c.viewerCount??'')+'</span><b>'+esc(c.displayName||c.twitchLogin)+'</b><span class="game">'+esc(c.gameName||c.title||'Live now')+'</span></div>'}
+  else{const f=(state.features||[])[i];el.innerHTML='<div class="avatar-dot">✦</div><div class="who"><span class="live-badge"><i></i>LOUNGE</span><b>'+esc(f?f.title:'Community')+'</b><span class="game">'+esc(f?(f.detail||''):((presence.discordOnlineCount||0)+' Mountaineers online'))+'</span></div>'}}
+ const players=games.players||[];
+ document.getElementById('tagName').textContent=players[0]?.displayName||games.activeGame?.name||'ChatTag';
+ document.getElementById('tagLive').textContent=creators.length;
+ document.getElementById('tagIt').textContent=games.activeGame?Math.max(0,Math.floor((Date.now()-Date.parse(games.activeGame.since))/60000))+'m':'—';
+ document.getElementById('tagPlayers').textContent=players.length||presence.discordOnlineCount||0;
+ const bits=data.money?.bitsLeaderboard||[];
+ const msgs=[];
+ if(data.stella?.current?.text)msgs.push({who:'stellabot87',tag:'STELLA',text:data.stella.current.text});
+ for(const a of (games.recentActions||[]).slice(-3))msgs.push({who:a.displayName,tag:'GAME',text:a.command+(a.args?.length?' '+a.args.join(' '):'')});
+ for(const f of (state.features||[]).slice(0,4))msgs.push({who:f.title,tag:'',text:f.detail||''});
+ for(const c of (presence.checkins||[]).slice(-2))msgs.push({who:c.displayName,tag:'CHECK-IN',text:'checked in · '+c.group});
+ const key=JSON.stringify([bits,msgs]);
+ if(key===lastRail)return;lastRail=key;
+ const title=document.getElementById('railTitle'),feed=document.getElementById('chatFeed');
+ if(bits.length){title.textContent='SPACE MOUNTAIN TOP 5';
+  feed.innerHTML=bits.slice(0,5).map((r,i)=>'<div class="top5-row"><span class="rank">'+(i+1)+'</span><b>'+esc(r.actor)+'</b><span class="pts">'+esc(r.bits)+'<small>BITS</small></span></div>').join('')}
+ else{title.textContent='SPACE MOUNTAIN CHAT';
+  feed.innerHTML=msgs.length?msgs.slice(-6).map(m=>'<div class="chat-msg"><b>'+esc(m.who)+'</b>'+(m.tag?'<span class="tag">'+esc(m.tag)+'</span>':'')+'<br>'+esc(m.text)+'</div>').join(''):'<div class="chat-empty"><div class="spark">✦</div>Waiting for the next<br>community message…</div>'}
+}catch{}}
+
 </script></body></html>`;
 }
 function tenant(url: URL) { const value = String(url.searchParams.get("tenant") ?? "").trim(); if (!/^[A-Za-z0-9._:@/-]{1,200}$/.test(value)) throw new Error("A valid tenant query parameter is required"); return value; }
