@@ -7,6 +7,8 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { mergeNebulaRuntimeConfig, resolveNebulaServerTarget } from "./nebula-runtime-config.mjs";
 import { optionalWorkerEnabled } from "./worker-flags.mjs";
 import { superviseServices } from "./service-supervisor.mjs";
+import { restoreLoungeState } from "./lounge-persistence.mjs";
+import { devStoreEnabled } from "./dev-store.mjs";
 
 // Hostless does not guarantee Node environment defaults. Set production explicitly
 // before spawning child services so browser session cookies are shared across the
@@ -184,6 +186,26 @@ if (nebulaConfigRequested) {
 // persistent here) and the Node 1 SPMT authority as default origin.
 // Explicit env still wins; HEARMEOUT_ENABLED=0 opts out entirely.
 const hearMeOutDatabasePath = process.env.HEARMEOUT_ROOM_DATABASE_PATH?.trim() || "/tmp/apollo-hearmeout-rooms.db";
+// Gap #15: restore Lounge queues/program/watch-state from the dev-store
+// (MT sandbox) before HearMeOut opens its SQLite files, so a redeploy no
+// longer wipes them. Existing live files always win; any failure degrades
+// to empty state with a warning and never blocks the node. Bounded wait so
+// a slow Discord API cannot stall Node 2 boot.
+// Only when the dev-store can actually save/load (bot token present);
+// otherwise skip entirely — no boot delay, no useless always-on process.
+if (role === "node2" && process.env.HEARMEOUT_ENABLED !== "0" && devStoreEnabled) {
+  try {
+    await Promise.race([
+      restoreLoungeState(),
+      new Promise((resolveRace) => { const timer = setTimeout(resolveRace, 15000); timer.unref?.(); }),
+    ]);
+  } catch (error) {
+    console.warn("[lounge-persistence] restore skipped: " + error.message);
+  }
+  node2.push(["scripts/hostless/lounge-persistence.mjs", { LOUNGE_PERSISTENCE_WATCH: "1" }, { restartOnExit: true, nodeArgs: ["--max-old-space-size=64"] }]);
+} else if (role === "node2") {
+  console.warn("[lounge-persistence] deferred: DISCORD_BOT_TOKEN not provisioned on Node 2.");
+}
 const hearMeOutSpmtOrigin = process.env.SPMT_ORIGIN?.trim() || "https://apollo-node-1.hostless.app";
 if (process.env.HEARMEOUT_ENABLED !== "0") {
   // Single-broadcast (Lounge media/spotlight program) is only safe to enable
@@ -261,10 +283,16 @@ if (role === "node2") {
         PLAYWRIGHT_EXECUTABLE_PATH: restreamChromiumPath,
         RESTREAM_AUTOMATION_ENABLED: process.env.RESTREAM_AUTOMATION_ENABLED ?? "false",
       }]);
+      // Wave 1A: watchdog arms in monitor mode by default — status checks
+      // only, never touching the live Studio session. Active self-healing
+      // requires RESTREAM_WATCHDOG_MODE=active AND
+      // RESTREAM_AUTOMATION_ENABLED=true, both explicit owner steps.
+      const watchdogMode = process.env.RESTREAM_WATCHDOG_MODE === "active" ? "active" : "monitor";
       node2.push(["services/restream-control/src/watchdog-start.js", {
         RESTREAM_CONTROL_ORIGIN: "http://127.0.0.1:" + restreamPort,
+        RESTREAM_WATCHDOG_MODE: watchdogMode,
       }]);
-      console.info("[restream-control] Lounge broadcast controller and watchdog configured on Node 2 (loopback only; automation " + (process.env.RESTREAM_AUTOMATION_ENABLED === "true" ? "enabled" : "disabled") + ").");
+      console.info("[restream-control] Lounge broadcast controller and watchdog configured on Node 2 (loopback only; watchdog " + watchdogMode + "; automation " + (process.env.RESTREAM_AUTOMATION_ENABLED === "true" ? "enabled" : "disabled") + ").");
     } else {
       console.warn("[restream-control] Lounge broadcast controller deferred: " + (!restreamDepsReady ? "service dependencies could not be installed" : "no Chromium executable could be provisioned") + ".");
     }

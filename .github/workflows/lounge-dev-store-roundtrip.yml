@@ -1,0 +1,113 @@
+name: Lounge dev-store round-trip (bot-own store)
+
+# Wave 1A gap #15 proof: save + load a Lounge persistence snapshot through
+# Discord file attachments WITHOUT reading MT's DMs. A bot cannot DM itself
+# (Discord HTTP 400, verified 2026-12-16), so the test backend is a
+# webhook-owned message: the webhook posts/edits/reads only its own message
+# (same gzipped-JSON attachment shape as the dev-store). The production
+# dev-store DM path itself was proven live 2026-12-14 (Movie Night); this
+# workflow proves the lounge snapshot/restore layer end to end. Status only
+# in logs; webhook URL/token never prints.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - scripts/hostless/lounge-persistence.mjs
+      - scripts/hostless/dev-store.mjs
+      - .github/workflows/lounge-dev-store-roundtrip.yml
+
+permissions:
+  contents: read
+
+jobs:
+  roundtrip:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Save and reload a lounge snapshot via the webhook-own store
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          DISCORD_HEAD_UPLOAD_WEBHOOK: ${{ secrets.DISCORD_HEAD_UPLOAD_WEBHOOK }}
+        run: |
+          node --input-type=module - <<'NODE'
+          import { mkdtempSync, rmSync } from "node:fs";
+          import { tmpdir } from "node:os";
+          import { join } from "node:path";
+          import { gzipSync, gunzipSync } from "node:zlib";
+          import { DatabaseSync } from "node:sqlite";
+          import { snapshotLoungeState, restoreLoungeState } from "./scripts/hostless/lounge-persistence.mjs";
+
+          // Pick the first webhook secret that actually resolves (some
+          // script-added secrets are stale); status only, never the URL.
+          let webhook = null;
+          for (const candidate of [process.env.DISCORD_WEBHOOK_URL, process.env.DISCORD_HEAD_UPLOAD_WEBHOOK]) {
+            if (!candidate) continue;
+            const probe = await fetch(candidate.replace(/\/+$/, ""));
+            console.log("webhook candidate probe HTTP", probe.status);
+            if (probe.ok) { webhook = candidate; break; }
+          }
+          if (!webhook) { console.error("::error::no live Discord webhook secret"); process.exit(1); }
+          const base = webhook.replace(/\/+$/, "");
+          let messageId = null;
+
+          // Webhook-own backend with the dev-store's attachment shape.
+          const backend = {
+            enabled: true,
+            async save(key, value) {
+              const file = gzipSync(Buffer.from(JSON.stringify(value), "utf8"));
+              const form = new FormData();
+              form.append("payload_json", JSON.stringify({
+                content: `spacemountain-dev-store:${key}`,
+                attachments: [{ id: 0, filename: "lounge-roundtrip-probe.json.gz" }],
+              }));
+              form.append("files[0]", new Blob([file], { type: "application/gzip" }), "lounge-roundtrip-probe.json.gz");
+              const url = messageId ? `${base}/messages/${messageId}` : `${base}?wait=true`;
+              const res = await fetch(url, { method: messageId ? "PATCH" : "POST", body: form });
+              if (!res.ok) throw new Error(`webhook save HTTP ${res.status}`);
+              const message = await res.json();
+              messageId = message.id;
+              return messageId;
+            },
+            async load(key) {
+              if (!messageId) return null;
+              const res = await fetch(`${base}/messages/${messageId}`);
+              if (!res.ok) throw new Error(`webhook load HTTP ${res.status}`);
+              const message = await res.json();
+              if (message.content !== `spacemountain-dev-store:${key}`) throw new Error("marker mismatch");
+              const download = await fetch(message.attachments[0].url);
+              if (!download.ok) throw new Error(`attachment download HTTP ${download.status}`);
+              return JSON.parse(gunzipSync(Buffer.from(await download.arrayBuffer())).toString("utf8"));
+            },
+          };
+
+          const dir = mkdtempSync(join(tmpdir(), "lounge-roundtrip-"));
+          const path = join(dir, "rooms.db");
+          const nonce = `wave1a-${Date.now()}`;
+          const db = new DatabaseSync(path);
+          db.exec("CREATE TABLE hmo_program(id TEXT PRIMARY KEY, body TEXT)");
+          db.prepare("INSERT INTO hmo_program VALUES('main', ?)").run(JSON.stringify({ queue: [nonce] }));
+          db.close();
+
+          const files = [{ key: "lounge:roundtrip-probe", path, label: "roundtrip-probe" }];
+          const saved = await snapshotLoungeState({ files, backend, force: true });
+          console.log("snapshot:", JSON.stringify(saved));
+          if (saved[0].action !== "saved") { console.error(`::error::snapshot failed: ${saved[0].error || saved[0].action}`); process.exit(1); }
+
+          rmSync(path);
+          const restored = await restoreLoungeState({ files, backend });
+          console.log("restore:", JSON.stringify(restored));
+          if (restored[0].action !== "restored") { console.error(`::error::restore failed: ${restored[0].error || restored[0].action}`); process.exit(1); }
+
+          const check = new DatabaseSync(path, { readOnly: true });
+          const body = check.prepare("SELECT body FROM hmo_program WHERE id='main'").get().body;
+          check.close();
+          if (!body.includes(nonce)) { console.error("::error::round-trip content mismatch"); process.exit(1); }
+          // Clean up the probe message so the channel stays tidy.
+          if (messageId) await fetch(`${base}/messages/${messageId}`, { method: "DELETE" }).catch(() => {});
+          console.log("::notice::lounge dev-store round-trip OK (webhook-own store, MT DMs untouched)");
+          NODE

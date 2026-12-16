@@ -474,7 +474,15 @@ const server = createServer(async (req, res) => {
       res.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-store" });
       return res.end("self.addEventListener('fetch',e=>{e.respondWith(fetch(e.request))});");
     }
-    if (url.pathname === "/health/movie-night") return json(res, 200, { ready: Boolean(BASE && USERNAME && PASSWORD), app: "movie-night", devStore: devStoreStatus });
+    if (url.pathname === "/health/movie-night") {
+      const statusFile = (path) => { try { return JSON.parse(readFileSync(path, "utf8")); } catch { return null; } };
+      return json(res, 200, {
+        ready: Boolean(BASE && USERNAME && PASSWORD), app: "movie-night", devStore: devStoreStatus,
+        // Wave 1A live proof surfaces (written by sibling Node 2 processes):
+        loungeWatchdog: statusFile(process.env.RESTREAM_WATCHDOG_STATUS_PATH || "/tmp/restream-watchdog-status.json"),
+        loungePersistence: statusFile(process.env.LOUNGE_PERSISTENCE_STATUS_PATH || "/tmp/lounge-persistence-status.json"),
+      });
+    }
     return json(res, 404, { error: "not found" });
   } catch (error) {
     if (!res.headersSent) json(res, 502, { error: String(error?.message || error).slice(0, 200) });
