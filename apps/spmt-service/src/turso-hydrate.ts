@@ -63,7 +63,7 @@ const ident = (value: string) => '"' + value.replaceAll('"', '""') + '"';
 // A cursor page is an index range scan of one page, at any depth. Callers
 // pass a select whose first column is rowid; the helper consumes it as the
 // cursor and hands the full row through.
-const HYDRATE_PAGE_SIZE = 5000;
+const HYDRATE_PAGE_SIZE = 2000; // lean: smaller pages, less heap spike per page on the 896MB node
 // The XP ledger is the one huge scan (182,648 promoted rows), and it is no
 // longer a boot gate. Run inline, the scan kept losing to Hostless's
 // ~15-minute retirement of unready containers: per-request Turso latency
