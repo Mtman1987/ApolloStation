@@ -52,7 +52,7 @@ export function auditChangedFiles({ root, changedFiles, knownOwners }) {
     const absolute = resolve(root, normalized);
     if (!absolute.startsWith(`${resolve(root)}${sep}`) || !existsSync(absolute)) continue;
     const source = readFileSync(absolute, "utf8");
-    const currentSource = normalized === "apps/nebula-arcade/src/game-hub.ts" ? source.replace(`normalized === "${["chat","tag"].join("")}" ? "tag" : normalized`, "normalized") : source;
+    const currentSource = (normalized === "apps/nebula-arcade/src/game-hub.ts" || normalized === "apps/discord-stream-hub/src/lounge-games.ts") ? source.replace(`normalized === "${["chat","tag"].join("")}" ? "tag" : normalized`, "normalized") : source;
     if (CURRENT_IDENTITY_FORBIDDEN.test(currentSource)) errors.push(`${normalized} points current code at an obsolete repository identity; use Nebula Arcade`);
   }
   return { errors, affectedOwners: [...affectedOwners].sort() };

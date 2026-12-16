@@ -15,6 +15,7 @@ import { DshLoungeStella } from "./lounge-stella.js";
 import type { LoungeChatCommandV1, LoungeCommandResultV1 } from "./lounge-media-lanes.js";
 import { DshLoungeMoneyEvents } from "./lounge-money-events.js";
 import type { LoungeMoneyEventCardV1 } from "./lounge-money-events.js";
+import { DshLoungePresenceService } from "./lounge-presence.js";
 
 export class DshLoungeOverlayWeb {
   private readonly db: DatabaseSync;
@@ -25,17 +26,22 @@ export class DshLoungeOverlayWeb {
   private readonly games: DshLoungeGames;
   private readonly money: DshLoungeMoneyEvents;
   private readonly stella: DshLoungeStella;
+  private readonly presence: DshLoungePresenceService;
   private readonly scheduler = new DshLoungeProgramScheduler();
   constructor(path: string, private readonly now: () => string = () => new Date().toISOString()) {
     this.db = new DatabaseSync(path, { timeout: 5_000 });
     this.db.exec("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS dsh_lounge_broadcast(tenant_id TEXT PRIMARY KEY,started_at TEXT NOT NULL,target_hours REAL NOT NULL) STRICT;");
     this.lounge = new DshLoungeStateStore(path, now); this.host = new DshLoungeHostStore(path, now); this.avatars = new SqliteDshLoungeAvatarStore(path); this.lanes = new DshLoungeMediaLanes({ databasePath: path, now }); this.games = new DshLoungeGames({ databasePath: path, now }); this.money = new DshLoungeMoneyEvents({ databasePath: path, now, onEvent: (tenantId, card) => this.stellaReact(tenantId, card) }); this.stella = new DshLoungeStella({ databasePath: path, now }); wireStellaDelegate(this.lanes, this.games, this.stella);
+    this.presence = new DshLoungePresenceService({ databasePath: path, now, ...(process.env.DISCORD_BOT_TOKEN ? { discordBotToken: process.env.DISCORD_BOT_TOKEN } : {}), ...(process.env.DISCORD_GUILD_ID ? { discordGuildId: process.env.DISCORD_GUILD_ID } : {}), ...(process.env.DSH_SERVICE_SECRET ? { serviceCredential: process.env.DSH_SERVICE_SECRET } : {}) });
+    this.presence.start();
+    this.lanes.setCommandDelegate(async (command) => { const presence = await this.presence.handleIngress(command); if (presence.handled) return presence; const hosted = this.stella.handleCommand(command); return hosted.handled ? hosted : this.games.handleCommand(command); });
   }
-  close() { this.stella.close(); this.money.close(); this.games.close(); this.lanes.close(); this.avatars.close(); this.host.close(); this.lounge.close(); this.db.close(); }
+  close() { this.presence.close(); this.stella.close(); this.money.close(); this.games.close(); this.lanes.close(); this.avatars.close(); this.host.close(); this.lounge.close(); this.db.close(); }
 
   async handle(request: IncomingMessage, response: ServerResponse, url: URL): Promise<boolean> {
     if (request.method === "GET" && url.pathname === "/apps/discord-stream-hub/overlay/lounge") { this.overlay(response, url); return true; }
     if (request.method === "GET" && (url.pathname === "/apps/discord-stream-hub/api/lounge/state" || url.pathname === "/api/discord-stream-hub/lounge/state")) { this.state(response, url); return true; }
+    if (request.method === "GET" && (url.pathname === "/apps/discord-stream-hub/api/lounge/presence" || url.pathname === "/api/discord-stream-hub/lounge/presence")) return this.presence.handle(request, response, url);
     if (await this.stella.handleHttp(request, response, url)) return true;
     if (await this.money.handleHttp(request, response, url)) return true;
     if (await this.lanes.handleHttp(request, response, url)) return true;
@@ -52,7 +58,7 @@ export class DshLoungeOverlayWeb {
   private state(response: ServerResponse, url: URL) {
     try {
       const tenantId = tenant(url), state = this.lounge.view(tenantId), host = this.host.view(tenantId), avatar = this.avatars.get(tenantId), broadcast = this.broadcast(tenantId), clock = dshLoungeBroadcastClock(broadcast.startedAt, this.now(), broadcast.targetHours), program = this.scheduler.select(state, this.now(), clock);
-      sendJson(response, 200, { schemaVersion: 1, twitchLogin: "spacemountainlive", state, host, avatar: avatar ?? null, broadcast: clock, program, media: mediaView(this.lanes, tenantId), games: gamesView(this.games, tenantId), money: moneyView(this.money, tenantId), stella: stellaView(this.stella, tenantId) });
+      sendJson(response, 200, { schemaVersion: 1, twitchLogin: "spacemountainlive", state, host, avatar: avatar ?? null, broadcast: clock, program, media: mediaView(this.lanes, tenantId), games: gamesView(this.games, tenantId), money: moneyView(this.money, tenantId), stella: stellaView(this.stella, tenantId), presence: presenceView(this.presence) });
     } catch (error) { sendJson(response, 400, { error: safe(error) }); }
   }
 
@@ -78,19 +84,21 @@ export class AsyncDshLoungeOverlayWeb {
   constructor(options:{databasePath?:string;mode?:"sqlite"|"turso";url?:string;authToken?:string;now?:()=>string}={}){
     this.now=options.now??(()=>new Date().toISOString());
     this.records=createAsyncJsonRecordStore({service:"discord-stream-hub",...(options.databasePath?{databasePath:options.databasePath}:{}),...(options.mode?{mode:options.mode}:{}),...(options.url?{url:options.url}:{}),...(options.authToken?{authToken:options.authToken}:{})});
-    const gamesDb=options.databasePath??process.env.LOUNGE_MEDIA_LANES_DB??"/tmp/apollo-lounge-media-lanes.db";this.lanes=new DshLoungeMediaLanes({databasePath:gamesDb,now:this.now});this.games=new DshLoungeGames({databasePath:gamesDb,now:this.now});this.money=new DshLoungeMoneyEvents({databasePath:gamesDb,now:this.now,onEvent:(tenantId,card)=>{void this.stellaReact(tenantId,card).catch(()=>undefined);}});this.stella=new DshLoungeStella({databasePath:gamesDb,now:this.now});wireStellaDelegate(this.lanes,this.games,this.stella);
+    const gamesDb=options.databasePath??process.env.LOUNGE_MEDIA_LANES_DB??"/tmp/apollo-lounge-media-lanes.db";this.lanes=new DshLoungeMediaLanes({databasePath:gamesDb,now:this.now});this.games=new DshLoungeGames({databasePath:gamesDb,now:this.now});this.money=new DshLoungeMoneyEvents({databasePath:gamesDb,now:this.now,onEvent:(tenantId,card)=>{void this.stellaReact(tenantId,card).catch(()=>undefined);}});this.stella=new DshLoungeStella({databasePath:gamesDb,now:this.now});wireStellaDelegate(this.lanes,this.games,this.stella);this.presence=new DshLoungePresenceService({databasePath:gamesDb,now:this.now,writerEnabled:options.mode!=="turso",...(process.env.DISCORD_BOT_TOKEN?{discordBotToken:process.env.DISCORD_BOT_TOKEN}:{}),...(process.env.DISCORD_GUILD_ID?{discordGuildId:process.env.DISCORD_GUILD_ID}:{}),...(process.env.DSH_SERVICE_SECRET?{serviceCredential:process.env.DSH_SERVICE_SECRET}:{})});this.presence.start();this.lanes.setCommandDelegate(async(command)=>{const presence=await this.presence.handleIngress(command);if(presence.handled)return presence;const hosted=this.stella.handleCommand(command);return hosted.handled?hosted:this.games.handleCommand(command);});
   }
   private readonly lanes:DshLoungeMediaLanes;
   private readonly games:DshLoungeGames;
   private readonly money:DshLoungeMoneyEvents;
   private readonly stella:DshLoungeStella;
+  private readonly presence:DshLoungePresenceService;
   private readonly now:()=>string;
   initialize(){return this.records.initialize();}
   health(){return this.records.health();}
-  close(){this.stella.close();this.money.close();this.games.close();this.lanes.close();return this.records.close();}
+  close(){this.presence.close();this.stella.close();this.money.close();this.games.close();this.lanes.close();return this.records.close();}
   async handle(request:IncomingMessage,response:ServerResponse,url:URL):Promise<boolean>{
     if(request.method==="GET"&&url.pathname==="/apps/discord-stream-hub/overlay/lounge"){this.overlay(response,url);return true;}
     if(request.method==="GET"&&(url.pathname==="/apps/discord-stream-hub/api/lounge/state"||url.pathname==="/api/discord-stream-hub/lounge/state")){await this.state(response,url);return true;}
+    if(request.method==="GET"&&(url.pathname==="/apps/discord-stream-hub/api/lounge/presence"||url.pathname==="/api/discord-stream-hub/lounge/presence"))return this.presence.handle(request,response,url);
     if(await this.stella.handleHttp(request,response,url))return true;
     if(await this.money.handleHttp(request,response,url))return true;
     if(await this.lanes.handleHttp(request,response,url))return true;
@@ -122,13 +130,18 @@ export class AsyncDshLoungeOverlayWeb {
         await tx.put("lounge-broadcast",tenantId,"current",value);return value;
       });
       const clock=dshLoungeBroadcastClock(broadcast.startedAt,this.now(),broadcast.targetHours),program=this.scheduler.select(state,this.now(),clock);
-      sendJson(response,200,{schemaVersion:1,twitchLogin:"spacemountainlive",state,host,avatar:avatar??null,broadcast:clock,program,media:mediaView(this.lanes,tenantId),games:gamesView(this.games,tenantId),money:moneyView(this.money,tenantId),stella:stellaView(this.stella,tenantId)});
+      sendJson(response,200,{schemaVersion:1,twitchLogin:"spacemountainlive",state,host,avatar:avatar??null,broadcast:clock,program,media:mediaView(this.lanes,tenantId),games:gamesView(this.games,tenantId),money:moneyView(this.money,tenantId),stella:stellaView(this.stella,tenantId),presence:presenceView(this.presence)});
     }catch(error){sendJson(response,400,{error:safe(error)});}
   }
   private readonly scheduler=new DshLoungeProgramScheduler();
 }
 function defaultLoungeState(tenantId:string,now:string):DshLoungeStateV1{return{schemaVersion:1,tenantId,twitchLogin:"spacemountainlive",mode:"lounge",headline:"SpaceMountainLive Lounge",features:[],pileIds:[],raidReturnPending:false,updatedAt:now};}
 function defaultLoungeHost(tenantId:string,now:string):DshLoungeHostStateV1{return{schemaVersion:1,tenantId,host:"stella",persistent:"idle",gestureNonce:0,speaking:false,updatedAt:now};}
+
+/** Presence degrades to null: the overlay keeps its placeholder cards. */
+function presenceView(presence: DshLoungePresenceService) {
+  try { const s = presence.summary(); return { gatewayReady: s.gatewayReady, reducedIntents: s.reducedIntents, lastSyncAt: s.lastSyncAt, discordOnline: s.discordOnline, liveCreators: s.liveCreators, checkins: s.checkins }; } catch { return null; }
+}
 
 /** Media lanes degrade to null: the overlay keeps its placeholder cards. */
 function mediaView(lanes: DshLoungeMediaLanes, tenantId: string) {

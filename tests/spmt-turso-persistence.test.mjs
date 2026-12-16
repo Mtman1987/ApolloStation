@@ -288,10 +288,19 @@ test("turso sync pages large local tables instead of materializing them", async 
     for (let i = 0; i < TOTAL; i++) {
       authority.appendXp({ id: `xp_bulk_${i}`, tenantId: "tenant_bulk", userId: "user_bulk", delta: 1, sourceAppId: "spmt", reason: "bulk", idempotencyKey: `xp_bulk_key_${i}`, createdAt: NOW });
     }
-    const syncReport = await syncSpmtToTurso({ databasePath, fetchImpl: fake.fetchImpl });
-    assert.equal(syncReport.tables.spmt_xp_ledger.error, undefined);
-    assert.equal(syncReport.tables.spmt_xp_ledger.local, TOTAL);
-    assert.equal(syncReport.tables.spmt_xp_ledger.written, TOTAL);
+    // Lean cap (2026-12-16): each sync cycle drains at most 500 dirty rows
+    // so a fresh boot cannot heap-OOM spmt-service; repeated cycles drain
+    // the whole table in bounded pages.
+    let writtenTotal = 0;
+    for (let cycle = 0; cycle < 20; cycle++) {
+      const syncReport = await syncSpmtToTurso({ databasePath, fetchImpl: fake.fetchImpl });
+      assert.equal(syncReport.tables.spmt_xp_ledger.error, undefined);
+      assert.ok(syncReport.tables.spmt_xp_ledger.local <= 500, "each cycle loads a bounded dirty page");
+      assert.ok(syncReport.tables.spmt_xp_ledger.written <= 500);
+      writtenTotal += syncReport.tables.spmt_xp_ledger.written;
+      if (syncReport.tables.spmt_xp_ledger.pending === 0) break;
+    }
+    assert.equal(writtenTotal, TOTAL);
     assert.equal(fake.tables.get("spmt_xp_ledger").rows.size, TOTAL);
   } finally {
     authority?.close(); platform?.close();
@@ -393,10 +402,15 @@ test("turso hydrate retries a failed page fetch instead of aborting the boot", a
     assert.equal(hydrateReport.tables.spmt_xp_ledger.remote, TOTAL);
     assert.equal(hydrateReport.tables.spmt_xp_ledger.inserted, TOTAL);
     assert.equal(authority.listXp("tenant_bulk", "user_bulk").length, TOTAL);
-    const syncReport = await syncSpmtToTurso({ databasePath, fetchImpl: fake.fetchImpl });
-    assert.equal(syncReport.tables.spmt_xp_ledger.error, undefined);
-    assert.equal(syncReport.tables.spmt_xp_ledger.written, 0, "background-hydrated XP rows are already durable remotely");
-    assert.equal(syncReport.tables.spmt_xp_ledger.pending, 0);
+    // Reconcile drains in bounded 500-row cycles (lean cap); hydrated rows
+    // are identical remotely, so no cycle ever writes them back.
+    for (let cycle = 0; cycle < 20; cycle++) {
+      const syncReport = await syncSpmtToTurso({ databasePath, fetchImpl: fake.fetchImpl });
+      assert.equal(syncReport.tables.spmt_xp_ledger.error, undefined);
+      assert.equal(syncReport.tables.spmt_xp_ledger.written, 0, "background-hydrated XP rows are already durable remotely");
+      if (syncReport.tables.spmt_xp_ledger.pending === 0) break;
+      assert.ok(cycle < 19, "reconcile must drain to zero pending");
+    }
   } finally {
     authority?.close(); platform?.close();
     if (previousUrl === undefined) delete process.env.TURSO_DATABASE_URL; else process.env.TURSO_DATABASE_URL = previousUrl;
