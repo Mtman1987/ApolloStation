@@ -47,6 +47,7 @@ export * from "./lounge-host.js";
 export * from "./lounge-program.js";
 export * from "./lounge-overlay.js";
 export * from "./lounge-media-lanes.js";
+export * from "./lounge-stella.js";
 export * from "./lounge-games.js";
 export * from "./lounge-money-events.js";
 export const DISCORD_ANNOUNCEMENT_REQUESTED="dsh.discord.announcement.requested.v1";

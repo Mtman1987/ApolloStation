@@ -227,6 +227,13 @@ export class DshLoungeMediaLanes {
     this.commandDelegate = delegate;
   }
 
+  private commandObserver: ((command: LoungeChatCommandV1, result: LoungeCommandResultV1) => void) | null = null;
+
+  /** Stella hosting reactions observe media-lane successes (Wave 3, gap #3). */
+  setCommandObserver(observer: (command: LoungeChatCommandV1, result: LoungeCommandResultV1) => void) {
+    this.commandObserver = observer;
+  }
+
   constructor(options: DshLoungeMediaLanesOptions = {}) {
     this.now = options.now ?? (() => new Date().toISOString());
     this.voteThreshold = Math.max(1, Math.min(25, options.voteThreshold ?? envInt("LOUNGE_VOTEBUMP_THRESHOLD", 3)));
@@ -480,6 +487,7 @@ export class DshLoungeMediaLanes {
       const command = normalizeIngressBody(body);
       if (!command) { sendJson(response, 400, { error: "invalid_command_payload" }); return true; }
       const result = this.handleCommand(command);
+      try { this.commandObserver?.(command, result); } catch { /* observers never break ingress */ }
       if (!result.handled && this.commandDelegate) {
         const delegated = await this.commandDelegate(command);
         if (delegated.handled) {
