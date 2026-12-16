@@ -123,14 +123,14 @@ export const LOUNGE_COMMAND_DIRECTORY: ReadonlyArray<{ category: string; command
   { category: "3 Points/XP", commands: ["!points", "!checkin", "!givepoints @user <amount>", "!stealpoints @user <amount>", "!pleader", "!xpleader"] },
   { category: "4 Gamble/Raffle", commands: ["!gamble <amount|all>", "!roll <amount>", "!double", "!coinflip [heads|tails] [amount]", "!tickets [count]", "!raffle"] },
   { category: "6 Pokémon", commands: ["!pack", "!collection", "!show <card>", "!deck [3 cards]", "!trade @user <card> for <card>", "!battle @user"] },
-  { category: "7 Media/Discord", commands: ["!sr <YouTube link>", "!queue", "!skip", "!votebump <login>", "!wr <title>", "!online", "!say <text>", "!img <prompt>", "Stella, open a pack"] },
+  { category: "7 Media/Discord", commands: ["!sr <YouTube link>", "!queue", "!skip", "!votebump <login>", "!wr <title>", "!online", "!raidpile join|leave|next", "!raidtrain", "!so <login>", "!partner/!crew/!mod check-in", "!say <text>", "!img <prompt>", "Stella, open a pack"] },
   { category: "8 Mod/Admin", commands: ["!addpoints @user <amount>", "!setpoints @user <amount>", "!raffleopen [prize]", "!raffledraw", "!raffleclose", "!mode <name> <on|off>", "!brb", "!back", "!clearpoints @user"] },
 ];
 
 const MOD_COMMANDS = new Set(["addpoints", "setpoints", "clearpoints", "raffleopen", "raffledraw", "raffleclose", "mode", "brb", "back"]);
 const MUTATING = new Set(["checkin", "givepoints", "stealpoints", "gamble", "gambel", "roll", "double", "coinflip", "tickets", ...LOUNGE_POKEMON_MUTATING, ...MOD_COMMANDS]);
 /** Media-lane commands owned by Node 1 DSH ingress; forwarded, never duplicated here. */
-export const LOUNGE_MEDIA_COMMANDS = new Set(["sr", "songrequest", "queue", "nowplaying", "np", "skip", "next", "clearqueue", "votebump", "bump", "spotlight", "wr", "watchrequest", "moviequeue", "wrqueue", "wrskip", "wrclear", "say", "img", "hush", "stella"]);
+export const LOUNGE_MEDIA_COMMANDS = new Set(["sr", "songrequest", "queue", "nowplaying", "np", "skip", "next", "clearqueue", "votebump", "bump", "spotlight", "wr", "watchrequest", "moviequeue", "wrqueue", "wrskip", "wrclear", "say", "img", "hush", "stella", "raidpile", "raidtrain", "so", "shoutout", "partner", "crew", "mod"]);
 
 export function parseLoungeCommand(text: string): { command: string; args: string[] } | undefined {
   const match = /^!([a-z][a-z0-9_]*)\b[ \t]*(.*)$/i.exec(text.trim());
@@ -284,7 +284,7 @@ export class LoungeCommandTable {
     } else if (command === "online") {
       const lurking = Object.values(state.lurkers).map((l) => l.name);
       reply = lurking.length
-        ? `Hanging out in the Lounge: ${lurking.slice(0, 10).join(", ")}${lurking.length > 10 ? ` +${lurking.length - 10} more` : ""} (lurkers who checked in with !lurk; full Discord presence rides the ChatTag feed).`
+        ? `Hanging out in the Lounge: ${lurking.slice(0, 10).join(", ")}${lurking.length > 10 ? ` +${lurking.length - 10} more` : ""} (lurkers who checked in with !lurk; full Discord presence rides the presence feed).`
         : "Nobody has !lurk-ed in yet — say !lurk to show on the Lounge presence list.";
     } else if (MOD_COMMANDS.has(command) && !isLoungeMod(message.actor, this.options.modProviderIds)) {
       reply = `@${name}, only mods can use !${command}.`;
