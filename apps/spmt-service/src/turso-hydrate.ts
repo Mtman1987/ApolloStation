@@ -63,7 +63,7 @@ const ident = (value: string) => '"' + value.replaceAll('"', '""') + '"';
 // A cursor page is an index range scan of one page, at any depth. Callers
 // pass a select whose first column is rowid; the helper consumes it as the
 // cursor and hands the full row through.
-const HYDRATE_PAGE_SIZE = 2000; // lean: smaller pages, less heap spike per page on the 896MB node
+const HYDRATE_PAGE_SIZE = 500; // lean: small pages + yield between them; spmt-service heap-OOM looped at 2000-row pages under its 384MB cap (2026-12-16)
 // The XP ledger is the one huge scan (182,648 promoted rows), and it is no
 // longer a boot gate. Run inline, the scan kept losing to Hostless's
 // ~15-minute retirement of unready containers: per-request Turso latency
@@ -120,6 +120,9 @@ async function forEachHydratePage(db: TursoHttpAdapter, select: string, label: s
     const lastRow = page.rows[page.rows.length - 1];
     if (lastRow) lastRowid = Number(lastRow[0] ?? 0);
     for (const row of page.rows) onRow(row);
+    // Yield so request traffic and GC interleave with the fill instead of
+    // the synchronous insert loop monopolizing the event loop and heap.
+    await new Promise((resolve) => setImmediate(resolve));
     // Progress logging: a boot that pages a large table used to log nothing
     // until the whole hydrate finished, so a slow or hung boot was
     // indistinguishable from a dead one in the runtime logs. Speak every

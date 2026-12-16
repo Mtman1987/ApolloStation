@@ -17,7 +17,7 @@ export class SqliteAuthorityStore implements AuthorityStore, AuthStore, ControlS
   constructor(path: string) {
     if (!path) throw new Error("SQLite authority path is required; no in-memory production fallback is allowed");
     this.db = new DatabaseSync(path, { timeout: 5000 });
-    this.db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;");
+    this.db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;");
     this.migrate();
   }
 
