@@ -56,6 +56,11 @@ test('Node 2 sends bare browser app navigations into the Apollo shell and proxie
   assert.equal(isCoreSpmtPath('/v1/overlay/tenant-outputs'), true);
   assert.equal(isCoreSpmtPath('/v1/identity/twitch-bots'), true);
   assert.equal(isCoreSpmtPath('/v1/assistant/streams'), false);
+  assert.equal(isCoreSpmtPath('/v1/commlink/channels'), true);
+  assert.equal(isCoreSpmtPath('/apps/discord-stream-hub/api/control/checkin-members'), true);
+  assert.equal(isCoreSpmtPath('/api/discord-stream-hub/control'), true);
+  assert.equal(isCoreSpmtPath('/assets/product/streamweaver-background.webp'), true);
+  assert.equal(isCoreSpmtPath('/apps/streamweaver/api/control'), false);
   const spmt = createServer((req, res) => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ app: 'spmt', url: req.url })); });
   const stream = createServer((req, res) => { res.end(JSON.stringify({ app: 'streamweaver' })); });
   await Promise.all([new Promise(r => spmt.listen(0, '127.0.0.1', r)), new Promise(r => stream.listen(0, '127.0.0.1', r))]);

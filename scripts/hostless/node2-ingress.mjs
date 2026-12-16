@@ -42,8 +42,16 @@ export function isIdentityPath(path) {
 // Without this they fell through to StreamWeaver and 404'd, so universal
 // settings/theme/workspace controls were dead inside Node 2 apps.
 const CORE_SPMT_PATHS = new Set(['/v1/workspace/profile', '/v1/overlay/tenant-outputs', '/v1/session', '/v1/auth/session/check']);
+// Same-origin lanes StreamWeaver pages call from the Node 2 shell frame that
+// live on Node 1: Commlink (Chat Desk), DiscordStreamHub control (check-in
+// roles/members, Lounge overlay/state) and the shell product assets the app
+// page references. Without these they fell through to StreamWeaver and
+// 404'd ("Unknown StreamWeaver route"), so those pages broke inside the shell.
+const CORE_SPMT_PREFIXES = ['/v1/commlink/', '/apps/discord-stream-hub/', '/api/discord-stream-hub/', '/assets/product/'];
 export function isCoreSpmtPath(path) {
-  return isIdentityPath(path) || CORE_SPMT_PATHS.has(path);
+  return isIdentityPath(path) || CORE_SPMT_PATHS.has(path) ||
+    path === '/v1/commlink' || path === '/apps/discord-stream-hub' || path === '/api/discord-stream-hub' ||
+    CORE_SPMT_PREFIXES.some(prefix => path.startsWith(prefix));
 }
 
 // Apps are showcase surfaces inside the Apollo shell (universal header,
