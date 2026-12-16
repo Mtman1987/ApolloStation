@@ -55,9 +55,10 @@ const STATEMENTS_PER_PIPELINE = 20;
 // Lean cap: syncTable loads every dirty row, its local row and the remote
 // copy into heap at once. At 500k, a fresh boot (182,648 hydrated XP rows all
 // marked dirty by triggers) OOM-killed spmt-service under its 384MB heap cap
-// in a restart loop (2026-12-16). 2,000/cycle drains gradually; identical
+// in a restart loop (2026-12-16). 500/cycle drains gradually without
+// starving request traffic on the shared 0.5 vCPU; identical
 // rows clear without write quota, so the backlog is reads, not writes.
-const MAX_DIRTY_ROWS_PER_TABLE_PER_SYNC = 2_000;
+const MAX_DIRTY_ROWS_PER_TABLE_PER_SYNC = 500;
 
 const env = (name: string) => process.env[name]?.trim() || undefined;
 const dbUrl = () => env("TURSO_DATABASE_URL") || env("SHARED_TURSO_DATABASE_URL");
@@ -192,6 +193,7 @@ async function syncTable(local: DatabaseSync, remote: TursoHttpAdapter, table: M
       deletes.push(marker);
       continue;
     }
+    if (upserts.length % 100 === 99) await new Promise((resolve) => setImmediate(resolve));
     const row = selectLocal.get(...keyValues) as Record<string, unknown> | undefined;
     // A concurrent delete/update changes the marker revision. Leave this
     // marker for the next pass instead of clearing or replaying stale data.
