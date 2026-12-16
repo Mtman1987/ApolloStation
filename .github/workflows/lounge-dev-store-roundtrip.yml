@@ -46,6 +46,12 @@ jobs:
           // Bot-own store: DM with itself. dev-store.mjs refuses to fall back
           // to MT's channel when a user id is explicitly set.
           process.env.DEV_STORE_DISCORD_USER_ID = bot.id;
+          const dm = await fetch("https://discord.com/api/v10/users/@me/channels", {
+            method: "POST",
+            headers: { authorization: `Bot ${token}`, "content-type": "application/json" },
+            body: JSON.stringify({ recipient_id: bot.id }),
+          });
+          console.log("bot-own DM channel open HTTP", dm.status, (await dm.text()).slice(0, 300));
           delete process.env.DEV_STORE_CHANNEL_ID;
 
           const { snapshotLoungeState, restoreLoungeState } =
@@ -61,11 +67,13 @@ jobs:
 
           const files = [{ key: "lounge:roundtrip-probe", path, label: "roundtrip-probe" }];
           const saved = await snapshotLoungeState({ files, force: true });
+          if (saved[0].action === "error") console.error(`::error::snapshot failed: ${saved[0].error}`);
           console.log("snapshot:", JSON.stringify(saved));
           if (saved[0].action !== "saved") process.exit(1);
 
           rmSync(path);
           const restored = await restoreLoungeState({ files });
+          if (restored[0].action === "error") console.error(`::error::restore failed: ${restored[0].error}`);
           console.log("restore:", JSON.stringify(restored));
           if (restored[0].action !== "restored") process.exit(1);
 
