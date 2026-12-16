@@ -321,7 +321,7 @@ export class SupervisedChatGatewayService {
           try { devStore = await import(new URL("../../../scripts/hostless/dev-store.mjs", import.meta.url).href); }
           catch { devStore = { devStoreEnabled: false, devStoreLoad: async () => null, devStoreSave: () => undefined }; }
         }
-        return devStore;
+        return devStore!;
       };
       let memoryState: unknown = null;
       const xpClient = this.streamweaverClient ?? client;
