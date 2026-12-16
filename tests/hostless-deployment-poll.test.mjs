@@ -18,6 +18,28 @@ const base = {
   intervalMs: 10,
 };
 
+test("Hostless deployment polling defaults to a ten-minute cap", async () => {
+  let now = 0;
+  let calls = 0;
+  await assert.rejects(
+    waitForHostlessDeployment({
+      api: "https://api.hostless.cloud/v1",
+      token: "existing-hostless-token",
+      app: "apollo-node-1",
+      deploymentId: "deployment-timeout",
+      now: () => now,
+      sleep: async (milliseconds) => { now += milliseconds; },
+      fetchImpl: async () => {
+        calls += 1;
+        return response({ status: "DEPLOYMENT_IN_PROGRESS" });
+      },
+    }),
+    (error) => error instanceof HostlessDeploymentPollError && /after 600000ms/.test(error.message),
+  );
+  assert.equal(now, 600000);
+  assert.equal(calls, 60);
+});
+
 test("Hostless deployment polling retries transient API errors and confirms the exact deployment", async () => {
   let now = 0;
   let calls = 0;
@@ -87,4 +109,5 @@ test("Hostless release uses API polling when the CLI wait does not confirm a dep
   assert.match(script, /waitForHostlessDeployment\(/);
   assert.match(script, /--timeout", "60"/);
   assert.match(script, /checking the exact deployment through the Hostless API/);
+  assert.match(script, /timeoutMs: 10 \* 60 \* 1000/);
 });

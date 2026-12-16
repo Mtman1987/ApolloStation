@@ -178,6 +178,15 @@ test("Hostless cron endpoint is authenticated and wakes one due task per tick", 
   }
 });
 
+test("Bulletin task cards format scheduled times in the task IANA timezone", async () => {
+  const { bulletinWidgetHtml } = await import("../tools/apollo-bulletin/server.mjs");
+  const html = bulletinWidgetHtml("scheduler");
+  assert.match(html, /Intl\.DateTimeFormat/);
+  assert.match(html, /timeZone:zone/);
+  assert.match(html, /task\.schedule\?\.timeZone/);
+  assert.doesNotMatch(html, /new Date\(t\.nextRunAt\)\.toLocaleString/);
+});
+
 test("Hostless deploy config declares one named Bulletin dispatcher cron", async () => {
   const { readFile } = await import("node:fs/promises");
   const hostless = await readFile(new URL("../hostless.yaml", import.meta.url), "utf8");
@@ -205,12 +214,22 @@ test("Apollo Bulletin proxy requires a signed-in Apollo session for app routes",
     async (url, options) => {
       assert.equal(String(url), "http://127.0.0.1:3000/v1/auth/session/check");
       seenCookie = options.headers.cookie;
-      return new Response(JSON.stringify({ authenticated: true, actorId: "owner-1" }), { status: 200 });
+      return new Response(JSON.stringify({ authenticated: true, platformOwner: true, actorId: "owner-1" }), { status: 200 });
     },
     {},
   );
   assert.equal(seenCookie, "spmt_token=apollo-owner-session");
   assert.equal(allowed.authorized, true, "actor pin is optional until configured");
+  const authenticatedMember = await authorizeBulletinRequest(
+    { headers: { cookie: "spmt_token=member-session" } },
+    "/bulletin/api/tasks",
+    "http://127.0.0.1:3000",
+    async () => new Response(JSON.stringify({ authenticated: true, platformOwner: false, actorId: "member-1" }), { status: 200 }),
+    {},
+  );
+  assert.equal(authenticatedMember.authorized, false, "authenticated non-owners must not access owner task APIs");
+  assert.equal(authenticatedMember.status, 403);
+
   const wrongOwner = await authorizeBulletinRequest(
     { headers: { cookie: "spmt_token=other-session" } },
     "/bulletin/api/tasks",

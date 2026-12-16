@@ -219,6 +219,7 @@ test("signed-out provider recovery verifies the entered username, sets a passwor
       assert.equal(principal.authenticated, true);
       assert.equal(principal.actorId, account.userId);
       assert.deepEqual(principal.tenantIds, [tenantId]);
+      assert.equal(principal.platformOwner, false, "ordinary linked accounts are not platform owners");
       assert.equal(service.data.login(username, password, ["workspace:read"]).profile.userId, account.userId);
 
       const replay = await fetch(browserBase + "/v1/auth/linked-provider-recovery/password", {
