@@ -55,6 +55,16 @@ jobs:
           npm ci --prefer-offline --no-audit --no-fund --no-progress
           node scripts/hostless/build-node.mjs
           npm prune --omit=dev --no-audit --no-fund
+          # Wave 1A #14: restream-control is not an npm workspace, so its
+          # express/playwright deps are absent from the root install and
+          # runtime install on the tiny Node 2 fails. Bundle them here on
+          # Actions (browser binary still provisioned on-node via the
+          # local-browser precedent; no download in this step).
+          if [ "${{ matrix.node }}" = "node2" ]; then
+            PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=true npm install --omit=dev --no-audit --no-fund --prefix services/restream-control
+            test -d services/restream-control/node_modules/express
+            test -d services/restream-control/node_modules/playwright
+          fi
       - name: Pack prebuilt folder
         if: inputs.node == 'both' || inputs.node == matrix.node
         run: |
