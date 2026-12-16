@@ -252,6 +252,19 @@ if (role === "node2") {
   const writeWatchdogStatus = (status) => {
     try { writeFileSync(process.env.RESTREAM_WATCHDOG_STATUS_PATH || "/tmp/restream-watchdog-status.json", JSON.stringify(status)); } catch {}
   };
+  // Monitor mode needs no browser/credentials: when the full control
+  // service cannot run on this node, arm the observe-only monitor instead
+  // of leaving the Lounge unwatched. Active mode never falls back silently.
+  const armMonitorFallback = (reason) => {
+    // Only arm the always-on monitor on a provisioned node (control
+    // credential present); unprovisioned boots just record the deferral.
+    if (process.env.RESTREAM_WATCHDOG_MODE === "active" || !process.env.RESTREAM_CONTROL_CREDENTIAL?.trim()) {
+      writeWatchdogStatus({ mode: "active", state: "deferred", reason, checkedAt: new Date().toISOString() });
+      return;
+    }
+    console.warn("[restream-control] arming browser-free watchdog monitor instead: " + reason);
+    node2.push(["scripts/hostless/lounge-watchdog-monitor.mjs", { LOUNGE_WATCHDOG_MONITOR: "1" }, { restartOnExit: true, nodeArgs: ["--max-old-space-size=64"] }]);
+  };
   const restreamControlCredential = process.env.RESTREAM_CONTROL_CREDENTIAL?.trim();
   const restreamLoginConfigured = Boolean(process.env.RESTREAM_EMAIL?.trim() && process.env.RESTREAM_PASSWORD);
   if (restreamControlCredential && restreamControlCredential.length >= 32 && restreamLoginConfigured) {
@@ -299,14 +312,14 @@ if (role === "node2") {
     } else {
       const reason = !restreamDepsReady ? "service dependencies could not be installed" : "no Chromium executable could be provisioned";
       console.warn("[restream-control] Lounge broadcast controller deferred: " + reason + ".");
-      writeWatchdogStatus({ mode: "monitor", state: "deferred", reason, checkedAt: new Date().toISOString() });
+      armMonitorFallback(reason);
     }
   } else {
     const reason = !restreamControlCredential ? "RESTREAM_CONTROL_CREDENTIAL not provisioned on Node 2"
       : restreamControlCredential.length < 32 ? "RESTREAM_CONTROL_CREDENTIAL shorter than 32 characters"
       : "RESTREAM_EMAIL/RESTREAM_PASSWORD not provisioned on Node 2";
     console.warn("[restream-control] Lounge broadcast controller deferred: " + reason + ".");
-    writeWatchdogStatus({ mode: "monitor", state: "deferred", reason, checkedAt: new Date().toISOString() });
+    armMonitorFallback(reason);
   }
 }
 
