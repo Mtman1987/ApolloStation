@@ -171,11 +171,14 @@ test("Hostless recovery release keeps bounded polling, parallelizes independent 
   assert.ok(script.includes('event?.type === "deployment"'));
   assert.ok(script.includes("isHostlessDeploymentSuccessful(finalStatus)"));
   assert.ok(!script.includes("const deadline = Date.now() + 10 * 60 * 1000;"));
-  assert.ok(release.includes("timeout-minutes: 22"));
-  assert.ok(release.includes("max-parallel: 2"));
-  assert.ok(release.includes("fail-fast: false"));
-  assert.ok(release.includes("group: apollo-hostless-${{ matrix.node }}"));
-  assert.ok(!release.includes("group: apollo-hostless-release-${{ github.event_name"));
+  // Folder deploy is the default deploy path (MT, 2026-12-16): the release
+  // workflow gates + detects, then calls the reusable folder deploy.
+  const folder = readFileSync(new URL("../.github/workflows/hostless-folder-deploy.yml", import.meta.url), "utf8");
+  assert.ok(release.includes("uses: ./.github/workflows/hostless-folder-deploy.yml"));
+  assert.ok(release.includes("group: apollo-hostless-release-${{ github.ref }}"));
+  assert.ok(folder.includes("workflow_call:"));
+  assert.ok(folder.includes("group: apollo-hostless-folder-deploy"));
+  assert.ok(folder.includes("fail-fast: false"));
   assert.ok(diagnostics.includes("apollo-recovery-start"));
   assert.ok(diagnostics.includes("/v1/auth/linked-provider-recovery/start?provider=$provider"));
   assert.ok(diagnostics.includes("callbackHost="));
@@ -257,7 +260,8 @@ test("Node 1 disables optional Stellar Chat when its existing worker credential 
   assert.match(startNode, /Optional Stellar Chat disabled because STELLAR_WORKER_CREDENTIAL is not configured/);
 
   const release = readFileSync(new URL("../.github/workflows/hostless-three-node-deploy.yml", import.meta.url), "utf8");
-  assert.match(release, /APOLLO_RUNTIME_NODE1_SPMT_STELLAR_CHAT_ENABLED: \$\{\{ matrix\.node == 'node1' && secrets\.STELLAR_WORKER_CREDENTIAL && '1' \|\| '' \}\}/);
+  // Runtime env is Hostless-authoritative under folder deploy; release no longer syncs it.
+  assert.doesNotMatch(release, /APOLLO_RUNTIME_NODE1_SPMT_STELLAR_CHAT_ENABLED:/);
 });
 
 
