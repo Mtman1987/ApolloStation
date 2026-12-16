@@ -249,6 +249,9 @@ if (process.env.HEARMEOUT_ENABLED !== "0") {
 // No local preview rendering is started: Restream renders the OverlayBay
 // browser source on its own servers.
 if (role === "node2") {
+  const writeWatchdogStatus = (status) => {
+    try { writeFileSync(process.env.RESTREAM_WATCHDOG_STATUS_PATH || "/tmp/restream-watchdog-status.json", JSON.stringify(status)); } catch {}
+  };
   const restreamControlCredential = process.env.RESTREAM_CONTROL_CREDENTIAL?.trim();
   const restreamLoginConfigured = Boolean(process.env.RESTREAM_EMAIL?.trim() && process.env.RESTREAM_PASSWORD);
   if (restreamControlCredential && restreamControlCredential.length >= 32 && restreamLoginConfigured) {
@@ -294,10 +297,16 @@ if (role === "node2") {
       }]);
       console.info("[restream-control] Lounge broadcast controller and watchdog configured on Node 2 (loopback only; watchdog " + watchdogMode + "; automation " + (process.env.RESTREAM_AUTOMATION_ENABLED === "true" ? "enabled" : "disabled") + ").");
     } else {
-      console.warn("[restream-control] Lounge broadcast controller deferred: " + (!restreamDepsReady ? "service dependencies could not be installed" : "no Chromium executable could be provisioned") + ".");
+      const reason = !restreamDepsReady ? "service dependencies could not be installed" : "no Chromium executable could be provisioned";
+      console.warn("[restream-control] Lounge broadcast controller deferred: " + reason + ".");
+      writeWatchdogStatus({ mode: "monitor", state: "deferred", reason, checkedAt: new Date().toISOString() });
     }
   } else {
-    console.warn("[restream-control] Lounge broadcast controller deferred: requires RESTREAM_CONTROL_CREDENTIAL (32+ characters) and the vaulted RESTREAM_EMAIL/RESTREAM_PASSWORD secrets.");
+    const reason = !restreamControlCredential ? "RESTREAM_CONTROL_CREDENTIAL not provisioned on Node 2"
+      : restreamControlCredential.length < 32 ? "RESTREAM_CONTROL_CREDENTIAL shorter than 32 characters"
+      : "RESTREAM_EMAIL/RESTREAM_PASSWORD not provisioned on Node 2";
+    console.warn("[restream-control] Lounge broadcast controller deferred: " + reason + ".");
+    writeWatchdogStatus({ mode: "monitor", state: "deferred", reason, checkedAt: new Date().toISOString() });
   }
 }
 
