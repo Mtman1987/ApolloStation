@@ -28,9 +28,9 @@ export function createNebulaArcadeLiveHost(options:{databasePath:string;tenantId
  const server=createServer(async(request,response)=>{try{
   const url=new URL(request.url||'/','http://nebula.local');
   if(request.method==='GET'&&(url.pathname==='/mosaic'||url.pathname==='/mosaic-overlay')){
-    const channel=String(url.searchParams.get('channel')||options.channelId).trim();
-    if(!mosaicChannels.has(channel)){response.writeHead(404,{'content-type':'application/json','cache-control':'no-store'});response.end(JSON.stringify({error:'not_found'}));return;}
-    response.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store'});
+    let channel=String(url.searchParams.get('channel')||options.channelId).trim();
+    if(!mosaicChannels.has(channel))channel=[...mosaicChannels][0]||channel;
+    response.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store','access-control-allow-origin':'*'});
     response.end(renderNebulaMosaicOverlay(channel));return;
   }
   if(request.method==='GET'&&url.pathname==='/assets/nebula-arcade/mosaic-overlay.js'){
@@ -40,7 +40,7 @@ export function createNebulaArcadeLiveHost(options:{databasePath:string;tenantId
   if(request.method==='GET'&&url.pathname==='/v1/nebula/mosaic/snapshot'){
     const channel=String(url.searchParams.get('channel')||options.channelId).trim();
     if(!mosaicChannels.has(channel)){response.writeHead(404,{'content-type':'application/json','cache-control':'no-store'});response.end(JSON.stringify({error:'not_found'}));return;}
-    response.writeHead(200,{'content-type':'application/json; charset=utf-8','cache-control':'no-store'});
+    response.writeHead(200,{'content-type':'application/json; charset=utf-8','cache-control':'no-store','access-control-allow-origin':'*'});
     response.end(JSON.stringify(await mosaic.snapshot(options.tenantId,channel)));return;
   }
   // Lounge command forwarding (Wave 2A): Node 1's lounge-games lane posts

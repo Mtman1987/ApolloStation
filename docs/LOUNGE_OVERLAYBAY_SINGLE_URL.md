@@ -60,3 +60,21 @@ scene layer (extra sources, frame) but is one more hop; switching is a
 product call plus a visible reload, so it stays MT's click. Until then
 the Lounge scene preset is ready in the editor and the grant path above
 is the whole remaining staircase.
+
+## Update 2026-12-16 evening — pipeline aligned to OverlayBay frontend
+
+MT correction: the 24/7 Channel OverlayBay scene is the canonical
+frontend; the Lounge overlay must not duplicate it. Now:
+
+- The Lounge page serves each region as an OverlayBay widget panel:
+  `…/overlay/lounge?tenant=spacemountainlive&panel=main|now|music|chat|creator0|creator1|tag|athena`.
+- **24/7 channel** and **Lounge scene** presets both create the populated
+  scene: starfield + neon frame + panel widgets fitted to the broadcast
+  slots + Athena avatar overlapping the main stage. No blank panels.
+- Direct overlay URL (current Restream source) keeps serving the same
+  panels composed fullscreen, so the stream never breaks; switching
+  Restream to the Public scene URL (steps above) makes the editable
+  OverlayBay scene literally what's live — future users edit the same
+  scene composition.
+- On-screen avatar is Athena (stand-in clips, chroma-keyed green→alpha);
+  Stella GIFs don't exist yet.

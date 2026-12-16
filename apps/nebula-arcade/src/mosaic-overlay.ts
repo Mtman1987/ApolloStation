@@ -72,6 +72,7 @@ export const NEBULA_MOSAIC_OVERLAY_JS = String.raw`(() => {
       render(await response.json());
     } catch (_) { status.textContent = "Waiting for Mosaic state"; }
   }
+  try{window.parent.postMessage({type:'nebula-mosaic-ready'},'*')}catch(_){}
   refresh();
   setInterval(refresh,1500);
 })();`;

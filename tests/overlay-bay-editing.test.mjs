@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createBroadcastOverlayScene,createLoungeOverlayScene,loungeOverlayRendererUrl,createOverlayScene,createOverlaySource,fitOverlaySourceToBroadcastSlot,mergeOverlaySceneEdits} from '../apps/spacemountain/dist/overlay-scenes.js';
+import {createBroadcastOverlayScene,createLoungeOverlayScene,loungeOverlayRendererUrl,loungePanelRendererUrl,createOverlayScene,createOverlaySource,fitOverlaySourceToBroadcastSlot,mergeOverlaySceneEdits} from '../apps/spacemountain/dist/overlay-scenes.js';
 import {OverlayBayParityController} from '../apps/spacemountain/dist/overlay-bay-ui.js';
 const root={querySelector(){return null},querySelectorAll(){return []}};
 function fixture(){const scene=createOverlayScene('Personal'),alert={...createOverlaySource('alert','Alerts'),id:'alerts',x:0,y:0,width:25,height:25},chat={...createOverlaySource('widget','Chat'),id:'chat',x:70,y:0,width:25,height:25,zIndex:1};scene.sources=[alert,chat];return{scene,alert,chat,snapshot:{tenantId:'tenant-a',workspace:{revision:1,activePersonalOverlaySceneId:scene.id,activePublicOverlaySceneId:scene.id,overlayScenes:[scene]},apps:[],session:{scopes:['workspace:write','overlay:outputs:write']}}};}
@@ -38,13 +38,20 @@ test('24/7 channel preset layers a looping starfield under a transparent frame',
  assert.deepEqual({x:activity.x,y:activity.y,width:activity.width,height:activity.height,slot:activity.config.layoutSlot},{x:75.5,y:44,width:22,height:49,slot:'activity'});
 });
 
-test('Lounge scene preset composes the fullscreen Lounge widget for one browser-source URL',()=>{
+test('Lounge scene preset is the populated 24/7 Channel composition of Lounge panels',()=>{
  const scene=createLoungeOverlayScene('https://apollo-node-1.hostless.app','spacemountainlive','Lounge','2026-12-16T19:00:00.000Z');
- assert.equal(scene.name,'Lounge');assert.deepEqual(scene.sources.map(source=>source.kind),['widget','frame']);
- const lounge=scene.sources[0];
- assert.deepEqual({x:lounge.x,y:lounge.y,width:lounge.width,height:lounge.height},{x:0,y:0,width:100,height:100});
- assert.equal(lounge.config.appId,'discord-stream-hub');assert.equal(lounge.config.widgetId,'lounge');
- assert.equal(lounge.config.rendererUrl,'https://apollo-node-1.hostless.app/apps/discord-stream-hub/overlay/lounge?tenant=spacemountainlive');
- assert.equal(loungeOverlayRendererUrl('https://apollo-node-1.hostless.app'),lounge.config.rendererUrl);
+ assert.equal(scene.name,'Lounge');assert.equal(scene.canvasWidth,1920);
+ const kinds=scene.sources.map(source=>source.kind);
+ assert.equal(kinds[0],'video');assert.equal(kinds[kinds.length-1],'frame');
+ const widgets=scene.sources.filter(source=>source.kind==='widget');
+ assert.deepEqual(widgets.map(w=>w.config.panel),['main','now','music','chat','tag','creator0','creator1','athena']);
+ for(const w of widgets){assert.equal(w.config.appId,'discord-stream-hub');assert.match(w.config.rendererUrl,/panel=/);}
+ const main=widgets[0];
+ assert.deepEqual({x:main.x,y:main.y,width:main.width,height:main.height},{x:2.5,y:4.5,width:69.5,height:67});
+ assert.equal(main.config.rendererUrl,'https://apollo-node-1.hostless.app/apps/discord-stream-hub/overlay/lounge?tenant=spacemountainlive&panel=main');
+ assert.equal(loungePanelRendererUrl('https://apollo-node-1.hostless.app','spacemountainlive','athena'),widgets[7].config.rendererUrl);
+ assert.equal(loungeOverlayRendererUrl('https://apollo-node-1.hostless.app'),'https://apollo-node-1.hostless.app/apps/discord-stream-hub/overlay/lounge?tenant=spacemountainlive');
  assert.throws(()=>loungeOverlayRendererUrl('ftp://example.invalid'));
+ const broadcast=createBroadcastOverlayScene('24/7 Channel','2026-12-16T19:00:00.000Z',{origin:'https://apollo-node-1.hostless.app',tenantId:'spacemountainlive'});
+ assert.equal(broadcast.sources.filter(source=>source.kind==='widget').length,8);
 });

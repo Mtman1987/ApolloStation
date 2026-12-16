@@ -16,7 +16,29 @@ const KINDS=new Set<string>(OVERLAY_SOURCE_KINDS),MAX_SOURCES=128,MAX_SCENES=32;
 export function overlaySceneWidgetId(sceneId:string){return`scene:${id(sceneId,"sceneId")}`;}
 export function createOverlayScene(name="Stream Overlay",now=new Date().toISOString()):OverlaySceneV1{return{schemaVersion:1,id:`scene-${crypto.randomUUID()}`,name:text(name,"scene name",100),canvasWidth:1920,canvasHeight:1080,sources:[],createdAt:iso(now),updatedAt:iso(now)};}
 export function createOverlaySource(kind:OverlaySourceKindV1,name=sourceLabel(kind)):OverlaySceneSourceV1{if(!KINDS.has(kind))throw new Error("Overlay source kind is invalid");return{schemaVersion:1,id:`source-${crypto.randomUUID()}`,name:text(name,"source name",100),kind,x:10,y:10,width:40,height:30,zIndex:0,visible:true,locked:false,opacity:1,interactive:false,parallax:0,config:{}};}
-export function createBroadcastOverlayScene(name="24/7 Channel",now=new Date().toISOString()):OverlaySceneV1{const scene=createOverlayScene(name,now),stars=createOverlaySource("video","Starfield"),frame=createOverlaySource("frame","Neon broadcast frame");Object.assign(stars,{x:0,y:0,width:100,height:100,zIndex:0,locked:true,config:{url:"/assets/overlay-bay/starfield-pingpong.mp4",fit:"cover",loop:true,muted:true}});Object.assign(frame,{x:0,y:0,width:100,height:100,zIndex:1,locked:true,config:{preset:"broadcast-v1",accent:"#21e6ff",secondary:"#7557ff"}});scene.sources=[stars,frame];return scene;}
+export const LOUNGE_PANEL_WIDGETS = [
+  {panel:"main",name:"Lounge main stage",slot:"main"},
+  {panel:"now",name:"Lounge now streaming",slot:"alerts"},
+  {panel:"music",name:"Lounge music lane",slot:"media"},
+  {panel:"chat",name:"Space Mountain chat / Top 5",slot:"activity"},
+  {panel:"tag",name:"ChatTag stats",slot:"stats"},
+  {panel:"creator0",name:"Live creator card 1",slot:"shoutouts"},
+  {panel:"creator1",name:"Live creator card 2",slot:"games"},
+] as const;
+export function loungePanelRendererUrl(origin:string,tenantId:string,panel:string){const base=new URL(origin);if(!["https:","http:"].includes(base.protocol)||base.username||base.password)throw new Error("Lounge overlay origin is invalid");return new URL(`/apps/discord-stream-hub/overlay/lounge?tenant=${encodeURIComponent(id(tenantId,"tenantId"))}&panel=${encodeURIComponent(id(panel,"panel"))}`,base).toString();}
+/**
+ * 24/7 Channel = MT's canonical OverlayBay frontend, populated: starfield +
+ * neon frame + Lounge panel widgets fitted to the broadcast slots + Athena
+ * avatar overlapping the main stage. One frontend — the panels are the same
+ * Lounge page regions the direct overlay URL composes, so what MT (or a
+ * future user) edits in OverlayBay is what's live. Without an origin it
+ * stays the bare starfield+frame template.
+ */
+export function createBroadcastOverlayScene(name="24/7 Channel",now=new Date().toISOString(),options:{origin?:string;tenantId?:string}={}):OverlaySceneV1{const scene=createOverlayScene(name,now),stars=createOverlaySource("video","Starfield"),frame=createOverlaySource("frame","Neon broadcast frame");Object.assign(stars,{x:0,y:0,width:100,height:100,zIndex:0,locked:true,config:{url:"/assets/overlay-bay/starfield-pingpong.mp4",fit:"cover",loop:true,muted:true}});Object.assign(frame,{x:0,y:0,width:100,height:100,zIndex:20,locked:true,config:{preset:"broadcast-v1",accent:"#21e6ff",secondary:"#7557ff"}});const sources=[stars];
+ if(options.origin){const tenantId=options.tenantId||"spacemountainlive";
+  for(const widget of LOUNGE_PANEL_WIDGETS){const source=fitOverlaySourceToBroadcastSlot(createOverlaySource("widget",widget.name),widget.slot);Object.assign(source,{locked:false,interactive:widget.panel==="main",config:{...source.config,appId:LOUNGE_OVERLAY_APP_ID,widgetId:`lounge-${widget.panel}`,rendererUrl:loungePanelRendererUrl(options.origin,tenantId,widget.panel),tenantId,panel:widget.panel}});sources.push(source);}
+  const athena=createOverlaySource("widget","Athena host");Object.assign(athena,{x:1,y:36,width:16,height:42,zIndex:15,locked:false,interactive:false,config:{appId:LOUNGE_OVERLAY_APP_ID,widgetId:"lounge-athena",rendererUrl:loungePanelRendererUrl(options.origin,tenantId,"athena"),tenantId,panel:"athena"}});sources.push(athena);}
+ sources.push(frame);scene.sources=sources;return normalizeOverlayScene(scene);}
 /**
  * Lounge single-URL composition preset (gap #22): the whole 24/7 Lounge
  * overlay as ONE fullscreen widget source, so an OverlayBay scene (and
@@ -31,7 +53,7 @@ export function createBroadcastOverlayScene(name="24/7 Channel",now=new Date().t
 export const LOUNGE_OVERLAY_APP_ID="discord-stream-hub";
 export const LOUNGE_OVERLAY_WIDGET_ID="lounge";
 export function loungeOverlayRendererUrl(origin:string,tenantId="spacemountainlive"){const base=new URL(origin);if(!["https:","http:"].includes(base.protocol)||base.username||base.password)throw new Error("Lounge overlay origin is invalid");return new URL(`/apps/discord-stream-hub/overlay/lounge?tenant=${encodeURIComponent(id(tenantId,"tenantId"))}`,base).toString();}
-export function createLoungeOverlayScene(origin:string,tenantId="spacemountainlive",name="SpaceMountainLive Lounge",now=new Date().toISOString()):OverlaySceneV1{const scene=createOverlayScene(name,now),lounge=createOverlaySource("widget","SpaceMountainLive Lounge"),frame=createOverlaySource("frame","Neon broadcast frame");Object.assign(lounge,{x:0,y:0,width:100,height:100,zIndex:0,locked:true,interactive:true,config:{appId:LOUNGE_OVERLAY_APP_ID,widgetId:LOUNGE_OVERLAY_WIDGET_ID,rendererUrl:loungeOverlayRendererUrl(origin,tenantId),tenantId}});Object.assign(frame,{x:0,y:0,width:100,height:100,zIndex:1,locked:true,config:{preset:"broadcast-v1",accent:"#21e6ff",secondary:"#7557ff"}});scene.sources=[lounge,frame];return normalizeOverlayScene(scene);}
+export function createLoungeOverlayScene(origin:string,tenantId="spacemountainlive",name="SpaceMountainLive Lounge",now=new Date().toISOString()):OverlaySceneV1{return createBroadcastOverlayScene(name,now,{origin,tenantId});}
 export function fitOverlaySourceToBroadcastSlot(source:OverlaySceneSourceV1,slot:OverlayBroadcastSlotV1):OverlaySceneSourceV1{const target=OVERLAY_BROADCAST_SLOTS[slot];return{...source,x:target.x,y:target.y,width:target.width,height:target.height,config:{...source.config,layoutSlot:slot}};}
 export function normalizeOverlayScenes(value:unknown):OverlaySceneV1[]{if(value==null)return[];if(!Array.isArray(value)||value.length>MAX_SCENES)throw new Error("Overlay scenes are invalid");const seen=new Set<string>();return value.map((scene)=>{const result=normalizeOverlayScene(scene);if(seen.has(result.id))throw new Error("Overlay scene IDs must be unique");seen.add(result.id);return result;});}
 export function normalizeOverlayScene(value:unknown):OverlaySceneV1{const item=object(value,"Overlay scene");if(item.schemaVersion!==1)throw new Error("Overlay scene schemaVersion must be 1");const raw=Array.isArray(item.sources)?item.sources:[];if(raw.length>MAX_SOURCES)throw new Error("Overlay scene has too many sources");const ids=new Set<string>();const sources=raw.map(normalizeSource).sort((a,b)=>a.zIndex-b.zIndex).map((source,zIndex)=>({...source,zIndex}));for(const source of sources){if(ids.has(source.id))throw new Error("Overlay source IDs must be unique");ids.add(source.id);}return{schemaVersion:1,id:id(item.id,"sceneId"),name:text(item.name,"scene name",100),canvasWidth:int(item.canvasWidth,320,7680,"canvasWidth"),canvasHeight:int(item.canvasHeight,180,4320,"canvasHeight"),sources,createdAt:iso(item.createdAt),updatedAt:iso(item.updatedAt)};}
