@@ -191,6 +191,11 @@ if (process.env.HEARMEOUT_ENABLED !== "0") {
     HOST: "127.0.0.1",
     SPMT_ORIGIN: hearMeOutSpmtOrigin,
     HEARMEOUT_ROOM_DATABASE_PATH: hearMeOutDatabasePath,
+    // Degrade, don't die: HearMeOut throws at boot when DISCORD_PUBLIC_KEY is
+    // set without HEARMEOUT_WORKER_CREDENTIAL, and the supervisor then stops
+    // all of Node 2 (Movie Night included) in a crash loop. Discord
+    // interactions stay off until the worker credential is provisioned.
+    ...(process.env.HEARMEOUT_WORKER_CREDENTIAL ? {} : { DISCORD_PUBLIC_KEY: "" }),
   }]);
   console.info("[hearmeout] Room and voice web runtime configured on Node 2.");
 } else {
