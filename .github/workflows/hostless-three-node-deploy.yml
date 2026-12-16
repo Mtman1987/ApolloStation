@@ -251,10 +251,10 @@ jobs:
           appendFileSync(process.env.GITHUB_OUTPUT, "matrix=" + JSON.stringify({ include }) + "\n");
           NODE
 
-  # Default deploy: prebuilt folder upload (hostless-folder-deploy.yml),
-  # only the node(s) change detection flagged. PRs never reach here.
-  folder-deploy:
-    name: Folder deploy changed node(s)
+  # Safety preflight carried over from the old git-trigger deploy:
+  # shared-Turso + recovered-staging verification before any folder upload.
+  preflight:
+    name: Shared Turso and recovery staging preflight
     needs: [detect-deploy-targets, validate]
     if: >-
       ${{ !cancelled() &&
@@ -265,6 +265,90 @@ jobs:
            needs.detect-deploy-targets.outputs.node2 == 'true') &&
           (github.event_name == 'push' ||
            (github.event_name == 'workflow_dispatch' && inputs.deploy == true)) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Verify both nodes target the same Turso database and inspect recovery staging
+        if: ${{ needs.detect-deploy-targets.outputs.node2 == 'true' || needs.detect-deploy-targets.outputs.node1_requires_turso == 'true' }}
+        env:
+          SHARED_TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL || vars.TURSO_DATABASE_URL || 'libsql://apollo-persistence-spike-mtman1987.aws-us-east-1.turso.io' }}
+          NODE1_TURSO_AUTH_TOKEN: ${{ secrets.NODE1_TURSO_AUTH_TOKEN }}
+          NODE2_TURSO_AUTH_TOKEN: ${{ secrets.NODE2_TURSO_AUTH_TOKEN }}
+        run: |
+          node --input-type=module - <<'NODE'
+          import { TursoHttpAdapter, normalizeTursoUrl } from "./packages/turso-http/index.mjs";
+          const pairs = [
+            ["node1", process.env.SHARED_TURSO_DATABASE_URL, process.env.NODE1_TURSO_AUTH_TOKEN],
+            ["node2", process.env.SHARED_TURSO_DATABASE_URL, process.env.NODE2_TURSO_AUTH_TOKEN],
+          ];
+          for (const [name, url, token] of pairs) {
+            if (!url?.trim() || !token?.trim()) {
+              throw new Error("The shared Turso URL and both node auth tokens are required for shared-database verification.");
+            }
+          }
+          if (normalizeTursoUrl(pairs[0][1]) !== normalizeTursoUrl(pairs[1][1])) {
+            throw new Error("Node 1 and Node 2 are configured for different Turso database endpoints; refusing deployment.");
+          }
+          const results = [];
+          for (const [name, url, authToken] of pairs) {
+            const db = new TursoHttpAdapter({ url, authToken });
+            await db.execute("SELECT 1", [], true);
+            const table = await db.execute(
+              "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
+              ["apollo_recovered_json_stage_v1"], true,
+            );
+            if (!table.rows.length) {
+              throw new Error("Recovered-data staging table is missing; refusing to deploy an empty recovery state.");
+            }
+            const count = await db.execute("SELECT COUNT(*) FROM apollo_recovered_json_stage_v1", [], true);
+            const stagedDocuments = Number(count.rows[0]?.[0] ?? 0);
+            const bySourceResult = await db.execute(
+              "SELECT source, COUNT(*) FROM apollo_recovered_json_stage_v1 GROUP BY source",
+              [], true,
+            );
+            const bySource = Object.fromEntries(bySourceResult.rows.map((row) => [String(row[0]), Number(row[1])]));
+            const expectedBySource = { "nebula-legacy-global": 16, streamweaver: 5732 };
+            if (stagedDocuments !== 5748 ||
+                bySource["nebula-legacy-global"] !== expectedBySource["nebula-legacy-global"] ||
+                bySource.streamweaver !== expectedBySource.streamweaver ||
+                Object.keys(bySource).length !== 2) {
+              throw new Error("Recovered-data staging is incomplete or has unexpected source counts; expected 16 legacy-global + 5,732 StreamWeaver documents (5,748 total).");
+            }
+            results.push({ node: name, reachable: true, recoveredJsonStageTable: true, stagedDocuments, bySource });
+          }
+          if (results[0].stagedDocuments !== results[1].stagedDocuments ||
+              JSON.stringify(results[0].bySource) !== JSON.stringify(results[1].bySource)) {
+            throw new Error("Node 1 and Node 2 did not read the same recovered-data staging state.");
+          }
+          console.log(JSON.stringify({ sharedDatabaseEndpoint: true, nodes: results }));
+          NODE
+      # Nebula import is gated behind the NEBULA_IMPORT_ENABLED repository variable
+      # (must be exactly "true"). Unset or any other value skips both steps.
+      - name: Build the verified Nebula recovery importer
+        if: ${{ needs.detect-deploy-targets.outputs.node2 == 'true' && vars.NEBULA_IMPORT_ENABLED == 'true' }}
+        run: |
+          npm ci
+          npm run build
+          node --check scripts/import-staged-nebula-tag-to-turso.mjs
+      - name: Import recovered legacy global Tag players into Nebula Turso
+        if: ${{ needs.detect-deploy-targets.outputs.node2 == 'true' && vars.NEBULA_IMPORT_ENABLED == 'true' }}
+        env:
+          NEBULA_ARCADE_TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL || vars.TURSO_DATABASE_URL || 'libsql://apollo-persistence-spike-mtman1987.aws-us-east-1.turso.io' }}
+          NEBULA_ARCADE_TURSO_AUTH_TOKEN: ${{ secrets.NODE2_TURSO_AUTH_TOKEN }}
+          SPMT_ORIGIN: "https://apollo-node-1.hostless.app"
+          CHAT_GATEWAY_WORKER_CREDENTIAL: ${{ secrets.CHAT_GATEWAY_WORKER_CREDENTIAL }}
+        run: node scripts/import-staged-nebula-tag-to-turso.mjs
+
+  # Default deploy: prebuilt folder upload (hostless-folder-deploy.yml),
+  # only the node(s) change detection flagged. PRs never reach here.
+  folder-deploy:
+    name: Folder deploy changed node(s)
+    needs: [detect-deploy-targets, validate, preflight]
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && github.ref == 'refs/heads/main' }}
     uses: ./.github/workflows/hostless-folder-deploy.yml
     with:
       node: ${{ needs.detect-deploy-targets.outputs.node1 == 'true' && needs.detect-deploy-targets.outputs.node2 == 'true' && 'both' || needs.detect-deploy-targets.outputs.node1 == 'true' && 'node1' || 'node2' }}
