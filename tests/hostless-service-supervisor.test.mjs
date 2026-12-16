@@ -68,3 +68,13 @@ test("shutdown cancels pending optional-service restarts", () => {
   h.timers[0].fn();
   assert.equal(h.spawned.length, 1);
 });
+
+test("policy nodeArgs are passed before the service file (heap caps)", () => {
+  const h = harness();
+  superviseServices({
+    services: [["apps/spmt-service/server.mjs", {}, { restartOnExit: true, nodeArgs: ["--max-old-space-size=384"] }]],
+    root: "/app", common: {}, spawnImpl: h.spawnImpl, processImpl: h.fakeProcess,
+    setTimer: h.setTimer, clearTimer: h.clearTimer, logger: h.logger,
+  });
+  assert.deepEqual(h.spawned[0].args[1], ["--max-old-space-size=384", "/app/apps/spmt-service/server.mjs"]);
+});
