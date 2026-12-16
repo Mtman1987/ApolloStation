@@ -38,7 +38,8 @@ export function superviseServices({
   function launch(entry) {
     if (stopping) return;
     const [file, overrides = {}, policy = {}] = entry;
-    const child = spawnImpl(processImpl.execPath, [resolve(root, file)], {
+    const nodeArgs = Array.isArray(policy.nodeArgs) ? policy.nodeArgs : [];
+    const child = spawnImpl(processImpl.execPath, [...nodeArgs, resolve(root, file)], {
       ...common,
       env: { ...processImpl.env, ...overrides },
     });

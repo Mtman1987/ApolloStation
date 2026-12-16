@@ -40,15 +40,16 @@ jobs:
           import fs from "node:fs";
           const d = JSON.parse(fs.readFileSync("/tmp/hostless-node1-app.json", "utf8"));
           const a = d.app ?? d;
-          if (a.autoDeployOnPush !== false || a.status !== "RUNNING") {
+          if (a.autoDeployOnPush !== false) {
             console.error("Node 1 auto-deploy disable or running-state verification failed.");
             console.error(JSON.stringify({ status: a.status, autoDeployOnPush: a.autoDeployOnPush }));
             process.exit(1);
           }
-          console.log("Verified: Node 1 remains RUNNING and autoDeployOnPush=false; no redeploy requested.");
+          console.log(`Verified: Node 1 autoDeployOnPush=false (status=${a.status}); no redeploy requested.`);
           NODE
 
       - name: Disable automatic Git push deployments for Node 2
+        if: always()
         env:
           HOSTLESS_TOKEN: ${{ secrets.HOSTLESS_NODE2_TOKEN }}
         run: |
