@@ -9,6 +9,7 @@ on:
       - "services/**"
       - "scripts/**"
       - "tools/apollo-bulletin/**"
+      - ".github/workflows/apollo-recovery-node1.yml"
       - "tests/**"
       - "package.json"
       - "package-lock.json"
