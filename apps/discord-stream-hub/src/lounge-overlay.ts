@@ -140,7 +140,7 @@ function defaultLoungeHost(tenantId:string,now:string):DshLoungeHostStateV1{retu
 
 /** Presence degrades to null: the overlay keeps its placeholder cards. */
 function presenceView(presence: DshLoungePresenceService) {
-  try { const s = presence.summary(); return { gatewayReady: s.gatewayReady, reducedIntents: s.reducedIntents, lastSyncAt: s.lastSyncAt, discordOnline: s.discordOnline, liveCreators: s.liveCreators, checkins: s.checkins }; } catch { return null; }
+  try { const s = presence.summary(); return { gatewayReady: s.gatewayReady, reducedIntents: s.reducedIntents, lastSyncAt: s.lastSyncAt, discordOnline: s.discordOnline, discordOnlineCount: s.discordOnlineCount, liveCreators: s.liveCreators, checkins: s.checkins }; } catch { return null; }
 }
 
 /** Media lanes degrade to null: the overlay keeps its placeholder cards. */

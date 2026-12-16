@@ -210,9 +210,18 @@ export class DshDiscordPresenceCache {
   }
 
   online(): DshDiscordPresenceMemberV1[] {
-    return [...this.members.values()]
-      .filter((member) => member.status !== "offline")
-      .sort((a, b) => a.displayName.localeCompare(b.displayName));
+    // Widget members carry no snowflake (username-keyed) while gateway
+    // presences carry the real id; dedupe by display name, preferring the
+    // snowflake/activity/streaming record.
+    const byName = new Map<string, DshDiscordPresenceMemberV1>();
+    for (const member of this.members.values()) {
+      if (member.status === "offline") continue;
+      const key = member.displayName.toLowerCase();
+      const score = (m: DshDiscordPresenceMemberV1) => (snowflake(m.discordUserId) ? 2 : 0) + (m.twitchLogin ? 2 : 0) + (m.activityName ? 1 : 0);
+      const existing = byName.get(key);
+      if (!existing || score(member) > score(existing)) byName.set(key, member);
+    }
+    return [...byName.values()].sort((a, b) => a.displayName.localeCompare(b.displayName));
   }
 
   private applyPresence(payload: Record<string, unknown> | undefined, names: Map<string, string>): void {
@@ -621,7 +630,8 @@ export class DshLoungePresenceService {
       reducedIntents: this.reducedIntents,
       lastSyncAt: this.lastSyncAt ?? null,
       lastError: this.lastError ?? null,
-      discordOnline: snapshot.discordOnline,
+      discordOnline: snapshot.discordOnline.slice(0, 50),
+      discordOnlineCount: snapshot.discordOnline.length,
       liveCreators: snapshot.liveCreators,
       checkins: snapshot.checkins,
       pileIds: state.pileIds,
