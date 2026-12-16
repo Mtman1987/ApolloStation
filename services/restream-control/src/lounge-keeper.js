@@ -119,7 +119,9 @@ async function ensureSignedIn(page) {
   }
   await delay(3000); // let Turnstile settle if present
   await clickLabel(page, [/^log in$/i, /^sign in$/i, /^continue$/i]);
-  await delay(8000);
+  // Login shows "Loading..." — wait for redirect away from /login (up to 45s)
+  // instead of interrupting it by navigating to Studio.
+  for (let i = 0; i < 15 && /\/login/.test(page.url()); i++) await delay(3000);
   await reportStatus('keeper after login submit url=' + page.url() + ' buttons=' + (await visibleButtons(page)).slice(0, 12).join(' | ') + ' text=' + (await page.evaluate(() => document.body.innerText.replace(/\s+/g, ' ').slice(0, 300)).catch(() => '')));
   await page.goto(STUDIO_URL, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
   await delay(8000);
