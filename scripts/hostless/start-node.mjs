@@ -208,29 +208,44 @@ if (role === "node2" && process.env.HEARMEOUT_ENABLED !== "0" && devStoreEnabled
 }
 const hearMeOutSpmtOrigin = process.env.SPMT_ORIGIN?.trim() || "https://apollo-node-1.hostless.app";
 if (process.env.HEARMEOUT_ENABLED !== "0") {
-  // Single-broadcast (Lounge media/spotlight program) is only safe to enable
-  // with the worker credential AND an execution user: HearMeOut throws at
-  // boot on an incomplete binding, which would crash-loop Node 2. Until
-  // HEARMEOUT_WORKER_CREDENTIAL is provisioned, strip the single-broadcast
-  // flag for the child and keep the room runtime up (degrade, don't die).
-  // The Lounge media lanes do not depend on this: YouTube/Twitch embeds
-  // render in the Restream browser source, queue state lives on Node 1.
-  const hearMeOutSingleReady = Boolean(process.env.HEARMEOUT_WORKER_CREDENTIAL && process.env.HEARMEOUT_BROADCAST_EXECUTION_USER_ID);
-  if (process.env.HEARMEOUT_SINGLE_BROADCAST === "1" && !hearMeOutSingleReady) {
-    console.warn("[hearmeout] Single-broadcast deferred: requires HEARMEOUT_WORKER_CREDENTIAL and HEARMEOUT_BROADCAST_EXECUTION_USER_ID; room runtime stays up without it.");
+  // HEARMEOUT_WORKER_CREDENTIAL is a self-provisioned shared secret between
+  // HearMeOut (Node 2, presents it) and SPMT (Node 1, verifies it at
+  // /v1/auth/service-token) — same pattern as every other *_WORKER_CREDENTIAL.
+  // It is generated once, sealed into Actions secrets, and synced to both
+  // nodes by hostless-env-sync; nobody hand-mints it (MT, 2026-12-16: a gate
+  // with no provisioning path is meaningless). The non-secret binding pieces
+  // default here so the only real prerequisite is that one secret: tenant,
+  // execution user (media billing identity), and guild allowlist (from the
+  // existing DISCORD_GUILD_ID). Explicit env still wins.
+  const hearMeOutTenantId = process.env.HEARMEOUT_ACTIVITY_TENANT_ID?.trim() || "spacemountainlive";
+  const hearMeOutExecutionUserId = process.env.HEARMEOUT_BROADCAST_EXECUTION_USER_ID?.trim() || hearMeOutTenantId;
+  const hearMeOutGuildIds = process.env.HEARMEOUT_DISCORD_GUILD_IDS?.trim() || process.env.DISCORD_GUILD_ID?.trim() || "";
+  const hearMeOutCredentialReady = Boolean(process.env.HEARMEOUT_WORKER_CREDENTIAL?.trim());
+  // Discord interactions additionally need the genuine external auth pieces:
+  // DISCORD_PUBLIC_KEY (signature verification), DISCORD_CLIENT_ID, and a
+  // guild allowlist. HearMeOut throws at boot on any partial combination,
+  // which crash-loops Node 2 — so degrade, don't die: strip the public key
+  // (interactions off, rooms up) until the full set is present.
+  const hearMeOutDiscordReady = hearMeOutCredentialReady
+    && Boolean(process.env.DISCORD_PUBLIC_KEY?.trim())
+    && Boolean(process.env.DISCORD_CLIENT_ID?.trim())
+    && Boolean(hearMeOutGuildIds);
+  if (!hearMeOutDiscordReady) {
+    console.warn("[hearmeout] Discord interactions deferred: needs HEARMEOUT_WORKER_CREDENTIAL + DISCORD_PUBLIC_KEY + DISCORD_CLIENT_ID + guild id; room runtime stays up without them.");
   }
   node2.push(["apps/hearmeout/dist/web-server.js", {
     PORT: process.env.HEARMEOUT_WEB_PORT ?? "3203",
     HOST: "127.0.0.1",
     SPMT_ORIGIN: hearMeOutSpmtOrigin,
     HEARMEOUT_ROOM_DATABASE_PATH: hearMeOutDatabasePath,
-    // Degrade, don't die: HearMeOut throws at boot when DISCORD_PUBLIC_KEY is
-    // set without HEARMEOUT_WORKER_CREDENTIAL, and the supervisor then stops
-    // all of Node 2 (Movie Night included) in a crash loop. Discord
-    // interactions stay off until the worker credential is provisioned.
-    ...(process.env.HEARMEOUT_WORKER_CREDENTIAL ? {} : { DISCORD_PUBLIC_KEY: "" }),
-    ...(hearMeOutSingleReady
-      ? { HEARMEOUT_SINGLE_BROADCAST: process.env.HEARMEOUT_SINGLE_BROADCAST ?? "1", HEARMEOUT_ACTIVITY_TENANT_ID: process.env.HEARMEOUT_ACTIVITY_TENANT_ID ?? "spacemountainlive" }
+    HEARMEOUT_ACTIVITY_TENANT_ID: hearMeOutTenantId,
+    HEARMEOUT_BROADCAST_EXECUTION_USER_ID: hearMeOutExecutionUserId,
+    HEARMEOUT_DISCORD_GUILD_IDS: hearMeOutGuildIds,
+    ...(hearMeOutDiscordReady ? {} : { DISCORD_PUBLIC_KEY: "" }),
+    // Single-broadcast (Lounge media/spotlight program) rides the same
+    // credential; without it, strip the flag and keep rooms up.
+    ...(hearMeOutCredentialReady
+      ? { HEARMEOUT_SINGLE_BROADCAST: process.env.HEARMEOUT_SINGLE_BROADCAST ?? "1" }
       : { HEARMEOUT_SINGLE_BROADCAST: "" }),
   }]);
   console.info("[hearmeout] Room and voice web runtime configured on Node 2.");
