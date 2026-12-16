@@ -25,7 +25,7 @@ export class DshLoungeOverlayWeb {
 
   handle(request: IncomingMessage, response: ServerResponse, url: URL) {
     if (request.method === "GET" && url.pathname === "/apps/discord-stream-hub/overlay/lounge") { this.overlay(response, url); return true; }
-    if (request.method === "GET" && url.pathname === "/apps/discord-stream-hub/api/lounge/state") { this.state(response, url); return true; }
+    if (request.method === "GET" && (url.pathname === "/apps/discord-stream-hub/api/lounge/state" || url.pathname === "/api/discord-stream-hub/lounge/state")) { this.state(response, url); return true; }
     return false;
   }
 
@@ -65,7 +65,7 @@ export class AsyncDshLoungeOverlayWeb {
   close(){return this.records.close();}
   async handle(request:IncomingMessage,response:ServerResponse,url:URL):Promise<boolean>{
     if(request.method==="GET"&&url.pathname==="/apps/discord-stream-hub/overlay/lounge"){this.overlay(response,url);return true;}
-    if(request.method==="GET"&&url.pathname==="/apps/discord-stream-hub/api/lounge/state"){await this.state(response,url);return true;}
+    if(request.method==="GET"&&(url.pathname==="/apps/discord-stream-hub/api/lounge/state"||url.pathname==="/api/discord-stream-hub/lounge/state")){await this.state(response,url);return true;}
     return false;
   }
   private overlay(response:ServerResponse,url:URL){
