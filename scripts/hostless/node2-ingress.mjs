@@ -1,4 +1,5 @@
 import { createServer, request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
 import { connect as netConnect } from 'node:net';
 import { pathToFileURL } from 'node:url';
 
@@ -28,9 +29,38 @@ export function isMovieNightPath(path) {
     path === '/api/movie-night' || path.startsWith('/api/movie-night/') || path === '/health/movie-night';
 }
 
-export function createNode2Ingress({ streamweaverPort = 3202, nebulaPort = 3100, hearMeOutPort = 3203, movieNightPort = 3204 } = {}) {
+// Identity/OAuth lives on Node 1 (SPMT authority) but StreamWeaver's owner UI is
+// served from Node 2 and calls it same-origin. Proxy those paths to the SPMT
+// origin, forwarding cookies, so bot OAuth works through this one Hostless URL.
+// The registered Twitch callback stays on Node 1 (/v1/onboarding/twitch/callback).
+export function isIdentityPath(path) {
+  return path === '/v1/identity' || path.startsWith('/v1/identity/');
+}
+
+export function createNode2Ingress({ streamweaverPort = 3202, nebulaPort = 3100, hearMeOutPort = 3203, movieNightPort = 3204, spmtOrigin = process.env.SPMT_ORIGIN || 'https://apollo-node-1.hostless.app' } = {}) {
   const server = createServer((req, res) => {
     const url = new URL(req.url || '/', 'http://localhost');
+    if (isIdentityPath(url.pathname) && spmtOrigin) {
+      let target;
+      try { target = new URL(req.url || '/', spmtOrigin); } catch { target = null; }
+      if (target) {
+        const send = target.protocol === 'https:' ? httpsRequest : httpRequest;
+        const headers = { ...req.headers, host: target.host };
+        const upstream = send({ hostname: target.hostname, port: target.port || (target.protocol === 'https:' ? 443 : 80), path: target.pathname + target.search, method: req.method, headers }, reply => {
+          res.writeHead(reply.statusCode || 502, reply.headers);
+          reply.pipe(res);
+        });
+        upstream.on('error', () => {
+          if (!res.headersSent) {
+            res.writeHead(503, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+            res.end(JSON.stringify({ error: 'app_unavailable', appId: 'spmt-identity' }));
+          } else res.destroy();
+        });
+        req.on('aborted', () => upstream.destroy());
+        req.pipe(upstream);
+        return;
+      }
+    }
     const hearMeOut = isHearMeOutPath(url.pathname);
     const movieNight = !hearMeOut && isMovieNightPath(url.pathname);
     const nebula = !hearMeOut && !movieNight && isNebulaPath(url.pathname);

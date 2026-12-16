@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { createNode2Ingress, isNebulaPath } from '../scripts/hostless/node2-ingress.mjs';
+import { createNode2Ingress, isIdentityPath, isNebulaPath } from '../scripts/hostless/node2-ingress.mjs';
 
 test('Node 2 routes Nebula pages, assets and API to its actual runtime', async () => {
   const fake = app => createServer((req, res) => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({app, url:req.url, cookie:req.headers.cookie, authorization:req.headers.authorization})); });
@@ -23,5 +23,24 @@ test('Node 2 routes Nebula pages, assets and API to its actual runtime', async (
   } finally {
     await Promise.all([new Promise(r=>ingress.close(r)),new Promise(r=>stream.close(r))]);
     if(nebula.listening)await new Promise(r=>nebula.close(r));
+  }
+});
+test('Node 2 proxies identity/OAuth paths to the SPMT origin with cookies', async () => {
+  const identity = createServer((req, res) => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({app:'spmt-identity', url:req.url, cookie:req.headers.cookie})); });
+  const stream = createServer((req, res) => { res.end(JSON.stringify({app:'streamweaver'})); });
+  await Promise.all([new Promise(r=>identity.listen(0,'127.0.0.1',r)),new Promise(r=>stream.listen(0,'127.0.0.1',r))]);
+  const ingress = createNode2Ingress({streamweaverPort:stream.address().port, spmtOrigin:`http://127.0.0.1:${identity.address().port}`});
+  await new Promise(r=>ingress.listen(0,'127.0.0.1',r));
+  const origin=`http://127.0.0.1:${ingress.address().port}`;
+  try {
+    assert.equal(isIdentityPath('/v1/identity/twitch-bots'),true);
+    assert.equal(isIdentityPath('/v1/identity/providers/twitch/start'),true);
+    assert.equal(isIdentityPath('/v1/onboarding/twitch/callback'),false);
+    const result=await (await fetch(origin+'/v1/identity/twitch-bots?tenantId=x',{headers:{cookie:'spmt_token=test'}})).json();
+    assert.equal(result.app,'spmt-identity');
+    assert.equal(result.url,'/v1/identity/twitch-bots?tenantId=x');
+    assert.equal(result.cookie,'spmt_token=test');
+  } finally {
+    await Promise.all([new Promise(r=>ingress.close(r)),new Promise(r=>identity.close(r)),new Promise(r=>stream.close(r))]);
   }
 });
