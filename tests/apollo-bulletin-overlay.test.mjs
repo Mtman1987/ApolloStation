@@ -59,6 +59,10 @@ test("Bulletin exposes embeddable task components and the task API without a sep
     assert.match(taskWidget, /<label>Task name/);
     assert.match(taskWidget, /Schedule timezone \(IANA\)/);
     assert.match(taskWidget, /Weekly\/monthly local time/);
+    assert.match(taskWidget, /Intl\\.DateTimeFormat/);
+    assert.match(taskWidget, /timeZones=new Map/);
+    assert.match(taskWidget, /aria-live=\\"polite\\"/);
+    assert.doesNotMatch(taskWidget, /new Date\\(t\\.nextRunAt\\)\\.toLocaleString/);
     for (const component of ["tasks", "active", "reviews", "activity", "scheduler", "history"]) {
       const response = await fetch(origin + "/widgets/" + component);
       assert.equal(response.status, 200);
