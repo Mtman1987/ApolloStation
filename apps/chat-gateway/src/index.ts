@@ -15,6 +15,7 @@ import {
 } from "@spmt/contracts";
 export * from "./connection-supervisor.js";
 export * from "./provider-drivers.js";
+export * from "./lounge-commands.js";
 
 /** @deprecated Use the shared SPMT simulation-room contract. */
 export const SHADOW_CHAT_EGRESS_EVENT = SPMT_SIMULATION_ROOM_EVENT;
