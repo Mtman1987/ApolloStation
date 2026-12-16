@@ -1,0 +1,46 @@
+name: Lounge keeper (Restream auto Go Live)
+# MT automation: persistent background browser holds the Restream Studio
+# session, watches Twitch (Helix app token), clicks Go Live when down.
+# Public repo => free runners; ~5.5h holds chained run-to-run, cron backstop.
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run: { description: "Dry run (login+classify only)", type: boolean, default: false }
+      hold_minutes: { description: "Hold minutes", type: string, default: "335" }
+  schedule:
+    - cron: "17 */6 * * *"
+permissions:
+  contents: read
+  actions: write
+concurrency:
+  group: lounge-keeper
+  cancel-in-progress: false
+jobs:
+  keeper:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Install keeper deps (browser = runner Chrome)
+        working-directory: services/restream-control
+        env: { PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1" }
+        run: npm install --omit=dev --no-audit --no-fund
+      - name: Hold Studio session + auto Go Live
+        working-directory: services/restream-control
+        env:
+          RESTREAM_EMAIL: ${{ secrets.RESTREAM_EMAIL }}
+          RESTREAM_PASSWORD: ${{ secrets.RESTREAM_PASSWORD }}
+          TWITCH_CLIENT_ID: ${{ secrets.TWITCH_CLIENT_ID }}
+          TWITCH_CLIENT_SECRET: ${{ secrets.TWITCH_CLIENT_SECRET }}
+          KEEPER_DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+          KEEPER_HOLD_MINUTES: ${{ inputs.hold_minutes || '335' }}
+        run: |
+          export CHROME_PATH="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
+          echo "chrome: $CHROME_PATH"
+          node src/lounge-keeper.js
+      - name: Chain next hold (session handoff)
+        if: ${{ !inputs.dry_run }}
+        env: { GH_TOKEN: ${{ github.token }} }
+        run: gh workflow run lounge-keeper.yml --ref main || true
