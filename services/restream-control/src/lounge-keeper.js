@@ -16,6 +16,17 @@ const OFFLINE_GRACE_MS = Number(process.env.KEEPER_OFFLINE_GRACE_SECONDS || 300)
 const DRY_RUN = process.env.KEEPER_DRY_RUN === '1';
 const delay = ms => new Promise(r => setTimeout(r, ms));
 const log = (event, extra = {}) => console.log(JSON.stringify({ t: new Date().toISOString(), event, ...extra }));
+let lastReported = '';
+async function reportStatus(text) {
+  if (!process.env.GH_TOKEN || text === lastReported) return;
+  lastReported = text;
+  try {
+    await fetch('https://api.github.com/repos/Mtman1987/ApolloStation/issues/734/comments', {
+      method: 'POST', headers: { authorization: 'Bearer ' + process.env.GH_TOKEN, accept: 'application/vnd.github+json' },
+      body: JSON.stringify({ body: text }),
+    });
+  } catch {}
+}
 
 // --- Twitch Helix live check (app access token from bot id+secret) ---
 let twitchToken = null, twitchTokenExp = 0;
@@ -133,8 +144,10 @@ async function main() {
       if (state === 'unknown') { await delay(10000); state = await studioState(page); }
       const live = await twitchLive().catch(() => null);
       log('check', { studio: state, twitchLive: live });
+      await reportStatus('keeper check ' + new Date().toISOString() + ' studio=' + state + ' twitchLive=' + live + ' url=' + page.url());
+      if (state === 'unknown') { await page.evaluate(() => document.querySelectorAll('input').forEach(i => { i.value = ''; })).catch(() => {}); await page.screenshot({ path: 'keeper-unknown.png' }).catch(() => {}); }
       if (state === 'offline') {
-        if (await goLive(page)) { lastStartAt = Date.now(); offlineSince = null; log('stream-started'); }
+        if (await goLive(page)) { lastStartAt = Date.now(); offlineSince = null; log('stream-started'); await reportStatus('keeper: Go Live clicked, studio live at ' + new Date().toISOString()); }
       } else if (state === 'live' && live === false && Date.now() - lastStartAt > 10 * 60000) {
         // Studio thinks live, Twitch says down (48h kick / dropped link):
         // after grace, end + restart so it returns ~5 min later.
