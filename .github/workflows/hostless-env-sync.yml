@@ -40,12 +40,20 @@ jobs:
           APOLLO_RUNTIME_NODE2_RESTREAM_CONTROL_CREDENTIAL: ${{ secrets.RESTREAM_CONTROL_CREDENTIAL }}
           APOLLO_RUNTIME_NODE2_RESTREAM_AUTOMATION_ENABLED: ${{ secrets.RESTREAM_AUTOMATION_ENABLED }}
           APOLLO_RUNTIME_NODE2_RESTREAM_WATCHDOG_MODE: "monitor"
-          # Lounge media lanes / HearMeOut single-broadcast (non-secret config).
-          # start-node only enables single-broadcast once
-          # HEARMEOUT_WORKER_CREDENTIAL + HEARMEOUT_BROADCAST_EXECUTION_USER_ID
-          # are provisioned; until then it degrades instead of crash-looping.
+          # HearMeOut worker credential: self-provisioned shared secret
+          # (generated once, sealed into Actions secrets 2026-12-16), synced
+          # to Node 1 (SPMT verifies it) and Node 2 (HearMeOut presents it),
+          # same pattern as the other *_WORKER_CREDENTIAL secrets. This is
+          # what un-gates Discord interactions + single-broadcast.
+          APOLLO_RUNTIME_NODE1_HEARMEOUT_WORKER_CREDENTIAL: ${{ secrets.HEARMEOUT_WORKER_CREDENTIAL }}
+          APOLLO_RUNTIME_NODE1_SPMT_HEARMEOUT_RUNTIME_ENABLED: "1"
+          APOLLO_RUNTIME_NODE2_HEARMEOUT_WORKER_CREDENTIAL: ${{ secrets.HEARMEOUT_WORKER_CREDENTIAL }}
+          APOLLO_RUNTIME_NODE2_DISCORD_PUBLIC_KEY: ${{ secrets.DISCORD_PUBLIC_KEY }}
+          APOLLO_RUNTIME_NODE2_DISCORD_CLIENT_ID: ${{ secrets.DISCORD_CLIENT_ID }}
+          APOLLO_RUNTIME_NODE2_DISCORD_GUILD_ID: ${{ secrets.DISCORD_GUILD_ID }}
           APOLLO_RUNTIME_NODE2_HEARMEOUT_SINGLE_BROADCAST: "1"
           APOLLO_RUNTIME_NODE2_HEARMEOUT_ACTIVITY_TENANT_ID: "spacemountainlive"
+          APOLLO_RUNTIME_NODE2_HEARMEOUT_BROADCAST_EXECUTION_USER_ID: "spacemountainlive"
           # Movie lane playback stays gated off (Xtream max_connections=1,
           # shared with Movie Night) until MT flips this to "1".
           APOLLO_RUNTIME_NODE1_LOUNGE_MOVIE_PLAYBACK_ENABLED: "0"
