@@ -8,6 +8,11 @@ name: Lounge dev-store round-trip (bot-own store)
 
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - scripts/hostless/lounge-persistence.mjs
+      - scripts/hostless/dev-store.mjs
+      - .github/workflows/lounge-dev-store-roundtrip.yml
 
 permissions:
   contents: read
