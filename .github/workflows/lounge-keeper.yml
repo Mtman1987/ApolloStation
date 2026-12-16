@@ -12,6 +12,7 @@ on:
 permissions:
   contents: read
   actions: write
+  issues: write
 concurrency:
   group: lounge-keeper
   cancel-in-progress: false
@@ -35,11 +36,16 @@ jobs:
           TWITCH_CLIENT_ID: ${{ secrets.TWITCH_CLIENT_ID }}
           TWITCH_CLIENT_SECRET: ${{ secrets.TWITCH_CLIENT_SECRET }}
           KEEPER_DRY_RUN: "${{ inputs.dry_run && '1' || '0' }}"
+          GH_TOKEN: "${{ github.token }}"
           KEEPER_HOLD_MINUTES: "${{ inputs.hold_minutes || '335' }}"
         run: |
           export CHROME_PATH="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
           echo "chrome: $CHROME_PATH"
           node src/lounge-keeper.js
+      - name: Upload diagnostic screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: keeper-diagnostic, path: services/restream-control/keeper-unknown.png, if-no-files-found: ignore }
       - name: Chain next hold (session handoff)
         if: ${{ !inputs.dry_run }}
         env: { GH_TOKEN: "${{ github.token }}" }
