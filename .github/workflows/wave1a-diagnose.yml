@@ -1,0 +1,26 @@
+name: wave1a diagnose (temporary)
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      - run: npm run build:hostless
+      - name: wave1a tests offline
+        run: |
+          set +e
+          node --import ./scripts/offline-network-guard.mjs --test tests/lounge-persistence.test.mjs tests/dev-store-json.test.mjs tests/hostless-runtime-config-bootstrap.test.mjs tests/hostless-hybrid-entrypoints.test.mjs > /tmp/gate.log 2>&1
+          s=$?
+          echo "::warning::wave1a-tests-status=$s"
+          grep -E "not ok|✖|ℹ (pass|fail)" /tmp/gate.log | head -20 | while IFS= read -r line; do echo "::warning::$line"; done
+          sed -n '/not ok/,/^  \.\.\./p' /tmp/gate.log | head -40 | while IFS= read -r line; do echo "::warning::$line"; done
