@@ -24,9 +24,17 @@ test('Raid and maintenance states override the ordinary Lounge rotation',()=>{
 });
 
 
-test('Lounge main panel embeds the permanent Spotlight Media source instead of rotating URLs',async t=>{
- const dir=mkdtempSync(join(tmpdir(),'dsh-lounge-overlay-')),overlay=new DshLoungeOverlayWeb(join(dir,'state.sqlite')),server=createServer((req,res)=>{const url=new URL(req.url,'http://local');if(!overlay.handle(req,res,url)){res.writeHead(404);res.end();}});
+test('Lounge main panel embeds Spotlight via Twitch player and music via YouTube, placeholders when idle',async t=>{
+ const dir=mkdtempSync(join(tmpdir(),'dsh-lounge-overlay-')),overlay=new DshLoungeOverlayWeb(join(dir,'state.sqlite')),server=createServer(async(req,res)=>{const url=new URL(req.url,'http://local');if(!await overlay.handle(req,res,url)){res.writeHead(404);res.end();}});
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));t.after(async()=>{overlay.close();await new Promise(resolve=>server.close(resolve));rmSync(dir,{recursive:true,force:true})});
  const base='http://127.0.0.1:'+server.address().port,response=await fetch(base+'/apps/discord-stream-hub/overlay/lounge?tenant=tenant'),html=await response.text();
- assert.equal(response.status,200);assert.match(html,/src="\/spotlight-media\/player"/);assert.match(html,/class="spotlight-media"/);assert.match(html,/src="\/lounge-media\/player"/);assert.doesNotMatch(html,/src="\/watch\?/);assert.match(html,/class="hmo-media"/);assert.doesNotMatch(html,/streamweaver-new\.fly\.dev|spotlight-lab\/player|new Twitch\.Player/);
+ assert.equal(response.status,200);
+ // Wave 1C: Twitch/YouTube serve their own embeds; no HearMeOut capture iframes.
+ assert.match(html,/id="spotlightFrame"/);assert.match(html,/player\.twitch\.tv/);assert.match(html,/id="spotlightPlaceholder"/);
+ assert.match(html,/id="musicPlaceholder"/);assert.match(html,/youtube\.com\/iframe_api/);
+ assert.doesNotMatch(html,/src="\/spotlight-media\/player"|src="\/lounge-media\/player"|src="\/watch\?/);
+ assert.doesNotMatch(html,/streamweaver-new\.fly\.dev|spotlight-lab\/player|new Twitch\.Player/);
+ const state=await (await fetch(base+'/apps/discord-stream-hub/api/lounge/state?tenant=tenant')).json();
+ assert.equal(state.media.music.nowPlaying,null);assert.equal(state.media.spotlight.current,null);
+ assert.equal(state.media.movie.playbackEnabled,false);
 });

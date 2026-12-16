@@ -186,6 +186,17 @@ if (nebulaConfigRequested) {
 const hearMeOutDatabasePath = process.env.HEARMEOUT_ROOM_DATABASE_PATH?.trim() || "/tmp/apollo-hearmeout-rooms.db";
 const hearMeOutSpmtOrigin = process.env.SPMT_ORIGIN?.trim() || "https://apollo-node-1.hostless.app";
 if (process.env.HEARMEOUT_ENABLED !== "0") {
+  // Single-broadcast (Lounge media/spotlight program) is only safe to enable
+  // with the worker credential AND an execution user: HearMeOut throws at
+  // boot on an incomplete binding, which would crash-loop Node 2. Until
+  // HEARMEOUT_WORKER_CREDENTIAL is provisioned, strip the single-broadcast
+  // flag for the child and keep the room runtime up (degrade, don't die).
+  // The Lounge media lanes do not depend on this: YouTube/Twitch embeds
+  // render in the Restream browser source, queue state lives on Node 1.
+  const hearMeOutSingleReady = Boolean(process.env.HEARMEOUT_WORKER_CREDENTIAL && process.env.HEARMEOUT_BROADCAST_EXECUTION_USER_ID);
+  if (process.env.HEARMEOUT_SINGLE_BROADCAST === "1" && !hearMeOutSingleReady) {
+    console.warn("[hearmeout] Single-broadcast deferred: requires HEARMEOUT_WORKER_CREDENTIAL and HEARMEOUT_BROADCAST_EXECUTION_USER_ID; room runtime stays up without it.");
+  }
   node2.push(["apps/hearmeout/dist/web-server.js", {
     PORT: process.env.HEARMEOUT_WEB_PORT ?? "3203",
     HOST: "127.0.0.1",
@@ -196,6 +207,9 @@ if (process.env.HEARMEOUT_ENABLED !== "0") {
     // all of Node 2 (Movie Night included) in a crash loop. Discord
     // interactions stay off until the worker credential is provisioned.
     ...(process.env.HEARMEOUT_WORKER_CREDENTIAL ? {} : { DISCORD_PUBLIC_KEY: "" }),
+    ...(hearMeOutSingleReady
+      ? { HEARMEOUT_SINGLE_BROADCAST: process.env.HEARMEOUT_SINGLE_BROADCAST ?? "1", HEARMEOUT_ACTIVITY_TENANT_ID: process.env.HEARMEOUT_ACTIVITY_TENANT_ID ?? "spacemountainlive" }
+      : { HEARMEOUT_SINGLE_BROADCAST: "" }),
   }]);
   console.info("[hearmeout] Room and voice web runtime configured on Node 2.");
 } else {
