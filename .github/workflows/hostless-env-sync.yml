@@ -41,6 +41,13 @@ jobs:
           # shared with Movie Night) until MT flips this to "1".
           APOLLO_RUNTIME_NODE1_LOUNGE_MOVIE_PLAYBACK_ENABLED: "0"
           APOLLO_RUNTIME_NODE1_LOUNGE_VOTEBUMP_THRESHOLD: "3"
+          # Lounge money events (Wave 2D #10/#11/#12): every lane gated OFF
+          # until MT OAuth/scopes. TWITCH_EVENTSUB_SECRET is the existing
+          # Actions secret (name/status only); no new secret is created.
+          APOLLO_RUNTIME_NODE1_TWITCH_EVENTSUB_SECRET: ${{ secrets.TWITCH_EVENTSUB_SECRET }}
+          APOLLO_RUNTIME_NODE1_LOUNGE_EVENTSUB_ENABLED: "0"
+          APOLLO_RUNTIME_NODE1_LOUNGE_ADS_ENABLED: "0"
+          APOLLO_RUNTIME_NODE1_LOUNGE_STREAMELEMENTS_ENABLED: "0"
         run: |
           set +e
           node scripts/hostless/ensure-node-app.mjs "${{ inputs.node }}" "${GITHUB_SHA}" > /tmp/sync.log 2>&1
