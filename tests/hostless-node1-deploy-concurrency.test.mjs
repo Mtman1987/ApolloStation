@@ -6,8 +6,9 @@ const release = await readFile(new URL("../.github/workflows/hostless-three-node
 const recovery = await readFile(new URL("../.github/workflows/apollo-recovery-node1.yml", import.meta.url), "utf8");
 
 test("Node 1 recovery workflow edits enter the fully gated production release path", () => {
-  assert.match(release, /- ".github\/workflows\/apollo-recovery-node1\.yml"/);
-  assert.match(release, /\.github\/workflows\/apollo-recovery-node1\.yml[^\n]*\n[\s\S]{0,160}NODE1=true|apps\/spmt-service\/\*\|\.github\/workflows\/apollo-recovery-node1\.yml/);
+  const push = release.split("  push:")[1]?.split("  workflow_dispatch:")[0] || "";
+  assert.match(push, /- \".github\/workflows\/apollo-recovery-node1\.yml\"/);
+  assert.match(release, /tools\/apollo-bulletin\/\*\|\.github\/workflows\/apollo-recovery-node1\.yml\|\.github\/workflows\/hostless-three-node-deploy\.yml\) NODE1=true/);
   assert.doesNotMatch(recovery, /^  push:/m);
 });
 
