@@ -20,7 +20,7 @@ jobs:
         run: |
           set +e
           node --test tools/apollo-bulletin/degraded-persistence.test.mjs tools/apollo-bulletin/readiness.test.mjs tools/apollo-bulletin/schedule.test.mjs tools/apollo-bulletin/recovery.test.mjs tests/apollo-bulletin-hosted-worker.test.mjs tests/apollo-bulletin-browser-sim.test.mjs tests/apollo-bulletin-overlay.test.mjs tests/hostless-runtime-config-bootstrap.test.mjs > /tmp/gate.log 2>&1
-          echo "status=$?"
-          grep -E "^(not ok|✖|ℹ fail|ℹ pass)" /tmp/gate.log | head -30
-          grep -B5 -A25 "not ok" /tmp/gate.log | head -80
-          tail -30 /tmp/gate.log
+          s=$?
+          echo "::warning::gate-test-status=$s"
+          grep -E "not ok|✖" /tmp/gate.log | head -20 | while IFS= read -r line; do echo "::warning::$line"; done
+          grep -A12 "not ok" /tmp/gate.log | head -60 | while IFS= read -r line; do echo "::warning::$line"; done
