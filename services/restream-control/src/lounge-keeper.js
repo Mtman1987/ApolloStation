@@ -148,7 +148,7 @@ async function main() {
   const { chromium } = require('playwright');
   const browser = await chromium.launch({
     executablePath: process.env.CHROME_PATH || undefined,
-    headless: true,
+    headless: process.env.KEEPER_HEADED !== '1',
     args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu',
       '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream',
       '--autoplay-policy=no-user-gesture-required',
