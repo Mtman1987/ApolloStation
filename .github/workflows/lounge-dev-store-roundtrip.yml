@@ -1,0 +1,72 @@
+name: Lounge dev-store round-trip (bot-own store)
+
+# Wave 1A gap #15 proof: save + load a Lounge persistence snapshot through
+# the real Discord dev-store WITHOUT reading MT's DMs. The store target is
+# the bot's own DM (DEV_STORE_DISCORD_USER_ID = bot user id, resolved from
+# /users/@me at runtime), so MT's inbox is never touched. Status only in
+# logs; the bot token never prints.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  roundtrip:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Save and reload a lounge snapshot via the bot-own dev-store
+        env:
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+        run: |
+          node --input-type=module - <<'NODE'
+          import { mkdtempSync, rmSync } from "node:fs";
+          import { tmpdir } from "node:os";
+          import { join } from "node:path";
+          import { DatabaseSync } from "node:sqlite";
+
+          const token = process.env.DISCORD_BOT_TOKEN;
+          if (!token) { console.error("::error::DISCORD_BOT_TOKEN secret is empty"); process.exit(1); }
+          const me = await fetch("https://discord.com/api/v10/users/@me", {
+            headers: { authorization: `Bot ${token}` },
+          });
+          if (!me.ok) { console.error(`::error::bot identity check HTTP ${me.status}`); process.exit(1); }
+          const bot = await me.json();
+          // Bot-own store: DM with itself. dev-store.mjs refuses to fall back
+          // to MT's channel when a user id is explicitly set.
+          process.env.DEV_STORE_DISCORD_USER_ID = bot.id;
+          delete process.env.DEV_STORE_CHANNEL_ID;
+
+          const { snapshotLoungeState, restoreLoungeState } =
+            await import("./scripts/hostless/lounge-persistence.mjs");
+
+          const dir = mkdtempSync(join(tmpdir(), "lounge-roundtrip-"));
+          const path = join(dir, "rooms.db");
+          const nonce = `wave1a-${Date.now()}`;
+          const db = new DatabaseSync(path);
+          db.exec("CREATE TABLE hmo_program(id TEXT PRIMARY KEY, body TEXT)");
+          db.prepare("INSERT INTO hmo_program VALUES('main', ?)").run(JSON.stringify({ queue: [nonce] }));
+          db.close();
+
+          const files = [{ key: "lounge:roundtrip-probe", path, label: "roundtrip-probe" }];
+          const saved = await snapshotLoungeState({ files, force: true });
+          console.log("snapshot:", JSON.stringify(saved));
+          if (saved[0].action !== "saved") process.exit(1);
+
+          rmSync(path);
+          const restored = await restoreLoungeState({ files });
+          console.log("restore:", JSON.stringify(restored));
+          if (restored[0].action !== "restored") process.exit(1);
+
+          const check = new DatabaseSync(path, { readOnly: true });
+          const body = check.prepare("SELECT body FROM hmo_program WHERE id='main'").get().body;
+          check.close();
+          if (!body.includes(nonce)) { console.error("::error::round-trip content mismatch"); process.exit(1); }
+          console.log("::notice::lounge dev-store round-trip OK (bot-own store, MT DMs untouched)");
+          NODE
