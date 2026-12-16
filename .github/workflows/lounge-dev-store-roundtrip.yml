@@ -32,6 +32,7 @@ jobs:
       - name: Save and reload a lounge snapshot via the webhook-own store
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          DISCORD_HEAD_UPLOAD_WEBHOOK: ${{ secrets.DISCORD_HEAD_UPLOAD_WEBHOOK }}
         run: |
           node --input-type=module - <<'NODE'
           import { mkdtempSync, rmSync } from "node:fs";
@@ -41,8 +42,16 @@ jobs:
           import { DatabaseSync } from "node:sqlite";
           import { snapshotLoungeState, restoreLoungeState } from "./scripts/hostless/lounge-persistence.mjs";
 
-          const webhook = process.env.DISCORD_WEBHOOK_URL;
-          if (!webhook) { console.error("::error::DISCORD_WEBHOOK_URL secret is empty"); process.exit(1); }
+          // Pick the first webhook secret that actually resolves (some
+          // script-added secrets are stale); status only, never the URL.
+          let webhook = null;
+          for (const candidate of [process.env.DISCORD_WEBHOOK_URL, process.env.DISCORD_HEAD_UPLOAD_WEBHOOK]) {
+            if (!candidate) continue;
+            const probe = await fetch(candidate.replace(/\/+$/, ""));
+            console.log("webhook candidate probe HTTP", probe.status);
+            if (probe.ok) { webhook = candidate; break; }
+          }
+          if (!webhook) { console.error("::error::no live Discord webhook secret"); process.exit(1); }
           const base = webhook.replace(/\/+$/, "");
           let messageId = null;
 
@@ -98,5 +107,7 @@ jobs:
           const body = check.prepare("SELECT body FROM hmo_program WHERE id='main'").get().body;
           check.close();
           if (!body.includes(nonce)) { console.error("::error::round-trip content mismatch"); process.exit(1); }
+          // Clean up the probe message so the channel stays tidy.
+          if (messageId) await fetch(`${base}/messages/${messageId}`, { method: "DELETE" }).catch(() => {});
           console.log("::notice::lounge dev-store round-trip OK (webhook-own store, MT DMs untouched)");
           NODE
