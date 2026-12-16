@@ -62,8 +62,12 @@ export interface LoungeCommandOptionsV1 {
   modProviderIds?: string[];
   /** Lounge uptime anchor; defaults to process start of this module instance. */
   startedAtMs?: number;
-  /** AI-backed commands stay "waiting" until a key probe proves real. */
+  /** AI-backed commands stay "waiting" until a key probe proves real.
+   *  Probe 2026-12-16 (lounge-ai-key-probe run 49881545561): Venice 200
+   *  (real), OpenAI 401, Gemini 403 — so !t rides Venice text; !img/!say
+   *  still wait for image/TTS lanes. */
   aiReady?: boolean;
+  aiTranslate?: (text: string) => Promise<string>;
 }
 
 interface BalanceRow { name: string; balance: number; updatedAt: string }
@@ -103,7 +107,7 @@ const SOCIAL: Record<string, (actor: string, target?: string) => string> = {
 
 export const LOUNGE_COMMAND_DIRECTORY: ReadonlyArray<{ category: string; commands: string[] }> = [
   { category: "1 Social", commands: Object.keys(SOCIAL).map((c) => `!${c} @user`) },
-  { category: "2 Utility", commands: ["!commands [1-8]", "!uptime", "!lurk", "!unlurk", "!time", "!img/!t/!say (waiting: AI key probe)"] },
+  { category: "2 Utility", commands: ["!commands [1-8]", "!uptime", "!lurk", "!unlurk", "!time", "!t <lang> <text>", "!img/!say (waiting: image/TTS lane)"] },
   { category: "3 Points/XP", commands: ["!points", "!checkin", "!givepoints @user <amount>", "!stealpoints @user <amount>", "!pleader", "!xpleader"] },
   { category: "4 Gamble/Raffle", commands: ["!gamble <amount|all>", "!roll <amount>", "!double", "!coinflip [heads|tails] [amount]", "!tickets [count]", "!raffle"] },
   { category: "5 Mod/Admin", commands: ["!addpoints @user <amount>", "!setpoints @user <amount>", "!raffleopen [prize]", "!raffledraw", "!raffleclose", "!mode <name> <on|off>", "!brb", "!back", "!clearpoints @user"] },
@@ -235,10 +239,18 @@ export class LoungeCommandTable {
         reply = since ? `@${name} is back after lurking ${formatDuration(this.nowMs() - Date.parse(since))}!` : `@${name} is back!`;
         break;
       }
-      case "img": case "t": case "say":
-        reply = this.options.aiReady
-          ? `@${name}, !${command} is wired but its provider lane is not switched on yet.`
-          : `@${name}, !${command} is waiting on a verified AI key (probe pending) — everything else in !commands works now.`;
+      case "t": {
+        const text = args.join(" ").trim();
+        if (!text) reply = "Usage: !t <lang> <text>  (e.g. !t es hello chat)";
+        else if (!this.options.aiTranslate) reply = `@${name}, !t is waiting on a verified AI key — everything else in !commands works now.`;
+        else {
+          try { reply = `@${name}: ${(await this.options.aiTranslate(text)).slice(0, 400)}`; }
+          catch { reply = `@${name}, translation is temporarily unavailable.`; }
+        }
+        break;
+      }
+      case "img": case "say":
+        reply = `@${name}, !${command} is waiting on its ${command === "img" ? "image" : "TTS"} lane (Venice text key verified 2026-12-16; OpenAI/Gemini keys failed probe) — everything else in !commands works now.`;
         break;
       case "points": {
         let xpText = "";

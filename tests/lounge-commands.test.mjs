@@ -77,9 +77,9 @@ test("social, utility, directory, uptime, lurk, AI-waiting commands", async () =
   assert.match(await table.handle(toMessage(discordMessage("!uptime"))), /up 1h 30m/);
   assert.match(await table.handle(toMessage(discordMessage("!lurk"))), /lurking/);
   assert.match(await table.handle(toMessage(discordMessage("!unlurk"))), /back/);
-  assert.match(await table.handle(toMessage(discordMessage("!img a mountain"))), /waiting on a verified AI key/);
-  assert.match(await table.handle(toMessage(discordMessage("!t es hello"))), /waiting/);
-  assert.match(await table.handle(toMessage(discordMessage("!say hello"))), /waiting/);
+  assert.match(await table.handle(toMessage(discordMessage("!img a mountain"))), /waiting on its image lane/);
+  assert.match(await table.handle(toMessage(discordMessage("!t es hello"))), /waiting on a verified AI key/);
+  assert.match(await table.handle(toMessage(discordMessage("!say hello"))), /waiting on its TTS lane/);
   assert.equal(await table.handle(toMessage(discordMessage("!sr never gonna"))), undefined);
 });
 
@@ -130,6 +130,14 @@ test("give/steal and mod-gated admin + raffle lifecycle", async () => {
   assert.match(await table.handle(modMsg("!mode gamble off")), /mode gamble is now OFF/);
   assert.match(await table.handle(modMsg("!brb")), /quick break/);
   assert.match(await table.handle(modMsg("!back")), /We're back/);
+});
+
+test("!t translates through the verified Venice lane when wired", async () => {
+  const table = new LoungeCommandTable({
+    store: { persistent: false, load: async () => null, save: () => undefined },
+    aiTranslate: async (text) => `translated:${text}`,
+  });
+  assert.match(await table.handle(toMessage(discordMessage("!t es hello chat"))), /@MT: translated:es hello chat/);
 });
 
 test("consumer gates Twitch off until bot OAuth switch flips", async () => {
