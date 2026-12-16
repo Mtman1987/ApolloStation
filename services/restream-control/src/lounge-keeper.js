@@ -120,7 +120,7 @@ async function ensureSignedIn(page) {
   await delay(3000); // let Turnstile settle if present
   await clickLabel(page, [/^log in$/i, /^sign in$/i, /^continue$/i]);
   await delay(8000);
-  await reportStatus('keeper after login submit url=' + page.url() + ' buttons=' + (await visibleButtons(page)).slice(0, 12).join(' | '));
+  await reportStatus('keeper after login submit url=' + page.url() + ' buttons=' + (await visibleButtons(page)).slice(0, 12).join(' | ') + ' text=' + (await page.evaluate(() => document.body.innerText.replace(/\s+/g, ' ').slice(0, 300)).catch(() => '')));
   await page.goto(STUDIO_URL, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
   await delay(8000);
   state = await studioState(page);
