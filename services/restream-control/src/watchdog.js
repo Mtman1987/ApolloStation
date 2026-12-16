@@ -54,7 +54,12 @@ function createLoungeWatchdog({
   let lastState = null;
 
   async function request(path, method = 'GET') {
-    const response = await fetchImpl(base + path, { method, headers, body: method === 'POST' ? '{}' : undefined });
+    // Bounded: a hung control service (Chromium launch) must surface as
+    // 'unreachable' + backoff, never stall the watchdog silently.
+    const response = await fetchImpl(base + path, {
+      method, headers, body: method === 'POST' ? '{}' : undefined,
+      signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(20000) : undefined,
+    });
     const body = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error('restream-control ' + path + ' answered ' + response.status + (body?.error ? ': ' + body.error : ''));
     return body;
