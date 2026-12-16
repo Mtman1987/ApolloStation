@@ -8,6 +8,7 @@ import { mergeNebulaRuntimeConfig, resolveNebulaServerTarget } from "./nebula-ru
 import { optionalWorkerEnabled } from "./worker-flags.mjs";
 import { superviseServices } from "./service-supervisor.mjs";
 import { restoreLoungeState } from "./lounge-persistence.mjs";
+import { devStoreEnabled } from "./dev-store.mjs";
 
 // Hostless does not guarantee Node environment defaults. Set production explicitly
 // before spawning child services so browser session cookies are shared across the
@@ -199,7 +200,13 @@ if (role === "node2" && process.env.HEARMEOUT_ENABLED !== "0") {
   } catch (error) {
     console.warn("[lounge-persistence] restore skipped: " + error.message);
   }
-  node2.push(["scripts/hostless/lounge-persistence.mjs", { LOUNGE_PERSISTENCE_WATCH: "1" }, { restartOnExit: true, nodeArgs: ["--max-old-space-size=64"] }]);
+  // Watcher only when the dev-store can actually save (bot token present);
+  // otherwise it would be a useless always-on process.
+  if (devStoreEnabled) {
+    node2.push(["scripts/hostless/lounge-persistence.mjs", { LOUNGE_PERSISTENCE_WATCH: "1" }, { restartOnExit: true, nodeArgs: ["--max-old-space-size=64"] }]);
+  } else {
+    console.warn("[lounge-persistence] watcher deferred: DISCORD_BOT_TOKEN not provisioned on Node 2.");
+  }
 }
 const hearMeOutSpmtOrigin = process.env.SPMT_ORIGIN?.trim() || "https://apollo-node-1.hostless.app";
 if (process.env.HEARMEOUT_ENABLED !== "0") {
