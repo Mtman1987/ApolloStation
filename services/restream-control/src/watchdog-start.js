@@ -34,6 +34,7 @@ try {
 }
 
 if (watchdog) {
+  writeStatus({ mode, state: 'starting', checkedAt: new Date().toISOString() });
   watchdog.start();
   console.log('[Lounge] Broadcast watchdog running against ' + origin + ' in ' + mode + ' mode (' +
     (mode === 'active' ? '15s' : '60s') + ' checks, 30s failure backoff).');
