@@ -52,7 +52,12 @@ const MIRROR_TABLES: MirrorTable[] = [
 const DIRTY_TABLE = "spmt_turso_sync_dirty";
 const ROWS_PER_STATEMENT = 100;
 const STATEMENTS_PER_PIPELINE = 20;
-const MAX_DIRTY_ROWS_PER_TABLE_PER_SYNC = 500_000;
+// Lean cap: syncTable loads every dirty row, its local row and the remote
+// copy into heap at once. At 500k, a fresh boot (182,648 hydrated XP rows all
+// marked dirty by triggers) OOM-killed spmt-service under its 384MB heap cap
+// in a restart loop (2026-12-16). 2,000/cycle drains gradually; identical
+// rows clear without write quota, so the backlog is reads, not writes.
+const MAX_DIRTY_ROWS_PER_TABLE_PER_SYNC = 2_000;
 
 const env = (name: string) => process.env[name]?.trim() || undefined;
 const dbUrl = () => env("TURSO_DATABASE_URL") || env("SHARED_TURSO_DATABASE_URL");
