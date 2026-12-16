@@ -35,13 +35,14 @@ jobs:
           RESTREAM_PASSWORD: ${{ secrets.RESTREAM_PASSWORD }}
           TWITCH_CLIENT_ID: ${{ secrets.TWITCH_CLIENT_ID }}
           TWITCH_CLIENT_SECRET: ${{ secrets.TWITCH_CLIENT_SECRET }}
+          KEEPER_HEADED: "1"
           KEEPER_DRY_RUN: "${{ inputs.dry_run && '1' || '0' }}"
           GH_TOKEN: "${{ github.token }}"
           KEEPER_HOLD_MINUTES: "${{ inputs.hold_minutes || '335' }}"
         run: |
           export CHROME_PATH="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
           echo "chrome: $CHROME_PATH"
-          node src/lounge-keeper.js
+          xvfb-run -a -s '-screen 0 1280x900x24' node src/lounge-keeper.js
       - name: Upload diagnostic screenshot
         if: always()
         uses: actions/upload-artifact@v4
