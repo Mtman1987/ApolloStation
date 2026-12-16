@@ -27,24 +27,24 @@ test('watchdog requires the dedicated credential and an origin', () => {
   assert.throws(() => createLoungeWatchdog({ credential }), /requires the restream-control origin/);
 });
 
-test('offline state presses Go Live through the service contract', async () => {
+test('active mode: offline state presses Go Live through the service contract', async () => {
   const service = fakeService([{ body: { state: 'offline' } }, { body: { ok: true, state: 'live' } }]);
-  const watchdog = createLoungeWatchdog({ origin: 'http://127.0.0.1:3018/', credential, fetchImpl: service.fetchImpl, log: silentLog });
+  const watchdog = createLoungeWatchdog({ origin: 'http://127.0.0.1:3018/', credential, mode: 'active', fetchImpl: service.fetchImpl, log: silentLog });
   await watchdog.tick();
   assert.deepEqual(service.calls.map(([m, p]) => [m, p]), [['GET', '/restream/status'], ['POST', '/restream/start']]);
   assert.equal(service.calls[0][2], 'Bearer ' + credential);
 });
 
-test('login_required state runs the vaulted login routine', async () => {
+test('active mode: login_required state runs the vaulted login routine', async () => {
   const service = fakeService([{ body: { state: 'login_required' } }, { body: { ok: true, state: 'offline' } }]);
-  const watchdog = createLoungeWatchdog({ origin: 'http://127.0.0.1:3018', credential, fetchImpl: service.fetchImpl, log: silentLog });
+  const watchdog = createLoungeWatchdog({ origin: 'http://127.0.0.1:3018', credential, mode: 'active', fetchImpl: service.fetchImpl, log: silentLog });
   await watchdog.tick();
   assert.deepEqual(service.calls.map(([m, p]) => [m, p]), [['GET', '/restream/status'], ['POST', '/restream/login']]);
 });
 
 test('live state does nothing beyond the status check', async () => {
   const service = fakeService([{ body: { state: 'live' } }]);
-  const watchdog = createLoungeWatchdog({ origin: 'http://127.0.0.1:3018', credential, fetchImpl: service.fetchImpl, log: silentLog });
+  const watchdog = createLoungeWatchdog({ origin: 'http://127.0.0.1:3018', credential, mode: 'active', fetchImpl: service.fetchImpl, log: silentLog });
   await watchdog.tick();
   assert.deepEqual(service.calls.map(([m, p]) => [m, p]), [['GET', '/restream/status']]);
 });
@@ -65,4 +65,31 @@ test('failures back off for 30s instead of crashing or hammering', async () => {
   clock += 30001;
   await watchdog.tick();
   assert.equal(service.calls.length, 2, 'checks resume after the backoff');
+});
+
+test('monitor is the default and never POSTs, whatever the state', async () => {
+  for (const state of ['offline', 'login_required', 'live', 'unknown']) {
+    const service = fakeService([{ body: { state, automationEnabled: false } }]);
+    const seen = [];
+    const watchdog = createLoungeWatchdog({
+      origin: 'http://127.0.0.1:3018', credential,
+      fetchImpl: service.fetchImpl, log: silentLog, onStatus: (s) => seen.push(s),
+    });
+    assert.equal(watchdog.mode, 'monitor');
+    await watchdog.tick();
+    assert.deepEqual(service.calls.map(([m, p]) => [m, p]), [['GET', '/restream/status']], state);
+    assert.equal(seen[0].mode, 'monitor');
+    assert.equal(seen[0].state, state);
+  }
+});
+
+test('any non-active mode value stays monitor (safe default)', async () => {
+  const service = fakeService([{ body: { state: 'offline' } }]);
+  const watchdog = createLoungeWatchdog({
+    origin: 'http://127.0.0.1:3018', credential, mode: 'ACTIVE-please',
+    fetchImpl: service.fetchImpl, log: silentLog,
+  });
+  assert.equal(watchdog.mode, 'monitor');
+  await watchdog.tick();
+  assert.equal(service.calls.length, 1);
 });
