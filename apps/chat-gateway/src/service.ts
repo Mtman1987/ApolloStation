@@ -8,6 +8,7 @@ import { DiscordDmAdultModeAssistant } from "./discord-dm-adult-mode.js";
 import { PollinationsStreamWeaverImageProvider, CloudflareStreamWeaverImageProvider, EdenStreamWeaverImageProvider, StreamWeaverGenerationStore, AsyncStreamWeaverGenerationStore, NodeSeaArtCommandRunner, SeaArtCliProvider, StreamWeaverImageGenerationService, StreamWeaverImageWorker, StreamWeaverProviderRuntime, StreamWeaverSuiteActionJobExecutor, StreamWeaverAvatarWorker, BlenderAvatarGeometry, StreamWeaverRuntimeSettingsStore, type StreamWeaverBotActionExecutorV1 } from "@spmt/streamweaver";
 import { NebulaArcadeProviderRuntime, loadNebulaArcadeProviderConfig, type NebulaArcadeProviderConfigV1, type NebulaDiscordDashboardEgressV1 } from "@spmt/nebula-arcade";
 import { ChatGatewayRuntime, SqliteChatGatewayStore, createShadowChatProviderSenders, type ChatGatewayConsumerV1, type ChatProviderSenderV1 } from "./index.js";
+import { createLoungeCommandConsumer } from "./lounge-commands.js";
 import { ChatProviderConnectionSupervisor, SqliteProviderConnectionStore, type ProviderConnectionConfigV1 } from "./connection-supervisor.js";
 import { createFirstPartyChatProviderAdapters } from "./provider-drivers.js";
 import { SpmtChatProviderGrantSource } from "./spmt-provider-grants.js";
@@ -305,6 +306,43 @@ export class SupervisedChatGatewayService {
       }
       consumers.push(...this.streamweaver.consumers);
       observers.push(...this.streamweaver.messageObservers);
+    }
+    // Lounge parity Wave 1D command table (#17/#7/#9/#21): Discord guild
+    // lane today; Twitch joins the same table after bot OAuth by setting
+    // LOUNGE_COMMANDS_ENABLED=all (single-owner switch vs StreamWeaver
+    // donor/economy consumers). Points payouts persist via the Discord
+    // dev-store (sandbox MT) while Turso writes are quota-blocked; XP
+    // readouts use the StreamWeaver service identity's xp:read scope.
+    const loungeMode = (process.env.LOUNGE_COMMANDS_ENABLED ?? "discord").trim().toLowerCase();
+    if (loungeMode !== "off") {
+      let devStore: { devStoreEnabled: boolean; devStoreLoad(key: string): Promise<unknown>; devStoreSave(key: string, value: unknown): void } | undefined;
+      const loadDevStore = async () => {
+        if (!devStore) {
+          try { devStore = await import(new URL("../../../scripts/hostless/dev-store.mjs", import.meta.url).href); }
+          catch { devStore = { devStoreEnabled: false, devStoreLoad: async () => null, devStoreSave: () => undefined }; }
+        }
+        return devStore!;
+      };
+      let memoryState: unknown = null;
+      const xpClient = this.streamweaverClient ?? client;
+      consumers.push(createLoungeCommandConsumer({
+        store: {
+          persistent: true,
+          load: async () => { const ds = await loadDevStore(); return ds.devStoreEnabled ? ds.devStoreLoad("lounge-commands:spacemountainlive") : memoryState; },
+          save: async (state) => { memoryState = state; const ds = await loadDevStore(); if (ds.devStoreEnabled) ds.devStoreSave("lounge-commands:spacemountainlive", state); },
+        },
+        xp: {
+          getXpWallet: (tenantId, userId) => xpClient.getXpWallet(tenantId, userId),
+          getXpLeaderboard: (tenantId, limit) => xpClient.getXpLeaderboard(tenantId, limit),
+        },
+        modProviderIds: (process.env.LOUNGE_MOD_PROVIDER_IDS ?? "").split(",").map((v) => v.trim()).filter(Boolean),
+        aiReady: process.env.LOUNGE_AI_COMMANDS_READY === "1",
+        enabledProviders: loungeMode === "all" ? ["discord", "twitch"] : ["discord"],
+        send: (message) => {
+          if (!connectedGateway) throw new Error("Chat Gateway egress is not ready");
+          return connectedGateway.send({ schemaVersion: 1, ...message, provider: message.provider as "discord" | "twitch" });
+        },
+      }) as ChatGatewayConsumerV1);
     }
     if (options.nebulaArcade) {
       this.getNebulaArcadeAccessToken = createInternalServiceTokenProvider({ spmtOrigin: options.spmtOrigin, serviceId: "nebula-arcade", credential: options.nebulaArcade.credential, ...(fetchImpl ? { fetchImpl } : {}) });
