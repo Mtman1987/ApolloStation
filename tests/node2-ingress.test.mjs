@@ -44,3 +44,33 @@ test('Node 2 proxies identity/OAuth paths to the SPMT origin with cookies', asyn
     await Promise.all([new Promise(r=>ingress.close(r)),new Promise(r=>identity.close(r)),new Promise(r=>stream.close(r))]);
   }
 });
+
+test('Node 2 sends bare browser app navigations into the Apollo shell and proxies core SPMT lanes', async () => {
+  const { isCoreSpmtPath, shellRedirectAppId } = await import('../scripts/hostless/node2-ingress.mjs');
+  assert.equal(shellRedirectAppId('/apps/streamweaver', new URLSearchParams(), 'text/html'), 'streamweaver');
+  assert.equal(shellRedirectAppId('/apps/streamweaver', new URLSearchParams('surface=shell'), 'text/html'), null);
+  assert.equal(shellRedirectAppId('/apps/streamweaver', new URLSearchParams('surface=standalone'), 'text/html'), null);
+  assert.equal(shellRedirectAppId('/apps/streamweaver', new URLSearchParams(), '*/*'), null);
+  assert.equal(shellRedirectAppId('/apps/discord-stream-hub/overlay/lounge', new URLSearchParams(), 'text/html'), null);
+  assert.equal(isCoreSpmtPath('/v1/workspace/profile'), true);
+  assert.equal(isCoreSpmtPath('/v1/overlay/tenant-outputs'), true);
+  assert.equal(isCoreSpmtPath('/v1/identity/twitch-bots'), true);
+  assert.equal(isCoreSpmtPath('/v1/assistant/streams'), false);
+  const spmt = createServer((req, res) => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ app: 'spmt', url: req.url })); });
+  const stream = createServer((req, res) => { res.end(JSON.stringify({ app: 'streamweaver' })); });
+  await Promise.all([new Promise(r => spmt.listen(0, '127.0.0.1', r)), new Promise(r => stream.listen(0, '127.0.0.1', r))]);
+  const ingress = createNode2Ingress({ streamweaverPort: stream.address().port, spmtOrigin: `http://127.0.0.1:${spmt.address().port}`, shellOrigin: 'https://shell.example' });
+  await new Promise(r => ingress.listen(0, '127.0.0.1', r));
+  const origin = `http://127.0.0.1:${ingress.address().port}`;
+  try {
+    const nav = await fetch(origin + '/apps/streamweaver?view=integrations', { headers: { accept: 'text/html' }, redirect: 'manual' });
+    assert.equal(nav.status, 302);
+    assert.equal(nav.headers.get('location'), 'https://shell.example/?app=streamweaver&view=integrations');
+    const frame = await (await fetch(origin + '/apps/streamweaver?surface=shell', { headers: { accept: 'text/html' } })).json();
+    assert.equal(frame.app, 'streamweaver');
+    const profile = await (await fetch(origin + '/v1/workspace/profile')).json();
+    assert.equal(profile.app, 'spmt');
+  } finally {
+    await Promise.all([new Promise(r => ingress.close(r)), new Promise(r => spmt.close(r)), new Promise(r => stream.close(r))]);
+  }
+});
