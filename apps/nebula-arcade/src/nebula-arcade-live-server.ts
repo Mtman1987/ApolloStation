@@ -6,6 +6,8 @@ import { pathToFileURL } from 'node:url';
 import { SpmtClient } from '@spmt/sdk';
 import { createNebulaArcadeSandboxHost } from './nebula-arcade-sandbox-server.js';
 import { NebulaMosaicRuntime } from './mosaic-runtime.js';
+import { createMosaicGenerator } from './mosaic-generation.js';
+import { timingSafeEqual } from 'node:crypto';
 import { renderNebulaMosaicOverlay, NEBULA_MOSAIC_OVERLAY_JS } from './mosaic-overlay.js';
 import type { NebulaBrowserAuth } from './control-surface.js';
 
@@ -20,7 +22,7 @@ export function createNebulaArcadeLiveHost(options:{databasePath:string;tenantId
  const mosaicStoreMode=options.mosaicStoreMode??(process.env.NEBULA_ARCADE_MOSAIC_STORE==="turso"?"turso":"sqlite");
  const mosaicTursoDatabaseUrl=options.mosaicTursoDatabaseUrl??process.env.TURSO_DATABASE_URL;
  const mosaicTursoAuthToken=options.mosaicTursoAuthToken??process.env.TURSO_AUTH_TOKEN;
- const mosaic=new NebulaMosaicRuntime(options.databasePath,undefined,{storeMode:mosaicStoreMode,...(mosaicTursoDatabaseUrl?{tursoUrl:mosaicTursoDatabaseUrl}:{}),...(mosaicTursoAuthToken?{tursoAuthToken:mosaicTursoAuthToken}:{})});
+ const mosaic=new NebulaMosaicRuntime(options.databasePath,createMosaicGenerator(),{storeMode:mosaicStoreMode,...(mosaicTursoDatabaseUrl?{tursoUrl:mosaicTursoDatabaseUrl}:{}),...(mosaicTursoAuthToken?{tursoAuthToken:mosaicTursoAuthToken}:{})});
  const mosaicChannels=new Set([options.channelId,...(options.channels??[])].map(value=>String(value||'').trim()).filter(Boolean));
  const base=createNebulaArcadeSandboxHost({...options,port:0,host:'127.0.0.1',authenticate,client});let basePort=0;
  const server=createServer(async(request,response)=>{try{
@@ -40,6 +42,28 @@ export function createNebulaArcadeLiveHost(options:{databasePath:string;tenantId
     if(!mosaicChannels.has(channel)){response.writeHead(404,{'content-type':'application/json','cache-control':'no-store'});response.end(JSON.stringify({error:'not_found'}));return;}
     response.writeHead(200,{'content-type':'application/json; charset=utf-8','cache-control':'no-store'});
     response.end(JSON.stringify(await mosaic.snapshot(options.tenantId,channel)));return;
+  }
+  // Lounge command forwarding (Wave 2A): Node 1's lounge-games lane posts
+  // !mosaic / paint commands here with a shared service credential so the
+  // artwork queue + generation live with Nebula on Node 2. No browser
+  // session, no chat transport needed; Twitch/Discord adapters plug into
+  // the Node 1 ingress unchanged once bot OAuth lands.
+  if(request.method==='POST'&&url.pathname==='/v1/nebula/mosaic/command'){
+    const presented=String(request.headers.authorization||'').replace(/^Bearer\s+/i,'');
+    const accepted=[options.credential,process.env.LOUNGE_COMMAND_CREDENTIAL||'',process.env.DSH_SERVICE_SECRET||''].filter((value)=>value.length>=16);
+    const authorized=accepted.some((expected)=>{const a=Buffer.from(presented),b=Buffer.from(expected);return a.length===b.length&&timingSafeEqual(a,b);});
+    if(!authorized){response.writeHead(401,{'content-type':'application/json','cache-control':'no-store'});response.end(JSON.stringify({error:'unauthorized'}));return;}
+    const chunks:Buffer[]=[];let size=0;
+    for await(const chunk of request){const part=Buffer.from(chunk as Buffer);size+=part.length;if(size>16384)throw new Error('Request body is too large');chunks.push(part);}
+    const body=JSON.parse(Buffer.concat(chunks).toString('utf8')||'{}') as Record<string,unknown>;
+    const channel=String(body.channel||options.channelId).trim();
+    if(!mosaicChannels.has(channel)){response.writeHead(404,{'content-type':'application/json','cache-control':'no-store'});response.end(JSON.stringify({error:'not_found'}));return;}
+    const playerId=String(body.playerId||body.userId||'').trim().slice(0,120);
+    const text=String(body.text||'').trim().slice(0,500);
+    if(!playerId||!text){response.writeHead(400,{'content-type':'application/json','cache-control':'no-store'});response.end(JSON.stringify({error:'invalid_command_payload'}));return;}
+    const result=await mosaic.handle({tenantId:options.tenantId,channel,playerId,username:String(body.username||playerId).slice(0,80),displayName:String(body.displayName||body.username||playerId).slice(0,80),text,moderator:body.moderator===true||body.isMod===true||body.isOwner===true,...(typeof body.requestId==='string'&&body.requestId?{requestId:body.requestId.slice(0,120)}:{})});
+    response.writeHead(200,{'content-type':'application/json; charset=utf-8','cache-control':'no-store'});
+    response.end(JSON.stringify({handled:result.handled,reply:result.reply??null,generated:result.generated===true,snapshot:result.state??await mosaic.snapshot(options.tenantId,channel)}));return;
   }
   let rewritten:Buffer|undefined;
   if(request.method!=="GET"&&request.method!=="HEAD"&&!(url.pathname==='/apps/nebula-arcade'&&url.searchParams.get('action')==='control')){
