@@ -69,8 +69,9 @@ export interface LoungeCommandOptionsV1 {
   startedAtMs?: number;
   /** AI-backed commands stay "waiting" until a key probe proves real.
    *  Probe 2026-12-16 (lounge-ai-key-probe run 49881545561): Venice 200
-   *  (real), OpenAI 401, Gemini 403 — so !t rides Venice text; !img/!say
-   *  still wait for image/TTS lanes. */
+   *  (real), OpenAI 401, Gemini 403 — so !t rides Venice text. !say/!img
+   *  landed Wave 3 as Node 1 Stella lanes (browser TTS + Pollinations),
+   *  forwarded like media commands; no provider key needed. */
   aiReady?: boolean;
   aiTranslate?: (text: string) => Promise<string>;
   /** Wave 2C (#19): forward media-lane commands (!sr/!votebump/!wr/…) and
@@ -118,18 +119,18 @@ const SOCIAL: Record<string, (actor: string, target?: string) => string> = {
 
 export const LOUNGE_COMMAND_DIRECTORY: ReadonlyArray<{ category: string; commands: string[] }> = [
   { category: "1 Social", commands: Object.keys(SOCIAL).map((c) => `!${c} @user`) },
-  { category: "2 Utility", commands: ["!commands [1-8]", "!uptime", "!lurk", "!unlurk", "!time", "!t <lang> <text>", "!img/!say (waiting: image/TTS lane)"] },
+  { category: "2 Utility", commands: ["!commands [1-8]", "!uptime", "!lurk", "!unlurk", "!time", "!t <lang> <text>", "!say <text>", "!img <prompt>", "!stella"] },
   { category: "3 Points/XP", commands: ["!points", "!checkin", "!givepoints @user <amount>", "!stealpoints @user <amount>", "!pleader", "!xpleader"] },
   { category: "4 Gamble/Raffle", commands: ["!gamble <amount|all>", "!roll <amount>", "!double", "!coinflip [heads|tails] [amount]", "!tickets [count]", "!raffle"] },
   { category: "6 Pokémon", commands: ["!pack", "!collection", "!show <card>", "!deck [3 cards]", "!trade @user <card> for <card>", "!battle @user"] },
-  { category: "7 Media/Discord", commands: ["!sr <YouTube link>", "!queue", "!skip", "!votebump <login>", "!wr <title>", "!online", "Stella, open a pack"] },
+  { category: "7 Media/Discord", commands: ["!sr <YouTube link>", "!queue", "!skip", "!votebump <login>", "!wr <title>", "!online", "!say <text>", "!img <prompt>", "Stella, open a pack"] },
   { category: "8 Mod/Admin", commands: ["!addpoints @user <amount>", "!setpoints @user <amount>", "!raffleopen [prize]", "!raffledraw", "!raffleclose", "!mode <name> <on|off>", "!brb", "!back", "!clearpoints @user"] },
 ];
 
 const MOD_COMMANDS = new Set(["addpoints", "setpoints", "clearpoints", "raffleopen", "raffledraw", "raffleclose", "mode", "brb", "back"]);
 const MUTATING = new Set(["checkin", "givepoints", "stealpoints", "gamble", "gambel", "roll", "double", "coinflip", "tickets", ...LOUNGE_POKEMON_MUTATING, ...MOD_COMMANDS]);
 /** Media-lane commands owned by Node 1 DSH ingress; forwarded, never duplicated here. */
-export const LOUNGE_MEDIA_COMMANDS = new Set(["sr", "songrequest", "queue", "nowplaying", "np", "skip", "next", "clearqueue", "votebump", "bump", "spotlight", "wr", "watchrequest", "moviequeue", "wrqueue", "wrskip", "wrclear"]);
+export const LOUNGE_MEDIA_COMMANDS = new Set(["sr", "songrequest", "queue", "nowplaying", "np", "skip", "next", "clearqueue", "votebump", "bump", "spotlight", "wr", "watchrequest", "moviequeue", "wrqueue", "wrskip", "wrclear", "say", "img", "hush", "stella"]);
 
 export function parseLoungeCommand(text: string): { command: string; args: string[] } | undefined {
   const match = /^!([a-z][a-z0-9_]*)\b[ \t]*(.*)$/i.exec(text.trim());
@@ -233,7 +234,7 @@ export class LoungeCommandTable {
     const parsed = parseLoungeCommand(message.text) ?? parseNaturalLoungeCommand(message.text);
     if (!parsed) return undefined;
     const { command, args } = parsed;
-    const known = command in SOCIAL || (LOUNGE_MEDIA_COMMANDS.has(command) && Boolean(this.options.forwardMedia)) || ["commands", "uptime", "lurk", "unlurk", "time", "img", "t", "say", "online",
+    const known = command in SOCIAL || (LOUNGE_MEDIA_COMMANDS.has(command) && Boolean(this.options.forwardMedia)) || ["commands", "uptime", "lurk", "unlurk", "time", "img", "t", "say", "hush", "stella", "online",
       "points", "checkin", "givepoints", "stealpoints", "pleader", "xpleader", "gamble", "gambel", "roll",
       "double", "coinflip", "tickets", "raffle", ...LOUNGE_POKEMON_COMMANDS, ...MOD_COMMANDS].includes(command);
     if (!known) return undefined;
@@ -259,7 +260,11 @@ export class LoungeCommandTable {
       const forwarded = this.options.forwardMedia
         ? await this.options.forwardMedia(message, `!${command}${args.length ? ` ${args.join(" ")}` : ""}`).catch(() => undefined)
         : undefined;
-      reply = forwarded ?? `@${name}, the Lounge media lane (!${command}) is waiting on its Node 1 command credential — !commands lists what works now.`;
+      reply = forwarded ?? (command === "say"
+        ? `@${name}, !say is waiting on its TTS lane (Node 1 Stella lane unreachable) — !commands lists what works now.`
+        : command === "img"
+          ? `@${name}, !img is waiting on its image lane (Node 1 Stella lane unreachable) — !commands lists what works now.`
+          : `@${name}, the Lounge media lane (!${command}) is waiting on its Node 1 command credential — !commands lists what works now.`);
     } else if ((LOUNGE_POKEMON_COMMANDS as ReadonlyArray<string>).includes(command)) {
       state.pokemon ??= emptyLoungePokemonState();
       reply = handleLoungePokemonCommand(command, args, {
@@ -269,7 +274,11 @@ export class LoungeCommandTable {
         adjustBalance: (k, n, delta) => { const row = this.balance(state, k, n); row.balance += delta; return row.balance; },
         random: this.random, nowMs: this.nowMs,
         showcase: (card: LoungePokemonCardV1, owner: string) => {
-          if (this.options.forwardMedia) void this.options.forwardMedia(message, `!showcase ${card.id}|${card.name}|${card.rarity}|${owner}`).catch(() => undefined);
+          if (this.options.forwardMedia) {
+            void this.options.forwardMedia(message, `!showcase ${card.id}|${card.name}|${card.rarity}|${owner}`).catch(() => undefined);
+            // Stella reacts on stream (Wave 3); internal event lane, reply ignored.
+            void this.options.forwardMedia(message, `!stellaevent ${command === "pack" ? "pack" : "showcase"}|${owner}|${card.name}`).catch(() => undefined);
+          }
         },
       }) ?? `@${name}, !pokemon lists the Pokémon commands.`;
     } else if (command === "online") {
@@ -315,9 +324,6 @@ export class LoungeCommandTable {
         }
         break;
       }
-      case "img": case "say":
-        reply = `@${name}, !${command} is waiting on its ${command === "img" ? "image" : "TTS"} lane (Venice text key verified 2026-12-16; OpenAI/Gemini keys failed probe) — everything else in !commands works now.`;
-        break;
       case "points": {
         let xpText = "";
         if (this.options.xp && message.actor.canonicalUserId) {
@@ -338,6 +344,8 @@ export class LoungeCommandTable {
           state.checkins[key] = day;
           me.balance += CHECKIN_POINTS;
           reply = `@${name} checked in! +${CHECKIN_POINTS} lounge points (balance ${fmt(me.balance)}).`;
+          // Stella welcomes them on stream (Wave 3); fire-and-forget.
+          if (this.options.forwardMedia) void this.options.forwardMedia(message, `!stellaevent checkin|${name}`).catch(() => undefined);
         }
         break;
       }
