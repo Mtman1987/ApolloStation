@@ -99,7 +99,12 @@ async function ensureSignedIn(page) {
   const config = loginConfigFromEnv();
   if (!config) throw new Error('login_required and RESTREAM_EMAIL/PASSWORD not configured');
   log('login-start');
+  await page.goto('https://app.restream.io/login', { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
+  await delay(6000);
+  await reportStatus('keeper login page ' + page.url() + ' buttons=' + (await visibleButtons(page)).slice(0, 12).join(' | '));
   await performRestreamLogin(page, config, { clickSubmit: labels => clickLabel(page, labels) });
+  await delay(6000);
+  await reportStatus('keeper after login submit url=' + page.url() + ' buttons=' + (await visibleButtons(page)).slice(0, 12).join(' | '));
   await page.goto(STUDIO_URL, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
   await delay(8000);
   state = await studioState(page);
@@ -160,7 +165,7 @@ async function main() {
         }
       } else if (live === true) offlineSince = null;
     } catch (e) {
-      log('keeper-error', { error: String(e.message || e).slice(0, 200) });
+      log('keeper-error', { error: String(e.message || e).slice(0, 200) }); await reportStatus('keeper error: ' + String(e.message || e).slice(0, 200) + ' url=' + page.url());
       await page.goto(STUDIO_URL, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
       await delay(10000);
     }
