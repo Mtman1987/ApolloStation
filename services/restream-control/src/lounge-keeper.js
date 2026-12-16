@@ -102,8 +102,24 @@ async function ensureSignedIn(page) {
   await page.goto('https://app.restream.io/login', { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
   await delay(6000);
   await reportStatus('keeper login page ' + page.url() + ' buttons=' + (await visibleButtons(page)).slice(0, 12).join(' | '));
-  await performRestreamLogin(page, config, { clickSubmit: labels => clickLabel(page, labels) });
-  await delay(6000);
+  // Real keyboard input (React forms ignore synthetic value-set fills).
+  const emailSel = 'input[type="email"], input[name="email"], input[autocomplete="username"]';
+  const passSel = 'input[type="password"]';
+  if (await page.locator(emailSel).first().isVisible().catch(() => false)) {
+    await page.locator(emailSel).first().click();
+    await page.keyboard.type(config.email, { delay: 30 });
+  }
+  if (!(await page.locator(passSel).first().isVisible().catch(() => false))) {
+    await clickLabel(page, [/^continue$/i, /^log in$/i, /^sign in$/i]);
+    await delay(4000);
+  }
+  if (await page.locator(passSel).first().isVisible().catch(() => false)) {
+    await page.locator(passSel).first().click();
+    await page.keyboard.type(config.password, { delay: 30 });
+  }
+  await delay(3000); // let Turnstile settle if present
+  await clickLabel(page, [/^log in$/i, /^sign in$/i, /^continue$/i]);
+  await delay(8000);
   await reportStatus('keeper after login submit url=' + page.url() + ' buttons=' + (await visibleButtons(page)).slice(0, 12).join(' | '));
   await page.goto(STUDIO_URL, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
   await delay(8000);
