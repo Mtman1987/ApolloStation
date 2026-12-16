@@ -1,0 +1,26 @@
+name: wave1a diagnose (temporary)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      - run: npm run build:hostless
+      - name: gate test set
+        run: |
+          set +e
+          node --test tools/apollo-bulletin/degraded-persistence.test.mjs tools/apollo-bulletin/readiness.test.mjs tools/apollo-bulletin/schedule.test.mjs tools/apollo-bulletin/recovery.test.mjs tests/apollo-bulletin-hosted-worker.test.mjs tests/apollo-bulletin-browser-sim.test.mjs tests/apollo-bulletin-overlay.test.mjs tests/hostless-runtime-config-bootstrap.test.mjs > /tmp/gate.log 2>&1
+          echo "status=$?"
+          grep -E "^(not ok|✖|ℹ fail|ℹ pass)" /tmp/gate.log | head -30
+          grep -B5 -A25 "not ok" /tmp/gate.log | head -80
+          tail -30 /tmp/gate.log
