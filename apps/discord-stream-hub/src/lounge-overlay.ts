@@ -66,7 +66,7 @@ export class DshLoungeOverlayWeb {
     let tenantId: string; try { tenantId = tenant(url); } catch (error) { response.writeHead(400, { "content-type": "text/plain; charset=utf-8" }); response.end(safe(error)); return; }
     const endpoint = `/apps/discord-stream-hub/api/lounge/state?tenant=${encodeURIComponent(tenantId)}`;
     response.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", });
-    response.end(renderOverlay(endpoint));
+    response.end(renderOverlay(endpoint, loungePanel(url)));
   }
 
   private broadcast(tenantId: string) {
@@ -115,7 +115,7 @@ export class AsyncDshLoungeOverlayWeb {
     let tenantId:string;try{tenantId=tenant(url);}catch(error){response.writeHead(400,{"content-type":"text/plain; charset=utf-8"});response.end(safe(error));return;}
     const endpoint=`/apps/discord-stream-hub/api/lounge/state?tenant=${encodeURIComponent(tenantId)}`;
     response.writeHead(200,{"content-type":"text/html; charset=utf-8","cache-control":"no-store",});
-    response.end(renderOverlay(endpoint));
+    response.end(renderOverlay(endpoint,loungePanel(url)));
   }
   private async state(response:ServerResponse,url:URL){
     try{
@@ -211,7 +211,9 @@ const STELLA_DONOR_AVATAR_BASE = "https://cdn.jsdelivr.net/gh/Mtman1987/streamwe
 // video + neon broadcast frame (#21e6ff, tenant-output.html), Stella bottom-left,
 // right rail (now/clock, music worker panel, Space Mountain Chat/Top 5), bottom
 // live-creator + ChatTag cards, Powered by spacemountain.live / Built by Mtman1987.
-function renderOverlay(endpoint: string) {
+const LOUNGE_PANELS = new Set(["main","now","music","chat","creator0","creator1","tag","athena"]);
+function loungePanel(url: URL): string { const panel = String(url.searchParams.get("panel") || "").trim().toLowerCase(); return LOUNGE_PANELS.has(panel) ? panel : ""; }
+function renderOverlay(endpoint: string, panel = "") {
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SpaceMountainLive Lounge</title><style>
 /* Resurrected old Lounge composite (MT screenshots 2026-12-16): starfield, neon-cyan
    frames, Stella bottom-left over stage, right rail, bottom creator + ChatTag cards.
@@ -222,8 +224,8 @@ html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#01030d;col
 .stars-video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none;opacity:.9}.stars{position:absolute;inset:0;pointer-events:none;background-image:radial-gradient(#fff 1px,transparent 1.4px),radial-gradient(#bfe9ff 1px,transparent 1.4px),radial-gradient(#fff .6px,transparent 1px);background-size:110px 110px,170px 170px,64px 64px;background-position:0 0,40px 70px,15px 30px;opacity:.75}
 .grid{position:relative;z-index:2;display:grid;height:100%;grid-template-columns:minmax(0,1fr) 24.5vw;grid-template-rows:minmax(0,1fr) 17.5vh;gap:1.6vh 1.2vw}
 .frame{border:2px solid #19d7ff;border-radius:18px;background:linear-gradient(165deg,#0a1c4add,#050d2bee);box-shadow:0 0 18px #19d7ff88,inset 0 0 24px #19d7ff22,0 18px 50px #000a}
-.main{position:relative;overflow:hidden;background:#000}
-.spotlight-media,.img-lane{position:absolute;inset:0;width:100%;height:100%;border:0;background:#000}
+.main{position:relative;overflow:hidden;background:radial-gradient(circle at 50% 38%,#17305d99,transparent 62%),linear-gradient(160deg,#071638,#040a24)}
+.spotlight-media,.img-lane{position:absolute;inset:0;width:100%;height:100%;border:0;background:transparent}
 .img-lane{object-fit:cover}
 .lane-placeholder{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:24px;color:#bfe9ff;font-size:clamp(15px,1.5vw,24px);line-height:1.45;background:radial-gradient(circle at 50% 40%,#12325e88,transparent 65%),linear-gradient(160deg,#071638,#040a24)}
 .lane-placeholder b{display:block;font-size:1.5em;letter-spacing:.14em;color:#fff;margin-bottom:.4em;text-shadow:0 0 18px #19d7ff}
@@ -297,7 +299,23 @@ h1{font-size:clamp(26px,3.2vw,54px);line-height:1;margin:.12em 0;text-shadow:0 0
 .break-card span,.brb-card .sub{font-size:clamp(17px,1.8vw,30px);opacity:.9;margin-top:.5em}
 .brb-card .since{margin-top:1em;color:#8fdcff;letter-spacing:.18em;text-transform:uppercase;font-size:clamp(12px,1.1vw,18px)}
 .hidden{display:none!important}
-</style></head><body><main class="stage"><video class="stars-video" autoplay muted loop playsinline preload="auto" src="/assets/overlay-bay/starfield-pingpong.mp4"></video><div class="stars"></div>
+/* OverlayBay panel mode: one Lounge frontend, each region is an editable
+   OverlayBay widget source (?panel=main|now|music|chat|creator0|creator1|tag|athena).
+   The 24/7 Channel scene composes these; direct URL keeps full composite. */
+body[data-panel] .stage{padding:0;background:transparent}
+body[data-panel] .stars-video,body[data-panel] .stars,body[data-panel] .strip,body[data-panel] .marquee,body[data-panel] .money-banner,body[data-panel] .break-card{display:none!important}
+body[data-panel] .grid{display:block;height:100%}
+body[data-panel] .main,body[data-panel] .rail,body[data-panel] .bottom,body[data-panel] .stella{display:none!important}
+body[data-panel="main"] .main{display:block!important;position:absolute;inset:0}
+body[data-panel="now"] .rail,body[data-panel="music"] .rail,body[data-panel="chat"] .rail{display:block!important;position:absolute;inset:0}
+body[data-panel="now"] .rail>*:not(.now-pill),body[data-panel="music"] .rail>*:not(.worker-panel),body[data-panel="chat"] .rail>*:not(.chat-panel){display:none!important}
+body[data-panel="now"] .now-pill,body[data-panel="music"] .worker-panel,body[data-panel="chat"] .chat-panel{position:absolute;inset:0;height:100%}
+body[data-panel="creator0"] .bottom,body[data-panel="creator1"] .bottom,body[data-panel="tag"] .bottom{display:block!important;position:absolute;inset:0}
+body[data-panel="creator0"] .bottom>*:not(#creatorCard0),body[data-panel="creator1"] .bottom>*:not(#creatorCard1),body[data-panel="tag"] .bottom>*:not(.tag-card){display:none!important}
+body[data-panel="creator0"] #creatorCard0,body[data-panel="creator1"] #creatorCard1,body[data-panel="tag"] .tag-card{position:absolute;inset:0;height:100%}
+body[data-panel="athena"] .stella{display:grid!important;left:0;bottom:0;width:100%;height:100%}
+.stella canvas{max-width:100%;max-height:100%;filter:drop-shadow(0 12px 24px #000c) drop-shadow(0 0 26px #2cc7ff88)}
+</style></head><body data-panel="${panel}"><main class="stage"><video class="stars-video" autoplay muted loop playsinline preload="auto" src="/assets/overlay-bay/starfield-pingpong.mp4"></video><div class="stars"></div>
 <div class="strip" aria-label="Lounge status"><span class="pill"><span id="liveDot" class="dot"></span><span id="liveLabel">LIVE</span></span><span id="stripHost" class="pill">STELLA · IDLE</span><span id="stripMusic" class="pill hidden"></span><span id="stripSpot" class="pill hidden"></span><span id="stripMovie" class="pill hidden"></span><span id="stripGame" class="pill hidden"></span><span id="stripMode" class="pill">LOUNGE</span></div>
 <div class="grid">
 <section class="main frame">
@@ -321,18 +339,25 @@ h1{font-size:clamp(26px,3.2vw,54px);line-height:1;margin:.12em 0;text-shadow:0 0
 </div>
 <div></div>
 </div>
-<aside class="stella" id="stellaAside"><div id="stellaFrame" class="frame"><video id="stellaVideo" autoplay muted loop playsinline preload="auto" aria-label="Stella"></video><img id="stella" class="hidden" alt="Stella"></div><div class="name">STELLA · HOST</div></aside>
+<aside class="stella" id="stellaAside"><div id="stellaFrame" class="frame"><video id="stellaVideo" class="hidden" autoplay muted loop playsinline preload="auto" crossorigin="anonymous" aria-label="Athena"></video><canvas id="athenaCanvas" aria-label="Athena"></canvas><img id="stella" class="hidden" alt="Stella"></div><div class="name">ATHENA · HOST</div></aside>
 <div id="moneyBanner" class="money-banner hidden"><b id="moneyTitle"></b><span id="moneyDetail"></span></div>
 <div id="breakCard" class="break-card hidden"><div><b>COMMERCIAL BREAK</b><span id="breakDetail">Back soon — ads keep the Lounge free.</span></div></div>
 <div id="marquee" class="marquee"><div id="marqueeTrack" class="track"><span>Welcome to the SpaceMountain community.</span></div></div>
 <audio id="speech" preload="auto"></audio></main>
 <script>
 const endpoint=${JSON.stringify(endpoint)},avatarBase=${JSON.stringify(STELLA_DONOR_AVATAR_BASE)};let lastAudio='',lastGesture=-1,lastAvatar='',lastMarquee='',avatarState='';const img=document.getElementById('stella'),video=document.getElementById('stellaVideo'),frame=document.getElementById('stellaFrame'),audio=document.getElementById('speech');
+/* Athena stand-in clips are green-screen donor mp4s (no Stella GIFs yet):
+   chroma-key green to alpha on canvas so she composites over the stage,
+   as in MT's old screenshots. CDN sends CORS *, canvas stays untainted;
+   on any failure fall back to the raw video. */
+const athenaCanvas=document.getElementById('athenaCanvas'),athenaCtx=athenaCanvas.getContext('2d',{willReadFrequently:true});let chromaOk=true,chromaBusy=false;
+function chromaTick(){requestAnimationFrame(chromaTick);if(chromaBusy||!chromaOk||video.classList.contains('hidden')&&!video.src)return;if(video.readyState<2||video.paused)return;chromaBusy=true;try{const w=Math.min(540,video.videoWidth||540),h=Math.max(1,Math.round(w*(video.videoHeight||540)/(video.videoWidth||540)));if(athenaCanvas.width!==w){athenaCanvas.width=w;athenaCanvas.height=h}athenaCtx.drawImage(video,0,0,w,h);const px=athenaCtx.getImageData(0,0,w,h),d=px.data;for(let i=0;i<d.length;i+=4){const r=d[i],g=d[i+1],b=d[i+2],m=Math.max(r,b),key=g-m;if(key>24){d[i+3]=key>90?0:Math.round(255*(1-(key-24)/66));d[i+1]=m}}athenaCtx.putImageData(px,0,0);if(athenaCanvas.classList.contains('hidden')){athenaCanvas.classList.remove('hidden');video.classList.add('hidden')}}catch{chromaOk=false;athenaCanvas.classList.add('hidden');video.classList.remove('hidden')}chromaBusy=false}
+requestAnimationFrame(chromaTick);
 function text(id,value){document.getElementById(id).textContent=value||''}function pill(id,value){const el=document.getElementById(id);el.textContent=value||'';el.classList.toggle('hidden',!value)}function fmt(sec){sec=Math.max(0,sec|0);const h=Math.floor(sec/3600),m=Math.floor((sec%3600)/60);return h+'h '+String(m).padStart(2,'0')+'m'}
 function pickAnimation(data){const manifest=data.avatar?.animations||{},host=data.host||{};const desired=host.gesture||host.persistent||'idle';return manifest[desired]||manifest[host.persistent]||manifest.idle||null}
 function applyAvatar(data){const host=data.host||{},animation=pickAnimation(data);
- if(animation&&animation.url){if(animation.url!==lastAvatar){lastAvatar=animation.url;img.src=animation.url}img.classList.remove('hidden');video.classList.add('hidden');if(!video.paused)video.pause()}
- else{img.classList.add('hidden');video.classList.remove('hidden');const wanted=host.speaking||host.persistent==='talking'||data.stella?.speaking?'talking':'idle';if(wanted!==avatarState){avatarState=wanted;video.src=avatarBase+'/'+wanted+'.mp4';video.play().catch(()=>{})}else if(video.paused&&video.readyState>2){video.play().catch(()=>{})}}
+ if(animation&&animation.url){if(animation.url!==lastAvatar){lastAvatar=animation.url;img.src=animation.url}img.classList.remove('hidden');video.classList.add('hidden');athenaCanvas.classList.add('hidden');if(!video.paused)video.pause()}
+ else{img.classList.add('hidden');if(!chromaOk)video.classList.remove('hidden');const wanted=host.speaking||host.persistent==='talking'||data.stella?.speaking?'talking':'idle';if(wanted!==avatarState){avatarState=wanted;video.src=avatarBase+'/'+wanted+'.mp4';video.play().catch(()=>{})}else if(video.paused&&video.readyState>2){video.play().catch(()=>{})}}
  const nonce=host.gestureNonce??0;
  if(host.gesture&&nonce!==lastGesture){frame.className='frame';void frame.offsetWidth;frame.classList.add('gesture-'+host.gesture)}
  lastGesture=nonce;}
@@ -386,10 +411,16 @@ function applyMedia(media){try{
   if(ytReady&&ytPlayer&&ytPlayer.loadVideoById){ytPlayer.loadVideoById(song.videoId)}
   else{const wanted=song;setTimeout(function(){if(!ytReady&&currentMusicItem&&currentMusicItem.id===wanted.id){const holder=document.getElementById('musicPlayer');if(holder)holder.innerHTML='<iframe class="music-frame" title="Lounge music" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen src="https://www.youtube-nocookie.com/embed/'+encodeURIComponent(wanted.videoId)+'?autoplay=1&rel=0"></iframe>'}},4000)}}
 }catch{}}
+let gameReady=false,gameRetryAt=0;
+window.addEventListener('message',function(ev){if(ev.data&&ev.data.type==='nebula-mosaic-ready'){gameReady=true;const f=document.getElementById('gameFrame'),ph=document.getElementById('spotlightPlaceholder');f.classList.remove('hidden');ph.classList.add('hidden')}});
 function applyGames(games,media){try{const active=games?.activeGame||null;const spot=media?.spotlight?.current||null;const frameEl=document.getElementById('gameFrame'),ph=document.getElementById('spotlightPlaceholder');
  pill('gamePill',active?'GAME: '+active.name+' · spmt '+active.id+' join':'');
- const url=active&&!spot&&/^https:///.test(active.embedUrl||'')?active.embedUrl:'';
- if(url!==lastGameUrl){lastGameUrl=url;if(url){frameEl.src=url;frameEl.classList.remove('hidden');ph.classList.add('hidden')}else{frameEl.removeAttribute('src');frameEl.classList.add('hidden');if(!spot)ph.classList.remove('hidden')}}
+ const url=active&&!spot&&/^https:\/\//.test(active.embedUrl||'')?active.embedUrl:'';
+ const needsHandshake=/\/mosaic(?:\?|$)/.test(url);
+ if(url!==lastGameUrl){lastGameUrl=url;gameReady=false;gameRetryAt=Date.now()+30000;
+  if(url){frameEl.src=url;if(needsHandshake){frameEl.classList.add('hidden');ph.classList.remove('hidden')}else{frameEl.classList.remove('hidden');ph.classList.add('hidden')}}
+  else{frameEl.removeAttribute('src');frameEl.classList.add('hidden');if(!spot)ph.classList.remove('hidden')}}
+ else if(url&&needsHandshake&&!gameReady&&Date.now()>gameRetryAt){gameRetryAt=Date.now()+30000;frameEl.src=url}
 }catch{}}
 function applyMoney(money){try{
  const card=money?.current||null,banner=document.getElementById('moneyBanner'),brk=document.getElementById('breakCard');
@@ -406,7 +437,7 @@ function ackSpeech(id){fetch(endpoint.replace('/state','/stella/advance'),{metho
 function applyStella(stella){try{
  const aside=document.getElementById('stellaAside'),current=stella&&!stella.muted?stella.current:null;
  aside.classList.toggle('speaking',!!current);
- document.querySelector('.stella .name').textContent=current?'STELLA · SPEAKING':'STELLA · HOST';
+ document.querySelector('.stella .name').textContent=current?'ATHENA · SPEAKING':'ATHENA · HOST';
  if(current&&current.id!==lastSpeechId){lastSpeechId=current.id;
   const est=Math.min(30000,Math.max(2500,current.estMs||4000));
   clearTimeout(speechAckTimer);
