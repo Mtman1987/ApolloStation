@@ -13,8 +13,13 @@ const API = "https://discord.com/api/v10";
 export const devStoreEnabled = Boolean(TOKEN && USER_ID);
 export const devStoreStatus = { enabled: devStoreEnabled, lastSaveAt: null, lastSaveKey: null, lastError: null, lastLoadAt: null };
 
-let channelId = process.env.DEV_STORE_CHANNEL_ID || "1416041303707353119"; // MT <-> SPMT DM, already open
-const messageIds = new Map();
+// Channel safety: the hardcoded channel is MT's DM and is only used for the
+// default MT sandbox. If DEV_STORE_DISCORD_USER_ID is explicitly set (e.g. a
+// bot-own store for round-trip tests), never fall back to MT's channel —
+// open that user's DM instead, unless a channel is explicitly given.
+let channelId = process.env.DEV_STORE_CHANNEL_ID
+  || (process.env.DEV_STORE_DISCORD_USER_ID ? "" : "1416041303707353119");
+const messageCache = new Map();
 const timers = new Map();
 
 async function discord(path, options = {}) {
@@ -40,11 +45,13 @@ async function dmChannel() {
 const marker = (key) => `spacemountain-dev-store:${key}`;
 
 async function findMessage(key) {
-  if (messageIds.has(key)) return messageIds.get(key);
+  // Cache the whole message: callers need .id (edit) and .attachments (load).
+  // Caching only the id broke every load after the first save in a process.
+  if (messageCache.has(key)) return messageCache.get(key);
   const channel = await dmChannel();
   const messages = await discord(`/channels/${channel}/messages?limit=50`);
   const found = messages.find((m) => m.content === marker(key) && m.attachments?.length);
-  if (found) messageIds.set(key, found.id);
+  if (found) messageCache.set(key, found);
   return found || null;
 }
 
@@ -55,6 +62,7 @@ export async function devStoreLoad(key) {
   const res = await fetch(message.attachments[0].url);
   if (!res.ok) throw new Error("dev-store download HTTP " + res.status);
   const buf = Buffer.from(await res.arrayBuffer());
+  devStoreStatus.lastLoadAt = new Date().toISOString();
   return JSON.parse(gunzipSync(buf).toString("utf8"));
 }
 
@@ -68,7 +76,7 @@ async function devStoreWrite(key, value) {
   const message = existing
     ? await discord(`/channels/${channel}/messages/${existing.id}`, { method: "PATCH", body: form })
     : await discord(`/channels/${channel}/messages`, { method: "POST", body: form });
-  messageIds.set(key, message.id);
+  messageCache.set(key, message);
   devStoreStatus.lastSaveAt = new Date().toISOString();
   devStoreStatus.lastSaveKey = key;
   devStoreStatus.lastError = null;
@@ -86,4 +94,17 @@ export function devStoreSave(key, value) {
       console.error("[dev-store] save failed for " + key + ": " + error.message);
     });
   }, 3000));
+}
+
+// Immediate save (no debounce) for snapshot writers and round-trip tests.
+// Returns the Discord message id; throws on failure so callers can log it.
+export async function devStoreSaveNow(key, value) {
+  if (!devStoreEnabled) throw new Error("dev-store is not enabled (DISCORD_BOT_TOKEN missing)");
+  clearTimeout(timers.get(key));
+  try {
+    return await devStoreWrite(key, value);
+  } catch (error) {
+    devStoreStatus.lastError = error.message;
+    throw error;
+  }
 }
