@@ -13,7 +13,14 @@ export function isHearMeOutPath(path) {
   return path === '/apps/hearmeout' || path.startsWith('/apps/hearmeout/') ||
     path === '/api/hearmeout' || path.startsWith('/api/hearmeout/') ||
     path === '/api/watch' || path.startsWith('/api/watch/') ||
-    path === '/api/internal/watch' || path.startsWith('/api/internal/watch/') || path === '/health/hearmeout';
+    path === '/api/internal/watch' || path.startsWith('/api/internal/watch/') || path === '/health/hearmeout' ||
+    // Lounge media/activity surfaces: Node 1 integrated server forwards these
+    // to the HearMeOut origin (Node 2); without them here they fell through to
+    // StreamWeaver and 404'd inside the Lounge overlay iframes.
+    path === '/activity' || path === '/activity-lite' || path === '/watch' ||
+    path === '/lounge-media/player' || path === '/spotlight-media' || path.startsWith('/spotlight-media/') ||
+    path === '/api/spotlight-media' || path.startsWith('/api/spotlight-media/') ||
+    path === '/api/discord/interactions';
 }
 
 export function isMovieNightPath(path) {
