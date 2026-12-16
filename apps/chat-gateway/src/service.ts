@@ -350,6 +350,29 @@ export class SupervisedChatGatewayService {
           if (!translated) throw new Error("Venice translation empty");
           return translated;
         } } : {}),
+        // Wave 2C (#19): Discord/Twitch media commands + Pokémon showcase
+        // forward to the Node 1 DSH ingress with the existing shared
+        // DSH_SERVICE_SECRET (no new secret). Unconfigured => honest reply.
+        forwardMedia: async (message, text) => {
+          const credential = (process.env.LOUNGE_COMMAND_CREDENTIAL ?? process.env.DSH_SERVICE_SECRET ?? process.env.DSH_WORKER_CREDENTIAL ?? "").trim();
+          if (credential.length < 16) return undefined;
+          const origin = (process.env.LOUNGE_MEDIA_ORIGIN ?? "https://apollo-node-1.hostless.app").replace(/\/$/, "");
+          const response = await fetch(`${origin}/apps/discord-stream-hub/api/lounge/command`, {
+            method: "POST",
+            headers: { authorization: `Bearer ${credential}`, "content-type": "application/json" },
+            body: JSON.stringify({
+              transport: message.provider === "twitch" ? "twitch" : "discord",
+              tenantId: message.tenantId, userId: message.actor.providerUserId,
+              displayName: message.actor.displayName ?? message.actor.username, text,
+              isMod: Boolean(message.actor.roles?.includes("moderator")),
+              isOwner: Boolean(message.actor.roles?.includes("broadcaster")),
+            }),
+            signal: AbortSignal.timeout(8_000),
+          });
+          if (!response.ok) return undefined;
+          const payload = await response.json() as { handled?: boolean; reply?: string | null };
+          return payload.handled && payload.reply ? payload.reply : undefined;
+        },
         enabledProviders: loungeMode === "all" ? ["discord", "twitch"] : ["discord"],
         send: (message) => {
           if (!connectedGateway) throw new Error("Chat Gateway egress is not ready");

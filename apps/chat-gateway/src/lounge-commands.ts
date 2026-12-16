@@ -11,6 +11,11 @@
 // gated off by default so this lane can never double-reply alongside the
 // StreamWeaver donor/economy consumers before that single-owner switch.
 //
+import {
+  LOUNGE_POKEMON_COMMANDS, LOUNGE_POKEMON_MUTATING, emptyLoungePokemonState,
+  handleLoungePokemonCommand, type LoungePokemonCardV1, type LoungePokemonStateV1,
+} from "./lounge-pokemon.js";
+
 // Money rules (min-max + no double-count):
 // - !points / !pleader readouts come from the live SPMT XP wallet /
 //   leaderboard (read-only). XP itself is never spent or minted here.
@@ -68,6 +73,10 @@ export interface LoungeCommandOptionsV1 {
    *  still wait for image/TTS lanes. */
   aiReady?: boolean;
   aiTranslate?: (text: string) => Promise<string>;
+  /** Wave 2C (#19): forward media-lane commands (!sr/!votebump/!wr/…) and
+   *  Pokémon showcase cards to the Node 1 media ingress. Returns the ingress
+   *  reply, or undefined when unconfigured/unreachable (honest fallback). */
+  forwardMedia?: (message: LoungeCommandMessageV1, text: string) => Promise<string | undefined>;
 }
 
 interface BalanceRow { name: string; balance: number; updatedAt: string }
@@ -81,11 +90,13 @@ interface LoungeStateV1 {
   modes: Record<string, boolean>;
   lastGamble: Record<string, { amount: number; at: number }>;
   stealCooldown: Record<string, number>;
+  pokemon: LoungePokemonStateV1;
 }
 
 const emptyState = (): LoungeStateV1 => ({
   schemaVersion: 1, balances: {}, processed: {}, checkins: {}, lurkers: {},
   raffle: { open: false, prize: 0, entries: {} }, modes: {}, lastGamble: {}, stealCooldown: {},
+  pokemon: emptyLoungePokemonState(),
 });
 
 const CHECKIN_POINTS = 100;
@@ -110,17 +121,49 @@ export const LOUNGE_COMMAND_DIRECTORY: ReadonlyArray<{ category: string; command
   { category: "2 Utility", commands: ["!commands [1-8]", "!uptime", "!lurk", "!unlurk", "!time", "!t <lang> <text>", "!img/!say (waiting: image/TTS lane)"] },
   { category: "3 Points/XP", commands: ["!points", "!checkin", "!givepoints @user <amount>", "!stealpoints @user <amount>", "!pleader", "!xpleader"] },
   { category: "4 Gamble/Raffle", commands: ["!gamble <amount|all>", "!roll <amount>", "!double", "!coinflip [heads|tails] [amount]", "!tickets [count]", "!raffle"] },
-  { category: "5 Mod/Admin", commands: ["!addpoints @user <amount>", "!setpoints @user <amount>", "!raffleopen [prize]", "!raffledraw", "!raffleclose", "!mode <name> <on|off>", "!brb", "!back", "!clearpoints @user"] },
+  { category: "6 Pokémon", commands: ["!pack", "!collection", "!show <card>", "!deck [3 cards]", "!trade @user <card> for <card>", "!battle @user"] },
+  { category: "7 Media/Discord", commands: ["!sr <YouTube link>", "!queue", "!skip", "!votebump <login>", "!wr <title>", "!online", "Stella, open a pack"] },
+  { category: "8 Mod/Admin", commands: ["!addpoints @user <amount>", "!setpoints @user <amount>", "!raffleopen [prize]", "!raffledraw", "!raffleclose", "!mode <name> <on|off>", "!brb", "!back", "!clearpoints @user"] },
 ];
 
 const MOD_COMMANDS = new Set(["addpoints", "setpoints", "clearpoints", "raffleopen", "raffledraw", "raffleclose", "mode", "brb", "back"]);
-const MUTATING = new Set(["checkin", "givepoints", "stealpoints", "gamble", "gambel", "roll", "double", "coinflip", "tickets", ...MOD_COMMANDS]);
+const MUTATING = new Set(["checkin", "givepoints", "stealpoints", "gamble", "gambel", "roll", "double", "coinflip", "tickets", ...LOUNGE_POKEMON_MUTATING, ...MOD_COMMANDS]);
+/** Media-lane commands owned by Node 1 DSH ingress; forwarded, never duplicated here. */
+export const LOUNGE_MEDIA_COMMANDS = new Set(["sr", "songrequest", "queue", "nowplaying", "np", "skip", "next", "clearqueue", "votebump", "bump", "spotlight", "wr", "watchrequest", "moviequeue", "wrqueue", "wrskip", "wrclear"]);
 
 export function parseLoungeCommand(text: string): { command: string; args: string[] } | undefined {
   const match = /^!([a-z][a-z0-9_]*)\b[ \t]*(.*)$/i.exec(text.trim());
   if (!match) return undefined;
   const rest = (match[2] ?? "").trim();
   return { command: match[1]!.toLowerCase(), args: rest ? rest.split(/\s+/) : [] };
+}
+
+/** Wave 2C (#19) Discord natural commands: addressed phrasing maps onto the
+ *  same table ("Stella, open a pack", "spmt my points"). Mosaic phrasing is
+ *  deliberately NOT claimed — the Nebula consumer owns `spmt mosaic …`. */
+export function parseNaturalLoungeCommand(text: string): { command: string; args: string[] } | undefined {
+  const addressed = /^(?:stella|spmt)[,:]?\s+(.+)$/i.exec(text.trim());
+  if (!addressed) return undefined;
+  const body = addressed[1]!.trim();
+  if (/^(mosaic|pixelbattle|reveal)\b/i.test(body)) return undefined;
+  const bang = parseLoungeCommand(body.startsWith("!") ? body : `!${body}`);
+  const phrases: Array<[RegExp, string]> = [
+    [/^(open (a |my )?pack|pack please)$/i, "pack"],
+    [/^(show )?(my )?collection$/i, "collection"],
+    [/^(my )?points( balance)?$/i, "points"],
+    [/^check ?in$/i, "checkin"],
+    [/^(who('s| is) (online|here|around)|online|presence)$/i, "online"],
+    [/^(help|commands|what can you do)$/i, "commands"],
+    [/^(uptime|how long.*(up|live))$/i, "uptime"],
+  ];
+  for (const [pattern, command] of phrases) if (pattern.test(body)) return { command, args: [] };
+  const social = /^(hug|boop|cuddle|headpat|highfive|fistbump|tickle|dance|love)\b\s*(.*)$/i.exec(body);
+  if (social) return { command: social[1]!.toLowerCase(), args: social[2] ? social[2].split(/\s+/) : [] };
+  const battle = /^battle\b\s*(.*)$/i.exec(body);
+  if (battle) return { command: "battle", args: battle[1] ? battle[1].split(/\s+/) : [] };
+  const play = /^(play|request|queue)\s+(\S+.*)$/i.exec(body);
+  if (play && /(youtube\.com|youtu\.be)/i.test(play[2]!)) return { command: "sr", args: [play[2]!.trim()] };
+  return bang;
 }
 
 /** Mod check abstraction: Discord permission bits / Twitch badges both
@@ -187,12 +230,12 @@ export class LoungeCommandTable {
 
   private async dispatch(message: LoungeCommandMessageV1): Promise<string | undefined> {
     if (message.actor.isBot) return undefined;
-    const parsed = parseLoungeCommand(message.text);
+    const parsed = parseLoungeCommand(message.text) ?? parseNaturalLoungeCommand(message.text);
     if (!parsed) return undefined;
     const { command, args } = parsed;
-    const known = command in SOCIAL || ["commands", "uptime", "lurk", "unlurk", "time", "img", "t", "say",
+    const known = command in SOCIAL || (LOUNGE_MEDIA_COMMANDS.has(command) && Boolean(this.options.forwardMedia)) || ["commands", "uptime", "lurk", "unlurk", "time", "img", "t", "say", "online",
       "points", "checkin", "givepoints", "stealpoints", "pleader", "xpleader", "gamble", "gambel", "roll",
-      "double", "coinflip", "tickets", "raffle", ...MOD_COMMANDS].includes(command);
+      "double", "coinflip", "tickets", "raffle", ...LOUNGE_POKEMON_COMMANDS, ...MOD_COMMANDS].includes(command);
     if (!known) return undefined;
 
     const state = await this.load();
@@ -211,7 +254,30 @@ export class LoungeCommandTable {
     me.name = name;
 
     let reply: string;
-    if (MOD_COMMANDS.has(command) && !isLoungeMod(message.actor, this.options.modProviderIds)) {
+    if (LOUNGE_MEDIA_COMMANDS.has(command)) {
+      // Node 1 owns media state; forward the normalized command text only.
+      const forwarded = this.options.forwardMedia
+        ? await this.options.forwardMedia(message, `!${command}${args.length ? ` ${args.join(" ")}` : ""}`).catch(() => undefined)
+        : undefined;
+      reply = forwarded ?? `@${name}, the Lounge media lane (!${command}) is waiting on its Node 1 command credential — !commands lists what works now.`;
+    } else if ((LOUNGE_POKEMON_COMMANDS as ReadonlyArray<string>).includes(command)) {
+      state.pokemon ??= emptyLoungePokemonState();
+      reply = handleLoungePokemonCommand(command, args, {
+        state: state.pokemon, actorKey: key, actorName: name,
+        ...(targetKey && targetName ? { targetKey, targetName } : {}),
+        balance: me.balance,
+        adjustBalance: (k, n, delta) => { const row = this.balance(state, k, n); row.balance += delta; return row.balance; },
+        random: this.random, nowMs: this.nowMs,
+        showcase: (card: LoungePokemonCardV1, owner: string) => {
+          if (this.options.forwardMedia) void this.options.forwardMedia(message, `!showcase ${card.id}|${card.name}|${card.rarity}|${owner}`).catch(() => undefined);
+        },
+      }) ?? `@${name}, !pokemon lists the Pokémon commands.`;
+    } else if (command === "online") {
+      const lurking = Object.values(state.lurkers).map((l) => l.name);
+      reply = lurking.length
+        ? `Hanging out in the Lounge: ${lurking.slice(0, 10).join(", ")}${lurking.length > 10 ? ` +${lurking.length - 10} more` : ""} (lurkers who checked in with !lurk; full Discord presence rides the ChatTag feed).`
+        : "Nobody has !lurk-ed in yet — say !lurk to show on the Lounge presence list.";
+    } else if (MOD_COMMANDS.has(command) && !isLoungeMod(message.actor, this.options.modProviderIds)) {
       reply = `@${name}, only mods can use !${command}.`;
     } else if (command in SOCIAL) {
       reply = SOCIAL[command]!(`@${name}`, targetName);
@@ -446,7 +512,7 @@ export function createLoungeCommandConsumer(options: LoungeCommandOptionsV1 & {
   return {
     id: "lounge.commands",
     accepts(message: LoungeCommandMessageV1 & { actor: LoungeCommandActorV1 }) {
-      return enabled.has(message.provider) && !message.actor.isBot && Boolean(parseLoungeCommand(message.text));
+      return enabled.has(message.provider) && !message.actor.isBot && Boolean(parseLoungeCommand(message.text) ?? parseNaturalLoungeCommand(message.text));
     },
     async deliver(delivery: { deliveryId: string; message: LoungeCommandMessageV1 }) {
       const reply = await table.handle(delivery.message);
