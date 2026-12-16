@@ -143,7 +143,8 @@ export function parseYouTubeVideoId(text: string): string | null {
 export function parseTwitchLogin(text: string): string | null {
   const value = String(text ?? "").trim().toLowerCase().replace(/^@/, "");
   const url = /twitch\.tv\/([a-z0-9_]{1,25})/.exec(value);
-  const login = url ? url[1]! : value.split(/\s+/)[0] ?? "";
+  if (!url && /\s/.test(value)) return null;
+  const login = url ? url[1]! : value;
   if (!/^[a-z0-9_]{1,25}$/.test(login)) return null;
   if (["videos", "directory", "settings", "login", "signup"].includes(login)) return null;
   return login;
