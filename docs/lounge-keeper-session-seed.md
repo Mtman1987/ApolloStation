@@ -45,11 +45,25 @@ never chat, never a file in the repo, never an artifact (public repo).
    or via the sealed-box API script pattern already used for
    `RESTREAM_EMAIL`/`RESTREAM_PASSWORD`.
 4. Dispatch `lounge-keeper.yml` (dry_run first): log line
-   `session-seed present:true`, then `studio=offline|live`, never
-   `login_required`. Issue #734 shows the transition.
+   `session-seed {"present":true,"cookies":N}`, then
+   `studio=offline|live`, never `login_required`. Issue #734 shows the
+   transition.
 5. Re-seed when #734 reports `login_required` again (session expiry /
    Restream-side logout). Until seeded, the keeper cannot relaunch —
    manual Go Live from a signed-in Studio tab is the only path.
+
+## Verified status (2026-12-17)
+
+Doc re-verified against `services/restream-control/src/lounge-keeper.js`
+and `lounge-keeper.yml`: seed env wiring, restream.io-only cookie
+filter, wake-lock/visibility keepalive, login backoff, chained holds +
+6 h cron, and issue #734 status reporting are all in place. The one
+missing piece is the seed itself: Actions secret
+`RESTREAM_SESSION_STATE` does **not** exist yet (93 secrets, name
+checked 2026-12-17), so the keeper still cannot relaunch after a drop
+and manual Go Live from a signed-in Studio tab is the only path until
+MT seeds it (steps above). No code change can substitute for that
+signed-in session.
 
 ## Known remaining risk
 

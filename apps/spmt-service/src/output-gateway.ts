@@ -138,7 +138,13 @@ function ensureLoungeWidgets(service:SpmtOutputGatewayServiceV1,tenantId:string,
     catch{(control.registerApp as (app:Record<string,unknown>)=>unknown)({appId:"discord-stream-hub",name:"Discord Stream Hub",description:"SpaceMountain Lounge overlay panels and Athena host.",version:"1.0.0",launchUrl:`${origin}/apps/discord-stream-hub/overlay/lounge?tenant=${encodeURIComponent(tenantId)}`,allowedScopes:[],surfaces:["overlay"],status:"active"});}
     const installs=(control.listInstalls as (t:string)=>Array<{appId:string;enabled:boolean}>)(tenantId);
     if(!installs.some((item)=>item.appId==="discord-stream-hub"&&item.enabled))(control.installApp as (t:string,a:string,s:string[])=>unknown)(tenantId,"discord-stream-hub",[]);
+    // Skip panels already registered (e.g. by the lazy first-party ensure
+    // on widget list): re-registering here with the render request's origin
+    // would churn renderer URLs between origins on every process restart.
+    let registered=new Set<string>();
+    try{registered=new Set((control.listOverlayWidgets as (t:string,a:string)=>Array<{manifest:{widgetId:string}}>)(tenantId,"discord-stream-hub").map((widget)=>widget.manifest.widgetId));}catch{/* fall through and register */}
     for(const [panelName,name] of [...LOUNGE_247_PANELS.map(([panelName,name])=>[panelName,name] as const),["athena","Athena host"] as const]){
+      if(registered.has(`lounge-${panelName}`))continue;
       (control.registerOverlayWidget as (input:Record<string,unknown>)=>unknown)({tenantId,manifest:{schemaVersion:1,appId:"discord-stream-hub",widgetId:`lounge-${panelName}`,title:name,kind:"native",rendererUrl:`${origin}/apps/discord-stream-hub/overlay/lounge?tenant=${encodeURIComponent(tenantId)}&panel=${panelName}`,requiredScopes:[],supportsAudio:panelName==="main"||panelName==="music",supportsInteraction:panelName==="main"}});
     }
     loungeWidgetsEnsured.add(key);

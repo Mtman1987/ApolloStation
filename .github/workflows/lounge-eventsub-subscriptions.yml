@@ -1,0 +1,40 @@
+name: Lounge EventSub subscriptions (gated)
+
+# Creates/lists the Twitch EventSub webhook subscriptions for the Lounge
+# money lane. Default is a read-only dry-run. Create is double-gated:
+# mode=create AND confirm=CREATE, and LOUNGE_EVENTSUB_ENABLED=1 must
+# already be flipped on Node 1 (hostless-env-sync) or Twitch's
+# verification challenge gets a 503. See docs/lounge-money-flips.md.
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: dry-run (plan only), list (existing vs plan), or create
+        type: choice
+        options: [dry-run, list, create]
+        default: dry-run
+      confirm:
+        description: Type CREATE to actually create subscriptions (mode=create only)
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  eventsub:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: EventSub subscriptions (${{ inputs.mode }})
+        env:
+          LOUNGE_EVENTSUB_MODE: ${{ inputs.mode }}
+          LOUNGE_EVENTSUB_SUBSCRIBE: ${{ inputs.mode == 'create' && inputs.confirm == 'CREATE' && '1' || '0' }}
+          TWITCH_CLIENT_ID: ${{ secrets.TWITCH_CLIENT_ID }}
+          TWITCH_CLIENT_SECRET: ${{ secrets.TWITCH_CLIENT_SECRET }}
+          TWITCH_EVENTSUB_SECRET: ${{ secrets.TWITCH_EVENTSUB_SECRET }}
+        run: node scripts/lounge/eventsub-subscriptions.mjs
