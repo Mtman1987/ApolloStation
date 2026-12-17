@@ -6,6 +6,11 @@ on:
         description: node1 or node2
         required: true
         default: node2
+      restream_watchdog_mode:
+        description: "Lounge autoclicker watchdog (node2): active or monitor"
+        type: choice
+        options: [active, monitor]
+        default: active
       lounge_eventsub_enabled:
         description: "Lounge EventSub lane (node1): keep, 1=on, 0=off — see docs/lounge-money-flips.md"
         type: choice
@@ -61,8 +66,8 @@ jobs:
           APOLLO_RUNTIME_NODE2_RESTREAM_PASSWORD: ${{ secrets.RESTREAM_PASSWORD }}
           APOLLO_RUNTIME_NODE2_RESTREAM_TOTP_SECRET: ${{ secrets.RESTREAM_TOTP_SECRET }}
           APOLLO_RUNTIME_NODE2_RESTREAM_CONTROL_CREDENTIAL: ${{ secrets.RESTREAM_CONTROL_CREDENTIAL }}
-          APOLLO_RUNTIME_NODE2_RESTREAM_AUTOMATION_ENABLED: "true"
-          APOLLO_RUNTIME_NODE2_RESTREAM_WATCHDOG_MODE: "active"
+          APOLLO_RUNTIME_NODE2_RESTREAM_AUTOMATION_ENABLED: ${{ inputs.restream_watchdog_mode == 'active' && 'true' || 'false' }}
+          APOLLO_RUNTIME_NODE2_RESTREAM_WATCHDOG_MODE: ${{ inputs.restream_watchdog_mode }}
           APOLLO_RUNTIME_NODE2_RESTREAM_SESSION_STATE: ${{ secrets.RESTREAM_SESSION_STATE }}
           # Helix watcher (legacy StreamAutoStart): existing Twitch app
           # secrets, now also on Node 2 where the watchdog runs.
