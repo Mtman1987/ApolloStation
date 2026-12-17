@@ -277,7 +277,7 @@ jobs:
             for p, repl in patterns: s = re.sub(p, repl, s)
             return s
           out = ['## '+node+' diagnostics — run '+run_id, '']
-          budget = 48000
+          budget = 12000
           for f in files:
             if not f.exists() or budget <= 0: continue
             content = redact(f.read_text(errors='replace'))
