@@ -528,16 +528,22 @@ export class DshLoungePresenceService {
       const login = cleanLogin(member.twitchLogin);
       if (!login) continue;
       const helix = liveByLogin.get(login);
+      const title = helix?.title ?? stream?.title;
+      const gameName = helix?.gameName ?? stream?.gameName;
+      const viewerCount = helix?.viewerCount ?? stream?.viewerCount;
+      const avatarUrl = helix?.avatarUrl ?? stream?.avatarUrl;
+      const thumbnailUrl = helix?.thumbnailUrl ?? stream?.thumbnailUrl;
+      const startedAt = helix?.startedAt ?? stream?.startedAt;
       liveByLogin.set(login, {
         twitchLogin: login,
         displayName: helix?.displayName ?? stream?.displayName ?? member.displayName ?? login,
-        ...(helix?.title ?? stream?.title ? { title: helix?.title ?? stream?.title } : {}),
-        ...(helix?.gameName ?? stream?.gameName ? { gameName: helix?.gameName ?? stream?.gameName } : {}),
-        ...(helix?.viewerCount !== undefined ? { viewerCount: helix.viewerCount } : stream ? { viewerCount: stream.viewerCount } : {}),
+        ...(title ? { title } : {}),
+        ...(gameName ? { gameName } : {}),
+        ...(viewerCount !== undefined ? { viewerCount } : {}),
         group: member.group,
-        ...(helix?.avatarUrl ?? stream?.avatarUrl ? { avatarUrl: helix?.avatarUrl ?? stream?.avatarUrl } : {}),
-        ...(helix?.thumbnailUrl ?? stream?.thumbnailUrl ? { thumbnailUrl: helix?.thumbnailUrl ?? stream?.thumbnailUrl } : {}),
-        ...(helix?.startedAt ?? stream?.startedAt ? { startedAt: helix?.startedAt ?? stream?.startedAt } : {}),
+        ...(avatarUrl ? { avatarUrl } : {}),
+        ...(thumbnailUrl ? { thumbnailUrl } : {}),
+        ...(startedAt ? { startedAt } : {}),
         source: helix ? "twitch-helix" : "live-monitor",
       });
     }
