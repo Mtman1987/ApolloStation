@@ -316,7 +316,7 @@ body[data-panel="creator0"]:not([data-panel=""]) .bottom>*:not(#creatorCard0),bo
 body[data-panel="creator0"]:not([data-panel=""]) #creatorCard0,body[data-panel="creator1"]:not([data-panel=""]) #creatorCard1,body[data-panel="tag"]:not([data-panel=""]) .tag-card{position:absolute;inset:0;height:100%}
 body[data-panel="athena"]:not([data-panel=""]) .stella{display:grid!important;left:0;bottom:0;width:100%;height:100%}body[data-panel="athena"]:not([data-panel=""]) .stella video,body[data-panel="athena"]:not([data-panel=""]) .stella canvas,body[data-panel="athena"]:not([data-panel=""]) .stella img{height:100%;width:100%;object-fit:contain}
 .stella canvas{max-width:100%;max-height:100%;filter:drop-shadow(0 12px 24px #000c) drop-shadow(0 0 26px #2cc7ff88)}
-</style></head><body${panel?` data-panel="${panel}"`:""}><main class="stage"><video class="stars-video" autoplay muted loop playsinline preload="auto" src="/assets/overlay-bay/starfield-pingpong.mp4"></video><div class="stars"></div>
+</style></head><body${panel?` data-panel="${panel}"`:""}><main class="stage"><video class="stars-video" autoplay muted loop playsinline preload="auto" src="/assets/overlay-bay/starfield-pingpong.mp4?v=clean1"></video><div class="stars"></div>
 <div class="strip" aria-label="Lounge status"><span class="pill"><span id="liveDot" class="dot"></span><span id="liveLabel">LIVE</span></span><span id="stripHost" class="pill">STELLA · IDLE</span><span id="stripMusic" class="pill hidden"></span><span id="stripSpot" class="pill hidden"></span><span id="stripMovie" class="pill hidden"></span><span id="stripGame" class="pill hidden"></span><span id="stripMode" class="pill">LOUNGE</span></div>
 <div class="grid">
 <section class="main frame">
