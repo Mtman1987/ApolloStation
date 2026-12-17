@@ -32,3 +32,14 @@ test('classify studio states', () => {
   assert.equal(classify(['END'], 'https://studio.restream.io/x'), 'live');
   assert.equal(classify([], 'https://restream.io/login'), 'login_required');
 });
+
+test('classify room-blocked and disabled go-live (runner WebRTC risk)', () => {
+  assert.equal(classify(['GO LIVE'], 'https://studio.restream.io/x', 'Unable to connect to the room'), 'room_blocked');
+  assert.equal(classify(['GO LIVE (disabled)'], 'https://studio.restream.io/x'), 'go_live_disabled');
+});
+test('session seed: non-restream origins dropped', () => {
+  const state = { cookies: [{ name: 'a', value: '1', domain: '.restream.io' }],
+    origins: [{ origin: 'https://studio.restream.io', localStorage: [] }, { origin: 'https://example.com', localStorage: [{ name: 'x', value: 'y' }] }] };
+  const seeded = sessionStateFromEnv({ RESTREAM_SESSION_STATE: Buffer.from(JSON.stringify(state)).toString('base64') });
+  assert.deepEqual(seeded.origins.map(o => o.origin), ['https://studio.restream.io']);
+});
