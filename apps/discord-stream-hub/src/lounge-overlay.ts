@@ -222,14 +222,15 @@ html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#01030d;col
 *{box-sizing:border-box}
 .stage{position:relative;width:100vw;height:100vh;padding:1.6vh 1.4vw;background:radial-gradient(circle at 30% 20%,#12265c55,transparent 45%),radial-gradient(circle at 85% 80%,#2a106055,transparent 40%),linear-gradient(160deg,#02040f,#050b24 55%,#02030c)}
 .stars-video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none;opacity:.9}.stars{position:absolute;inset:0;pointer-events:none;background-image:radial-gradient(#fff 1px,transparent 1.4px),radial-gradient(#bfe9ff 1px,transparent 1.4px),radial-gradient(#fff .6px,transparent 1px);background-size:110px 110px,170px 170px,64px 64px;background-position:0 0,40px 70px,15px 30px;opacity:.75}
+.stage::after{content:"";position:absolute;inset:6px;z-index:7;border:2px solid #21e6ff;border-radius:20px;box-shadow:0 0 4px #fff,0 0 16px #21e6ff,0 0 36px #7557ff,inset 0 0 24px #21e6ff66;pointer-events:none}
 .grid{position:relative;z-index:2;display:grid;height:100%;grid-template-columns:minmax(0,1fr) 24.5vw;grid-template-rows:minmax(0,1fr) 17.5vh;gap:1.6vh 1.2vw}
-.frame{border:2px solid #19d7ff;border-radius:18px;background:linear-gradient(165deg,#0a1c4add,#050d2bee);box-shadow:0 0 18px #19d7ff88,inset 0 0 24px #19d7ff22,0 18px 50px #000a}
-.main{position:relative;overflow:hidden;background:radial-gradient(circle at 50% 38%,#17305d99,transparent 62%),linear-gradient(160deg,#071638,#040a24)}
+.frame{border:2px solid #21e6ff;border-radius:18px;background:linear-gradient(165deg,#3b1d8f66,#160a3db3);box-shadow:0 0 4px #fff8,0 0 18px #21e6ff88,0 0 34px #7557ff55,inset 0 0 24px #21e6ff22,0 18px 50px #000a}
+.main{position:relative;overflow:hidden;background:radial-gradient(circle at 50% 38%,#4b2bb359,transparent 62%),linear-gradient(160deg,#2a106066,#0a05308c)}
 .spotlight-media,.img-lane{position:absolute;inset:0;width:100%;height:100%;border:0;background:transparent}
 .img-lane{object-fit:cover}
-.lane-placeholder{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:24px;color:#bfe9ff;font-size:clamp(15px,1.5vw,24px);line-height:1.45;background:radial-gradient(circle at 50% 40%,#12325e88,transparent 65%),linear-gradient(160deg,#071638,#040a24)}
+.lane-placeholder{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:24px;color:#bfe9ff;font-size:clamp(15px,1.5vw,24px);line-height:1.45;background:radial-gradient(circle at 50% 40%,#4b2bb34d,transparent 65%),linear-gradient(160deg,#2a106059,#0a053066)}
 .lane-placeholder b{display:block;font-size:1.5em;letter-spacing:.14em;color:#fff;margin-bottom:.4em;text-shadow:0 0 18px #19d7ff}
-.card-info{position:absolute;z-index:3;left:0;right:0;bottom:0;padding:12px 18px 12px 12.5vw;background:linear-gradient(transparent,#02061add 38%,#02061af5);pointer-events:none}
+.card-info{position:absolute;z-index:3;left:0;right:0;bottom:0;padding:12px 18px 12px 12.5vw;background:linear-gradient(transparent,#02061a99 38%,#02061ab3);pointer-events:none}
 .eyebrow{text-transform:uppercase;letter-spacing:.22em;color:#8fdcff;font-size:clamp(11px,1vw,17px);font-weight:800}
 h1{font-size:clamp(26px,3.2vw,54px);line-height:1;margin:.12em 0;text-shadow:0 0 22px #19d7ff66}
 .detail{font-size:clamp(14px,1.35vw,23px);line-height:1.3;opacity:.92;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -257,9 +258,9 @@ h1{font-size:clamp(26px,3.2vw,54px);line-height:1;margin:.12em 0;text-shadow:0 0
 .worker-panel{position:relative;overflow:hidden;background:#000}
 .music-frame{position:absolute;inset:0;width:100%;height:100%;border:0;background:#000}
 .worker-panel .lane-placeholder{font-size:clamp(14px,1.3vw,22px)}
-.chat-panel{display:flex;flex-direction:column;overflow:hidden;background:linear-gradient(180deg,#3b1d8fdd,#071638f2 34%)}
+.chat-panel{display:flex;flex-direction:column;overflow:hidden;background:linear-gradient(180deg,#3b1d8f99,#071638b3 34%)}
 .chat-panel h2{margin:0;padding:12px 14px 8px;text-align:center;font-size:clamp(16px,1.55vw,28px);letter-spacing:.08em;line-height:1.1;text-shadow:0 0 16px #8fdcff88}
-.chat-feed{flex:1;min-height:0;overflow:hidden;margin:0 12px 12px;padding:14px;border-radius:14px;background:#02061acc;display:flex;flex-direction:column;gap:12px}
+.chat-feed{flex:1;min-height:0;overflow:hidden;margin:0 12px 12px;padding:14px;border-radius:14px;background:#02061a99;display:flex;flex-direction:column;gap:12px}
 .chat-msg{font-size:clamp(13px,1.15vw,20px);line-height:1.3}
 .chat-msg b{color:#c9a7ff}
 .chat-msg .tag{display:inline-block;padding:1px 7px;border-radius:6px;background:#9146ff;font-size:.68em;font-weight:900;letter-spacing:.08em;vertical-align:2px;margin-left:6px}
@@ -280,7 +281,7 @@ h1{font-size:clamp(26px,3.2vw,54px);line-height:1;margin:.12em 0;text-shadow:0 0
 .creator-card .live-badge i{width:.55em;height:.55em;border-radius:50%;background:#ff3b57;box-shadow:0 0 10px #ff3b57}
 .creator-card b{display:block;font-size:clamp(17px,1.7vw,30px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .creator-card span.game{display:block;color:#dbeafe;font-size:clamp(13px,1.15vw,20px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.tag-card{display:flex;flex-direction:column;justify-content:center;padding:10px 18px;background:linear-gradient(165deg,#0b5f8fdd,#062b52f2)}
+.tag-card{display:flex;flex-direction:column;justify-content:center;padding:10px 18px;background:linear-gradient(165deg,#0b5f8f99,#062b52b3)}
 .tag-card .tag-name{font-size:clamp(24px,2.7vw,46px);font-weight:800;line-height:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tag-stats{display:flex;gap:2.2vw;margin-top:8px}
 .tag-stats div b{display:block;font-size:clamp(20px,2.2vw,38px);line-height:1}
@@ -302,7 +303,7 @@ h1{font-size:clamp(26px,3.2vw,54px);line-height:1;margin:.12em 0;text-shadow:0 0
 /* OverlayBay panel mode: one Lounge frontend, each region is an editable
    OverlayBay widget source (?panel=main|now|music|chat|creator0|creator1|tag|athena).
    The 24/7 Channel scene composes these; direct URL keeps full composite. */
-body[data-panel]:not([data-panel=""]) .stage{padding:0;background:transparent}
+body[data-panel]:not([data-panel=""]){background:transparent}:root:has(body[data-panel]:not([data-panel=""])){background:transparent}body[data-panel]:not([data-panel=""]) .stage{padding:0;background:transparent}body[data-panel]:not([data-panel=""]) .stage::after{display:none}
 body[data-panel]:not([data-panel=""]) .stars-video,body[data-panel]:not([data-panel=""]) .stars,body[data-panel]:not([data-panel=""]) .strip,body[data-panel]:not([data-panel=""]) .marquee,body[data-panel]:not([data-panel=""]) .money-banner,body[data-panel]:not([data-panel=""]) .break-card{display:none!important}
 body[data-panel]:not([data-panel=""]) .grid{display:block;height:100%}
 body[data-panel]:not([data-panel=""]) .main,body[data-panel]:not([data-panel=""]) .rail,body[data-panel]:not([data-panel=""]) .bottom,body[data-panel]:not([data-panel=""]) .stella{display:none!important}
@@ -339,25 +340,35 @@ body[data-panel="athena"] .stella{display:grid!important;left:0;bottom:0;width:1
 </div>
 <div></div>
 </div>
-<aside class="stella" id="stellaAside"><div id="stellaFrame" class="frame"><video id="stellaVideo" class="hidden" autoplay muted loop playsinline preload="auto" crossorigin="anonymous" aria-label="Athena"></video><canvas id="athenaCanvas" aria-label="Athena"></canvas><img id="stella" class="hidden" alt="Stella"></div><div class="name">ATHENA · HOST</div></aside>
+<aside class="stella" id="stellaAside"><div id="stellaFrame" class="frame"><video id="stellaVideo" autoplay muted loop playsinline preload="auto" crossorigin="anonymous" aria-label="Athena" src="${STELLA_DONOR_AVATAR_BASE}/idle.mp4"></video><canvas id="athenaCanvas" class="hidden" aria-label="Athena"></canvas><img id="stella" class="hidden" alt="Stella"></div><div class="name">ATHENA · HOST</div></aside>
 <div id="moneyBanner" class="money-banner hidden"><b id="moneyTitle"></b><span id="moneyDetail"></span></div>
 <div id="breakCard" class="break-card hidden"><div><b>COMMERCIAL BREAK</b><span id="breakDetail">Back soon — ads keep the Lounge free.</span></div></div>
 <div id="marquee" class="marquee"><div id="marqueeTrack" class="track"><span>Welcome to the SpaceMountain community.</span></div></div>
 <audio id="speech" preload="auto"></audio></main>
 <script>
-const endpoint=${JSON.stringify(endpoint)},avatarBase=${JSON.stringify(STELLA_DONOR_AVATAR_BASE)};let lastAudio='',lastGesture=-1,lastAvatar='',lastMarquee='',avatarState='';const img=document.getElementById('stella'),video=document.getElementById('stellaVideo'),frame=document.getElementById('stellaFrame'),audio=document.getElementById('speech');
+const endpoint=${JSON.stringify(endpoint)},avatarBase=${JSON.stringify(STELLA_DONOR_AVATAR_BASE)};let lastAudio='',lastGesture=-1,lastAvatar='',lastMarquee='',avatarState='idle';const img=document.getElementById('stella'),video=document.getElementById('stellaVideo'),frame=document.getElementById('stellaFrame'),audio=document.getElementById('speech');
 /* Athena stand-in clips are green-screen donor mp4s (no Stella GIFs yet):
    chroma-key green to alpha on canvas so she composites over the stage,
    as in MT's old screenshots. CDN sends CORS *, canvas stays untainted;
    on any failure fall back to the raw video. */
-const athenaCanvas=document.getElementById('athenaCanvas'),athenaCtx=athenaCanvas.getContext('2d',{willReadFrequently:true});let chromaOk=true,chromaBusy=false;
-function chromaTick(){requestAnimationFrame(chromaTick);if(chromaBusy||!chromaOk||video.classList.contains('hidden')&&!video.src)return;if(video.readyState<2||video.paused)return;chromaBusy=true;try{const w=Math.min(540,video.videoWidth||540),h=Math.max(1,Math.round(w*(video.videoHeight||540)/(video.videoWidth||540)));if(athenaCanvas.width!==w){athenaCanvas.width=w;athenaCanvas.height=h}athenaCtx.drawImage(video,0,0,w,h);const px=athenaCtx.getImageData(0,0,w,h),d=px.data;for(let i=0;i<d.length;i+=4){const r=d[i],g=d[i+1],b=d[i+2],m=Math.max(r,b),key=g-m;if(key>24){d[i+3]=key>90?0:Math.round(255*(1-(key-24)/66));d[i+1]=m}}athenaCtx.putImageData(px,0,0);if(athenaCanvas.classList.contains('hidden')){athenaCanvas.classList.remove('hidden');video.classList.add('hidden')}}catch{chromaOk=false;athenaCanvas.classList.add('hidden');video.classList.remove('hidden')}chromaBusy=false}
+const athenaCanvas=document.getElementById('athenaCanvas'),athenaCtx=athenaCanvas.getContext('2d',{willReadFrequently:true});let chromaOk=true,chromaBusy=false,chromaLive=false,avatarMode='video',athenaWatchdog=0;
+/* Athena must never be invisible: raw video is shown by default (src is in the
+   HTML), the chroma canvas only replaces it after a first successful keyed
+   frame, and any stall/error/paused state falls back to the raw video. In a
+   Restream browser source a paused/not-ready video previously left a blank
+   transparent canvas as the only visible layer. */
+function showRawAthena(){chromaLive=false;athenaCanvas.classList.add('hidden');if(avatarMode==='video')video.classList.remove('hidden')}
+function armAthenaWatchdog(){clearTimeout(athenaWatchdog);athenaWatchdog=setTimeout(()=>{if(avatarMode!=='video'||chromaLive)return;showRawAthena();if(video.paused)video.play().catch(()=>{})},3000)}
+video.addEventListener('error',()=>{showRawAthena();armAthenaWatchdog()});
+video.addEventListener('pause',()=>{if(avatarMode==='video'&&chromaLive){showRawAthena();armAthenaWatchdog()}});
+armAthenaWatchdog();video.play().catch(()=>{});
+function chromaTick(){requestAnimationFrame(chromaTick);if(chromaBusy||!chromaOk||avatarMode!=='video')return;if(video.readyState<2||video.paused)return;chromaBusy=true;try{const w=Math.min(540,video.videoWidth||540),h=Math.max(1,Math.round(w*(video.videoHeight||540)/(video.videoWidth||540)));if(athenaCanvas.width!==w){athenaCanvas.width=w;athenaCanvas.height=h}athenaCtx.drawImage(video,0,0,w,h);const px=athenaCtx.getImageData(0,0,w,h),d=px.data;for(let i=0;i<d.length;i+=4){const r=d[i],g=d[i+1],b=d[i+2],m=Math.max(r,b),key=g-m;if(key>24){d[i+3]=key>90?0:Math.round(255*(1-(key-24)/66));d[i+1]=m}}athenaCtx.putImageData(px,0,0);if(!chromaLive){chromaLive=true;clearTimeout(athenaWatchdog);athenaCanvas.classList.remove('hidden');video.classList.add('hidden')}}catch{chromaOk=false;showRawAthena()}chromaBusy=false}
 requestAnimationFrame(chromaTick);
 function text(id,value){document.getElementById(id).textContent=value||''}function pill(id,value){const el=document.getElementById(id);el.textContent=value||'';el.classList.toggle('hidden',!value)}function fmt(sec){sec=Math.max(0,sec|0);const h=Math.floor(sec/3600),m=Math.floor((sec%3600)/60);return h+'h '+String(m).padStart(2,'0')+'m'}
 function pickAnimation(data){const manifest=data.avatar?.animations||{},host=data.host||{};const desired=host.gesture||host.persistent||'idle';return manifest[desired]||manifest[host.persistent]||manifest.idle||null}
 function applyAvatar(data){const host=data.host||{},animation=pickAnimation(data);
- if(animation&&animation.url){if(animation.url!==lastAvatar){lastAvatar=animation.url;img.src=animation.url}img.classList.remove('hidden');video.classList.add('hidden');athenaCanvas.classList.add('hidden');if(!video.paused)video.pause()}
- else{img.classList.add('hidden');if(!chromaOk)video.classList.remove('hidden');const wanted=host.speaking||host.persistent==='talking'||data.stella?.speaking?'talking':'idle';if(wanted!==avatarState){avatarState=wanted;video.src=avatarBase+'/'+wanted+'.mp4';video.play().catch(()=>{})}else if(video.paused&&video.readyState>2){video.play().catch(()=>{})}}
+ if(animation&&animation.url){avatarMode='image';if(animation.url!==lastAvatar){lastAvatar=animation.url;img.src=animation.url}img.classList.remove('hidden');video.classList.add('hidden');athenaCanvas.classList.add('hidden');chromaLive=false;if(!video.paused)video.pause()}
+ else{avatarMode='video';img.classList.add('hidden');if(!chromaLive)video.classList.remove('hidden');const wanted=host.speaking||host.persistent==='talking'||data.stella?.speaking?'talking':'idle';if(wanted!==avatarState){avatarState=wanted;showRawAthena();video.src=avatarBase+'/'+wanted+'.mp4';video.play().catch(()=>{});armAthenaWatchdog()}else if(video.paused&&video.readyState>2){showRawAthena();video.play().catch(()=>{});armAthenaWatchdog()}}
  const nonce=host.gestureNonce??0;
  if(host.gesture&&nonce!==lastGesture){frame.className='frame';void frame.offsetWidth;frame.classList.add('gesture-'+host.gesture)}
  lastGesture=nonce;}
@@ -415,8 +426,8 @@ let gameReady=false,gameRetryAt=0;
 window.addEventListener('message',function(ev){if(ev.data&&ev.data.type==='nebula-mosaic-ready'){gameReady=true;const f=document.getElementById('gameFrame'),ph=document.getElementById('spotlightPlaceholder');f.classList.remove('hidden');ph.classList.add('hidden')}});
 function applyGames(games,media){try{const active=games?.activeGame||null;const spot=media?.spotlight?.current||null;const frameEl=document.getElementById('gameFrame'),ph=document.getElementById('spotlightPlaceholder');
  pill('gamePill',active?'GAME: '+active.name+' · spmt '+active.id+' join':'');
- const url=active&&!spot&&/^https:\/\//.test(active.embedUrl||'')?active.embedUrl:'';
- const needsHandshake=/\/mosaic(?:\?|$)/.test(url);
+ const url=active&&!spot&&/^https:\\/\\//.test(active.embedUrl||'')?active.embedUrl:'';
+ const needsHandshake=/\\/mosaic(?:\\?|$)/.test(url);
  if(url!==lastGameUrl){lastGameUrl=url;gameReady=false;gameRetryAt=Date.now()+30000;
   if(url){frameEl.src=url;if(needsHandshake){frameEl.classList.add('hidden');ph.classList.remove('hidden')}else{frameEl.classList.remove('hidden');ph.classList.add('hidden')}}
   else{frameEl.removeAttribute('src');frameEl.classList.add('hidden');if(!spot)ph.classList.remove('hidden')}}
@@ -456,7 +467,7 @@ function applyStella(stella){try{
   }catch{speechAckTimer=setTimeout(function(){ackSpeech(current.id)},est)}
  }
  if(!current&&lastSpeechId){lastSpeechId='';clearTimeout(speechAckTimer);try{if('speechSynthesis' in window)window.speechSynthesis.cancel()}catch{}}
- const image=stella&&stella.image&&/^https://image.pollinations.ai//.test(stella.image.url||'')?stella.image:null;
+ const image=stella&&stella.image&&/^https:\\/\\/image\\.pollinations\\.ai\\//.test(stella.image.url||'')?stella.image:null;
  const showImg=image&&!lastSpotlight&&!lastGameUrl?image.url:'';
  const imgEl=document.getElementById('imgLane'),ph=document.getElementById('spotlightPlaceholder');
  if(showImg!==lastImgUrl){lastImgUrl=showImg;

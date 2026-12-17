@@ -164,3 +164,106 @@ test('saved widget sources keep a transparent canvas and handle upstream errors'
   }
  }finally{await gateway.close()}
 });
+
+test("public output synthesizes the populated 24/7 Lounge scene when no scene is saved/active", async () => {
+  const inner = createServer((_request, response) => { response.writeHead(404); response.end(); });
+  // No activePublicOverlaySceneId, no overlayScenes: the live blackout state.
+  const service = {
+    server: inner, control: {},
+    authority: { getWorkspace(tenantId) { return tenantId === "spacemountainlive" ? {} : undefined; } },
+    auth: { authorize() { return { actorId: "owner-a" }; } },
+    async close() { if (inner.listening) await close(inner); },
+  };
+  const gateway = createSpmtOutputGateway(service, { port: 0, host: "127.0.0.1", publicBaseUrl: "https://spmt.example" });
+  try {
+    await gateway.listen();
+    const base = origin(gateway.server);
+    const output = await fetch(`${base}/t/spacemountainlive/public`);
+    assert.equal(output.status, 200);
+    const html = await output.text();
+    assert.match(html, /24\/7 Channel/);
+    assert.match(html, /starfield-pingpong\.mp4/);
+    assert.match(html, /class="source source-frame"/);
+    assert.match(html, /--frame-accent:#21e6ff;--frame-secondary:#7557ff/);
+    for (const panel of ["main", "now", "music", "chat", "tag", "creator0", "creator1", "athena"]) {
+      assert.match(html, new RegExp(`/t/spacemountainlive/public/source/lounge-247-${panel}`), panel);
+    }
+    // Child source resolves deterministically and redirects to the Lounge panel.
+    const child = await fetch(`${base}/t/spacemountainlive/public/source/lounge-247-athena`, { redirect: "manual" });
+    assert.equal(child.status, 302);
+    assert.equal(child.headers.get("location"), `${base}/apps/discord-stream-hub/overlay/lounge?tenant=spacemountainlive&panel=athena`);
+    const missing = await fetch(`${base}/t/spacemountainlive/public/source/lounge-247-nope`, { redirect: "manual" });
+    assert.equal(missing.status, 404);
+    // Other tenants keep the empty transparent output; personal never synthesizes.
+    const other = await (await fetch(`${base}/t/tenant-b/public`)).text();
+    assert.doesNotMatch(other, /starfield-pingpong/);
+    const personal = await fetch(`${base}/t/spacemountainlive/personal`, { headers: { authorization: "Bearer <redacted>" } });
+    assert.doesNotMatch(await personal.text(), /starfield-pingpong/);
+  } finally { await gateway.close(); }
+});
+
+test("saved public scene wins over the synthesized 24/7 Lounge fallback", async () => {
+  const inner = createServer((_request, response) => { response.writeHead(404); response.end(); });
+  const workspace = {
+    activePublicOverlaySceneId: "saved-scene",
+    overlayScenes: [{ schemaVersion: 1, id: "saved-scene", name: "Saved", sources: [
+      { id: "saved-text", kind: "text", name: "Saved title", visible: true, x: 0, y: 0, width: 100, height: 20, opacity: 1, zIndex: 1, config: { text: "SAVED OUTPUT" } },
+    ] }],
+  };
+  const service = {
+    server: inner, control: {},
+    authority: { getWorkspace() { return workspace; } },
+    auth: { authorize() { return { actorId: "owner-a" }; } },
+    async close() { if (inner.listening) await close(inner); },
+  };
+  const gateway = createSpmtOutputGateway(service, { port: 0, host: "127.0.0.1" });
+  try {
+    await gateway.listen();
+    const html = await (await fetch(`${origin(gateway.server)}/t/spacemountainlive/public`)).text();
+    assert.match(html, /SAVED OUTPUT/);
+    assert.doesNotMatch(html, /lounge-247-/);
+    // Dangling active id falls back instead of erroring/blanking.
+    workspace.activePublicOverlaySceneId = "gone-scene";
+    const fallback = await (await fetch(`${origin(gateway.server)}/t/spacemountainlive/public`)).text();
+    assert.match(fallback, /starfield-pingpong\.mp4/);
+    assert.match(fallback, /lounge-247-athena/);
+  } finally { await gateway.close(); }
+});
+
+test("bare saved 24/7 template (starfield+frame only) merges Lounge panels + Athena", async () => {
+  const inner = createServer((_request, response) => { response.writeHead(404); response.end(); });
+  const workspace = {
+    activePublicOverlaySceneId: "bare-247",
+    overlayScenes: [{ schemaVersion: 1, id: "bare-247", name: "24/7 Channel", sources: [
+      { id: "stars", kind: "video", name: "Starfield", visible: true, x: 0, y: 0, width: 100, height: 100, opacity: 1, zIndex: 0, config: { url: "/assets/overlay-bay/starfield-pingpong.mp4", fit: "cover" } },
+      { id: "frame", kind: "frame", name: "Neon broadcast frame", visible: true, x: 0, y: 0, width: 100, height: 100, opacity: 1, zIndex: 20, config: { accent: "#21e6ff", secondary: "#7557ff" } },
+    ] }],
+  };
+  const registered = [];
+  const service = {
+    server: inner,
+    control: {
+      getApp() { return { appId: "discord-stream-hub", allowedScopes: [] }; },
+      listInstalls() { return [{ appId: "discord-stream-hub", enabled: true }]; },
+      registerOverlayWidget(input) { registered.push(input.manifest.widgetId); return input; },
+    },
+    authority: { getWorkspace() { return workspace; } },
+    auth: { authorize() { return { actorId: "owner-a" }; } },
+    async close() { if (inner.listening) await close(inner); },
+  };
+  const gateway = createSpmtOutputGateway(service, { port: 0, host: "127.0.0.1" });
+  try {
+    await gateway.listen();
+    const base = origin(gateway.server);
+    const html = await (await fetch(`${base}/t/spacemountainlive/public`)).text();
+    assert.match(html, /starfield-pingpong\.mp4/);
+    assert.match(html, /broadcast-frame/);
+    for (const panel of ["main", "now", "music", "chat", "tag", "creator0", "creator1", "athena"]) {
+      assert.match(html, new RegExp(`lounge-247-${panel}`), panel);
+    }
+    assert.deepEqual(registered.sort(), ["lounge-athena", "lounge-chat", "lounge-creator0", "lounge-creator1", "lounge-main", "lounge-music", "lounge-now", "lounge-tag"]);
+    const child = await fetch(`${base}/t/spacemountainlive/public/source/lounge-247-main`, { redirect: "manual" });
+    assert.equal(child.status, 302);
+    assert.match(child.headers.get("location"), /panel=main$/);
+  } finally { await gateway.close(); }
+});
