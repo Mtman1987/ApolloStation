@@ -62,6 +62,8 @@ export interface DshLoungeShoutoutRequestV1 {
 export interface DshDiscordPresenceMemberV1 {
   discordUserId: string;
   displayName: string;
+  /** Discord username (often the same handle as their Twitch login). */
+  username?: string;
   status: string;
   activityName?: string;
   /** Twitch login extracted from a Discord streaming activity URL. */
@@ -209,13 +211,16 @@ export class DshDiscordPresenceCache {
 
   applyGuildCreate(payload: Record<string, unknown>): void {
     const names = new Map<string, string>();
+    const usernames = new Map<string, string>();
     for (const raw of asArray(payload.members)) {
       const member = asRecord(raw), user = asRecord(member?.user);
       const id = snowflake(user?.id);
       if (!id) continue;
       names.set(id, cleanText(String(member?.nick ?? user?.global_name ?? user?.username ?? id), 100) || id);
+      const username = cleanText(String(user?.username ?? ""), 100);
+      if (username) usernames.set(id, username);
     }
-    for (const raw of asArray(payload.presences)) this.applyPresence(asRecord(raw), names);
+    for (const raw of asArray(payload.presences)) this.applyPresence(asRecord(raw), names, usernames);
   }
 
   applyPresenceUpdate(payload: Record<string, unknown>): void {
@@ -256,7 +261,7 @@ export class DshDiscordPresenceCache {
     return [...byName.values()].sort((a, b) => a.displayName.localeCompare(b.displayName));
   }
 
-  private applyPresence(payload: Record<string, unknown> | undefined, names: Map<string, string>): void {
+  private applyPresence(payload: Record<string, unknown> | undefined, names: Map<string, string>, usernames: Map<string, string> = new Map()): void {
     if (!payload) return;
     const user = asRecord(payload.user), id = snowflake(user?.id);
     if (!id) return;
@@ -277,9 +282,11 @@ export class DshDiscordPresenceCache {
     const prior = this.members.get(id);
     const nameCandidate = cleanText(String(user?.global_name ?? user?.username ?? ""), 100);
     const displayName = names.get(id) ?? (nameCandidate || prior?.displayName || id);
+    const username = usernames.get(id) ?? cleanText(String(user?.username ?? ""), 100) ?? prior?.username;
     this.members.set(id, {
       discordUserId: id,
       displayName,
+      ...(username ? { username } : {}),
       status,
       ...(activityName ? { activityName } : {}),
       ...(twitchLogin ? { twitchLogin } : {}),
@@ -631,7 +638,17 @@ export class DshLoungePresenceService {
     const nowMs = Date.parse(this.now());
     try { for (const checkin of this.store.recentCheckins(this.tenantId, new Date(nowMs - 30 * 86_400_000).toISOString(), 200)) add(checkin.twitchLogin); } catch { /* degrade */ }
     try { for (const shoutout of this.store.recentShoutouts(this.tenantId, new Date(nowMs - 7 * 86_400_000).toISOString(), 100)) add(shoutout.twitchLogin); } catch { /* degrade */ }
-    for (const member of this.cache.online()) add(member.twitchLogin);
+    // The existing community list: everyone online in Discord right now
+    // (the 120+ Mountaineers). Their Discord username is usually their
+    // Twitch handle too; display-name tokens are a fallback candidate.
+    // Helix simply returns nothing for handles that are not live (or do
+    // not exist on Twitch), so this proves the cards with real data
+    // first; directory/check-in links refine attribution later.
+    for (const member of this.cache.online()) {
+      add(member.twitchLogin);
+      add(member.username);
+      for (const candidate of displayNameLoginCandidates(member.displayName)) add(candidate);
+    }
     return [...logins].sort().slice(0, 500);
   }
 
@@ -1059,6 +1076,18 @@ function cleanStatus(value: unknown): string {
 function cleanText(value: string, max: number): string {
   return String(value ?? "").replace(/[\r\n\0]+/g, " ").trim().slice(0, max);
 }
+/** Candidate Twitch logins from a decorated Discord display name:
+ * the longest [a-z0-9_] token (handles like Kyouya_66 / B3ARD3DDAD_91
+ * survive decoration), plus the name with decoration stripped. */
+export function displayNameLoginCandidates(displayName: string): string[] {
+  const tokens = String(displayName ?? "").toLowerCase().match(/[a-z0-9_]{4,25}/g) ?? [];
+  const stripped = String(displayName ?? "").toLowerCase().replace(/[^a-z0-9_]/g, "");
+  const out = new Set<string>();
+  for (const token of [...tokens].sort((a, b) => b.length - a.length).slice(0, 2)) out.add(token);
+  if (stripped.length >= 4 && stripped.length <= 25) out.add(stripped);
+  return [...out];
+}
+
 export function cleanLogin(value: string): string | undefined {
   const login = String(value ?? "").trim().toLowerCase().replace(/^@/, "");
   return /^[a-z0-9_]{1,25}$/.test(login) ? login : undefined;
