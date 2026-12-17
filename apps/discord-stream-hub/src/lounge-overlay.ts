@@ -245,7 +245,18 @@ function wireStellaDelegate(lanes: DshLoungeMediaLanes, games: DshLoungeGames, s
   lanes.setCommandDelegate(async (command: LoungeChatCommandV1) => {
     const hosted = stella.handleCommand(command);
     if (hosted.handled) return hosted;
-    return games.handleCommand(command);
+    const played = await games.handleCommand(command);
+    // Stella hosts game starts too (gap #3): react once a game/mosaic is
+    // actually on screen, not on paint/status chatter (cooldown in react()).
+    try {
+      const active = (played.games as { activeGame?: { name?: string } } | undefined)?.activeGame;
+      const text = String(command.text ?? "").trim();
+      const startsGame = /^!(game|mosaic|pixelbattle)\b/i.test(text) || /^!?@?spmt\s+(?!paint\b|[a-t]\d)/i.test(text);
+      if (played.handled && played.ok && active?.name && startsGame && !/\b(off|clear|none|status|help)\b/i.test(text)) {
+        stella.react(command.tenantId ?? "spacemountainlive", "game", String(command.displayName ?? command.userId ?? ""), active.name);
+      }
+    } catch { /* reactions never break a command */ }
+    return played;
   });
   lanes.setCommandObserver((command: LoungeChatCommandV1, result: LoungeCommandResultV1) => {
     if (!result.handled || !result.ok) return;
@@ -253,7 +264,7 @@ function wireStellaDelegate(lanes: DshLoungeMediaLanes, games: DshLoungeGames, s
     const who = String(command.displayName ?? command.userId ?? "");
     try {
       if (name === "sr" || name === "songrequest") stella.react(command.tenantId ?? "spacemountainlive", "song", who, who);
-      else if (name === "votebump") stella.react(command.tenantId ?? "spacemountainlive", "votebump", who, result.state.spotlight.current?.login ?? "");
+      else if (name === "votebump" && result.state.spotlight.current) stella.react(command.tenantId ?? "spacemountainlive", "votebump", who, result.state.spotlight.current.login);
       else if (name === "bump") stella.react(command.tenantId ?? "spacemountainlive", "spotlight", who, result.state.spotlight.current?.login ?? "");
       else if (name === "wr" || name === "watchrequest") stella.react(command.tenantId ?? "spacemountainlive", "movie", who, result.state.movie.queue.at(-1)?.query ?? "");
     } catch { /* reactions never break a command */ }
@@ -375,6 +386,10 @@ h1{font-size:clamp(26px,3.2vw,54px);line-height:1;margin:.12em 0;text-shadow:0 0
 .break-card span,.brb-card .sub{font-size:clamp(17px,1.8vw,30px);opacity:.9;margin-top:.5em}
 .brb-card .since{margin-top:1em;color:#8fdcff;letter-spacing:.18em;text-transform:uppercase;font-size:clamp(12px,1.1vw,18px)}
 .hidden{display:none!important}
+/* Mod !layout modes (default composite unchanged) */
+body[data-layout="spotlight"] .grid{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr)}body[data-layout="spotlight"] .rail,body[data-layout="spotlight"] .bottom{display:none}
+body[data-layout="music"] .grid{grid-template-columns:minmax(0,1fr) 38vw}body[data-layout="chat"] .grid{grid-template-columns:minmax(0,1fr) 34vw}
+body[data-layout="minimal"] .grid{grid-template-rows:minmax(0,1fr)}body[data-layout="minimal"] .bottom,body[data-layout="minimal"] .marquee{display:none}
 /* OverlayBay panel mode: one Lounge frontend, each region is an editable
    OverlayBay widget source (?panel=main|now|music|chat|creator0|creator1|tag|athena).
    The 24/7 Channel scene composes these; direct URL keeps full composite. */
@@ -452,7 +467,7 @@ function applyStrip(data){const state=data.state||{},host=data.host||{},media=da
  const hostState=brb.active?'WAITING':(data.stella?.speaking?'TALKING':host.gesture||(host.speaking?'TALKING':host.persistent||'idle')).toString().toUpperCase().replace(/-/g,' ');
  text('stripHost','STELLA · '+hostState);
  const queue=media.music?.queue?.length||0,now=media.music?.nowPlaying;
- pill('stripMusic',now?'MUSIC · '+(queue?queue+' QUEUED':'PLAYING'):'');
+ pill('stripMusic',now?'MUSIC · '+(media.presentation?.controls?.paused?.music?'PAUSED':queue?queue+' QUEUED':'PLAYING'):'');
  pill('stripSpot',media.spotlight?.current?'SPOTLIGHT · '+media.spotlight.current.login:'');
  pill('stripMovie',media.movie?.queue?.length?'MOVIES · '+media.movie.queue.length+' QUEUED':'');
  pill('stripGame',data.games?.activeGame?'GAME · '+data.games.activeGame.name:'');
@@ -479,23 +494,32 @@ function applyMarquee(data){const joined=marqueeItems(data).join('   ✦   ');if
  const first=document.createElement('span');first.textContent=joined;track.appendChild(first);
  const second=document.createElement('span');second.textContent=joined;second.setAttribute('aria-hidden','true');track.appendChild(second);
  const seconds=Math.max(30,Math.min(180,joined.length/7));track.style.animationDuration=seconds+'s';}
-let lastSpotlight='',lastGameUrl='',lastMusicId='',ytPlayer=null,ytReady=false,currentMusicItem=null;
+let lastSpotlight='',lastGameUrl='',lastMusicId='',ytPlayer=null,ytReady=false,currentMusicItem=null,currentControls=null,lastSpotMuted=null,lastMusicPaused=null;
 function applyMedia(media){try{
+ const controls=media?.presentation?.controls||null;currentControls=controls;
+ if(controls&&/^(default|spotlight|music|chat|minimal)$/.test(controls.layout||''))document.body.dataset.layout=controls.layout;
+ const spotPaused=!!controls?.paused?.spotlight,musicPaused=!!controls?.paused?.music;
  const spot=media?.spotlight?.current||null,frameEl=document.getElementById('spotlightFrame'),ph=document.getElementById('spotlightPlaceholder');
- const login=spot&&/^[a-z0-9_]{1,25}$/.test(spot.login)?spot.login:'';
- if(login!==lastSpotlight){lastSpotlight=login;
-  if(login){frameEl.src='https://player.twitch.tv/?channel='+encodeURIComponent(login)+'&parent='+encodeURIComponent(location.hostname)+'&autoplay=true&muted=false';frameEl.classList.remove('hidden');ph.classList.add('hidden')}
+ const login=!spotPaused&&spot&&/^[a-z0-9_]{1,25}$/.test(spot.login)?spot.login:'';
+ const spotMuted=(controls?.volume?.spotlight??80)<=0;
+ if(login!==lastSpotlight||(login&&spotMuted!==lastSpotMuted)){lastSpotlight=login;lastSpotMuted=spotMuted;
+  if(login){const parents=[...new Set([location.hostname,'spacemountain.live','www.spacemountain.live','apollo-node-1.hostless.app'])].map(h=>'parent='+encodeURIComponent(h)).join('&');
+   frameEl.src='https://player.twitch.tv/?channel='+encodeURIComponent(login)+'&'+parents+'&autoplay=true&muted='+spotMuted;frameEl.classList.remove('hidden');ph.classList.add('hidden')}
   else{frameEl.removeAttribute('src');frameEl.classList.add('hidden');ph.classList.remove('hidden')}}
  pill('spotlightPill',login?'SPOTLIGHT: '+login:'');
  const movie=media?.movie?.queue?.[0]||null;
  pill('moviePill',movie?'MOVIE QUEUE: '+movie.query+(media.movie.playbackEnabled?'':' (gated)'):'');
  const song=media?.music?.nowPlaying||null;currentMusicItem=song;
  const mph=document.getElementById('musicPlaceholder');
+ if(ytReady&&ytPlayer&&ytPlayer.setVolume)try{ytPlayer.setVolume(controls?.volume?.music??80)}catch{}
  if(!song){if(lastMusicId){lastMusicId='';if(ytPlayer&&ytPlayer.stopVideo)ytPlayer.stopVideo()}mph.classList.remove('hidden');return}
  mph.classList.add('hidden');
- if(song.id!==lastMusicId){lastMusicId=song.id;
-  if(ytReady&&ytPlayer&&ytPlayer.loadVideoById){ytPlayer.loadVideoById(song.videoId)}
-  else{const wanted=song;setTimeout(function(){if(!ytReady&&currentMusicItem&&currentMusicItem.id===wanted.id){const holder=document.getElementById('musicPlayer');if(holder)holder.innerHTML='<iframe class="music-frame" title="Lounge music" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen src="https://www.youtube-nocookie.com/embed/'+encodeURIComponent(wanted.videoId)+'?autoplay=1&rel=0"></iframe>'}},4000)}}
+ if(song.id!==lastMusicId){lastMusicId=song.id;lastMusicPaused=musicPaused;
+  if(ytReady&&ytPlayer&&ytPlayer.loadVideoById){if(musicPaused&&ytPlayer.cueVideoById)ytPlayer.cueVideoById(song.videoId);else ytPlayer.loadVideoById(song.videoId)}
+  else if(!musicPaused){const wanted=song;setTimeout(function(){if(!ytReady&&currentMusicItem&&currentMusicItem.id===wanted.id&&!currentControls?.paused?.music){const holder=document.getElementById('musicPlayer');if(holder)holder.innerHTML='<iframe class="music-frame" title="Lounge music" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen src="https://www.youtube-nocookie.com/embed/'+encodeURIComponent(wanted.videoId)+'?autoplay=1&rel=0"></iframe>'}},4000)}}
+ else if(musicPaused!==lastMusicPaused){lastMusicPaused=musicPaused;
+  if(ytReady&&ytPlayer){try{if(musicPaused)ytPlayer.pauseVideo();else ytPlayer.playVideo()}catch{}}
+  else if(musicPaused){const holder=document.getElementById('musicPlayer');if(holder)holder.innerHTML='';lastMusicId=''}}
 }catch{}}
 let gameReady=false,gameRetryAt=0;
 window.addEventListener('message',function(ev){if(ev.data&&ev.data.type==='nebula-mosaic-ready'){gameReady=true;const f=document.getElementById('gameFrame'),ph=document.getElementById('spotlightPlaceholder');f.classList.remove('hidden');ph.classList.add('hidden')}});
@@ -531,7 +555,7 @@ function applyStella(stella){try{
   try{
    if('speechSynthesis' in window){window.speechSynthesis.cancel();
     const utter=new SpeechSynthesisUtterance(current.text);
-    utter.volume=(stella.tts&&stella.tts.volume)||0.55;utter.rate=(stella.tts&&stella.tts.rate)||1.02;utter.pitch=1.05;
+    utter.volume=currentControls?.volume?.stella!=null?currentControls.volume.stella/100:((stella.tts&&stella.tts.volume)||0.55);utter.rate=(stella.tts&&stella.tts.rate)||1.02;utter.pitch=1.05;
     const voices=window.speechSynthesis.getVoices()||[];
     const voice=voices.find(function(v){return /^en/i.test(v.lang)&&/female|zira|samantha|aria|jenny|google us english/i.test(v.name)})||voices.find(function(v){return /^en/i.test(v.lang)});
     if(voice)utter.voice=voice;

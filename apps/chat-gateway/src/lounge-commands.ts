@@ -124,13 +124,13 @@ export const LOUNGE_COMMAND_DIRECTORY: ReadonlyArray<{ category: string; command
   { category: "4 Gamble/Raffle", commands: ["!gamble <amount|all>", "!roll <amount>", "!double", "!coinflip [heads|tails] [amount]", "!tickets [count]", "!raffle"] },
   { category: "6 Pokémon", commands: ["!pack", "!collection", "!show <card>", "!deck [3 cards]", "!trade @user <card> for <card>", "!battle @user"] },
   { category: "7 Media/Discord", commands: ["!sr <YouTube link>", "!queue", "!skip", "!votebump <login>", "!wr <title>", "!online", "!raidpile join|leave|next", "!raidtrain", "!so <login>", "!partner/!crew/!mod check-in", "!say <text>", "!img <prompt>", "Stella, open a pack"] },
-  { category: "8 Mod/Admin", commands: ["!addpoints @user <amount>", "!setpoints @user <amount>", "!raffleopen [prize]", "!raffledraw", "!raffleclose", "!mode <name> <on|off>", "!brb", "!back", "!clearpoints @user"] },
+  { category: "8 Mod/Admin", commands: ["!layout <default|spotlight|music|chat|minimal>", "!vol [music|spotlight|stella] <0-100>", "!pause/!resume [music|spotlight|movie|all]", "!skip [music|spotlight|movie]", "!clear [music|spotlight|movie|all]", "!ignore/!unignore @user", "!bump <login|off>", "!addpoints @user <amount>", "!raffleopen [prize]", "!mode <name> <on|off>", "!brb", "!back"] },
 ];
 
 const MOD_COMMANDS = new Set(["addpoints", "setpoints", "clearpoints", "raffleopen", "raffledraw", "raffleclose", "mode", "brb", "back"]);
 const MUTATING = new Set(["checkin", "givepoints", "stealpoints", "gamble", "gambel", "roll", "double", "coinflip", "tickets", ...LOUNGE_POKEMON_MUTATING, ...MOD_COMMANDS]);
 /** Media-lane commands owned by Node 1 DSH ingress; forwarded, never duplicated here. */
-export const LOUNGE_MEDIA_COMMANDS = new Set(["sr", "songrequest", "queue", "nowplaying", "np", "skip", "next", "clearqueue", "votebump", "bump", "spotlight", "wr", "watchrequest", "moviequeue", "wrqueue", "wrskip", "wrclear", "say", "img", "hush", "stella", "raidpile", "raidtrain", "so", "shoutout", "partner", "crew", "mod"]);
+export const LOUNGE_MEDIA_COMMANDS = new Set(["sr", "songrequest", "queue", "nowplaying", "np", "skip", "next", "clearqueue", "clear", "layout", "vol", "volume", "pause", "resume", "unpause", "ignore", "unignore", "ignorelist", "votebump", "bump", "spotlight", "wr", "watchrequest", "moviequeue", "wrqueue", "wrskip", "wrclear", "say", "img", "hush", "stella", "raidpile", "raidtrain", "so", "shoutout", "partner", "crew", "mod"]);
 
 export function parseLoungeCommand(text: string): { command: string; args: string[] } | undefined {
   const match = /^!([a-z][a-z0-9_]*)\b[ \t]*(.*)$/i.exec(text.trim());
@@ -257,8 +257,9 @@ export class LoungeCommandTable {
     let reply: string;
     if (LOUNGE_MEDIA_COMMANDS.has(command)) {
       // Node 1 owns media state; forward the normalized command text only.
+      const forwardArgs = (command === "ignore" || command === "unignore") && mention ? [mention.providerUserId] : args;
       const forwarded = this.options.forwardMedia
-        ? await this.options.forwardMedia(message, `!${command}${args.length ? ` ${args.join(" ")}` : ""}`).catch(() => undefined)
+        ? await this.options.forwardMedia(message, `!${command}${forwardArgs.length ? ` ${forwardArgs.join(" ")}` : ""}`).catch(() => undefined)
         : undefined;
       reply = forwarded ?? (command === "say"
         ? `@${name}, !say is waiting on its TTS lane (Node 1 Stella lane unreachable) — !commands lists what works now.`

@@ -83,6 +83,16 @@ export interface LoungeMovieItemV1 {
   };
 }
 
+export type LoungeLayoutV1 = "default" | "spotlight" | "music" | "chat" | "minimal";
+export type LoungeLaneNameV1 = "music" | "spotlight" | "movie";
+export interface LoungeControlsV1 {
+  layout: LoungeLayoutV1;
+  /** 0-100 per audible lane; overlay applies to embeds/TTS it renders. */
+  volume: { music: number; spotlight: number; stella: number };
+  paused: Record<LoungeLaneNameV1, boolean>;
+  /** Mod ignore list: keys are provider user ids or lowercased names. */
+  ignored: Array<{ key: string; by: string; at: string }>;
+}
 export interface LoungeBrbStateV1 {
   active: boolean;
   since: string | null;
@@ -97,7 +107,7 @@ export interface LoungeMediaStateV1 {
   music: { nowPlaying: LoungeMusicItemV1 | null; queue: LoungeMusicItemV1[] };
   spotlight: { current: LoungeSpotlightCurrentV1 | null; candidates: LoungeSpotlightCandidateV1[]; voteThreshold: number };
   movie: { playbackEnabled: boolean; queue: LoungeMovieItemV1[]; note: string };
-  presentation: { brb: LoungeBrbStateV1 };
+  presentation: { brb: LoungeBrbStateV1; controls: LoungeControlsV1 };
   commandIngress: { configured: boolean; transports: LoungeCommandTransportV1[] };
 }
 
@@ -139,6 +149,7 @@ const MOVIE_GATE_REASON =
 
 interface StoredLanes {
   brb: LoungeBrbStateV1;
+  controls: LoungeControlsV1;
   music: LoungeMusicItemV1[];
   spotlightCurrent: LoungeSpotlightCurrentV1 | null;
   candidates: LoungeSpotlightCandidateV1[];
@@ -147,9 +158,30 @@ interface StoredLanes {
 }
 
 const IDLE_BRB: LoungeBrbStateV1 = { active: false, since: null, by: null, message: null };
+const LAYOUTS: LoungeLayoutV1[] = ["default", "spotlight", "music", "chat", "minimal"];
+const IGNORED_MAX = 100;
+const CANDIDATES_MAX = 25;
+function defaultControls(): LoungeControlsV1 {
+  return { layout: "default", volume: { music: 80, spotlight: 80, stella: 55 }, paused: { music: false, spotlight: false, movie: false }, ignored: [] };
+}
+function sanitizeControls(value: unknown): LoungeControlsV1 {
+  const raw = (value ?? {}) as Partial<LoungeControlsV1>;
+  const vol = (raw.volume ?? {}) as Partial<LoungeControlsV1["volume"]>;
+  const paused = (raw.paused ?? {}) as Partial<LoungeControlsV1["paused"]>;
+  const clamp = (v: unknown, fallback: number) => Number.isFinite(Number(v)) ? Math.max(0, Math.min(100, Math.round(Number(v)))) : fallback;
+  return {
+    layout: LAYOUTS.includes(raw.layout as LoungeLayoutV1) ? raw.layout as LoungeLayoutV1 : "default",
+    volume: { music: clamp(vol.music, 80), spotlight: clamp(vol.spotlight, 80), stella: clamp(vol.stella, 55) },
+    paused: { music: paused.music === true, spotlight: paused.spotlight === true, movie: paused.movie === true },
+    ignored: Array.isArray(raw.ignored)
+      ? raw.ignored.filter(i => i && typeof i.key === "string" && i.key).slice(0, IGNORED_MAX)
+          .map(i => ({ key: i.key.toLowerCase().slice(0, 120), by: String(i.by ?? "").slice(0, 80), at: String(i.at ?? "") }))
+      : [],
+  };
+}
 
 function emptyStored(now: string): StoredLanes {
-  return { brb: { ...IDLE_BRB }, music: [], spotlightCurrent: null, candidates: [], movie: [], updatedAt: now };
+  return { brb: { ...IDLE_BRB }, controls: defaultControls(), music: [], spotlightCurrent: null, candidates: [], movie: [], updatedAt: now };
 }
 
 export function parseYouTubeVideoId(text: string): string | null {
@@ -273,7 +305,7 @@ export class DshLoungeMediaLanes {
         voteThreshold: this.voteThreshold,
       },
       movie: { playbackEnabled: this.moviePlaybackEnabled, queue: stored.movie, note: MOVIE_GATE_REASON },
-      presentation: { brb: { ...stored.brb } },
+      presentation: { brb: { ...stored.brb }, controls: sanitizeControls(stored.controls) },
       commandIngress: { configured: this.commandIngressConfigured, transports: ["discord", "twitch", "test"] },
     };
   }
@@ -295,6 +327,87 @@ export class DshLoungeMediaLanes {
     const displayName = String(command.displayName ?? userId).trim().slice(0, 80) || userId;
     const privileged = command.isMod === true || command.isOwner === true;
     if (!userId) return done(true, false, "Command needs a user identity.");
+    stored.controls = sanitizeControls(stored.controls);
+    const controls = stored.controls;
+    const ignoredKeys = new Set(controls.ignored.map(i => i.key));
+    const isIgnored = !privileged && (ignoredKeys.has(userId.toLowerCase()) || ignoredKeys.has(displayName.toLowerCase()));
+    // Mod ignore list silences request lanes (incl. delegate lanes !say/!img/
+    // games, which only run when this returns handled) — never mod commands.
+    if (isIgnored && ["sr", "songrequest", "votebump", "wr", "watchrequest", "say", "img", "mosaic", "pixelbattle", "paint", "game", "games"].includes(name)) {
+      return done(true, false, `@${displayName}, you're on the Lounge ignore list — a mod can restore you with !unignore.`);
+    }
+    const laneArg = (raw: string): LoungeLaneNameV1 | "all" | null => {
+      const v = raw.trim().toLowerCase();
+      if (!v || v === "music" || v === "song") return "music";
+      if (v === "spotlight" || v === "spot" || v === "stream") return "spotlight";
+      if (v === "movie" || v === "wr") return "movie";
+      if (v === "all") return "all";
+      return null;
+    };
+
+    if (name === "layout") {
+      if (!arg) return done(true, true, `Lounge layout: ${controls.layout}. Mods: !layout <${LAYOUTS.join("|")}>.`);
+      if (!privileged) return done(true, false, "Only a mod can change the Lounge layout.");
+      const wanted = arg.toLowerCase() === "reset" ? "default" : arg.toLowerCase();
+      if (!LAYOUTS.includes(wanted as LoungeLayoutV1)) return done(true, false, `Usage: !layout <${LAYOUTS.join("|")}>`);
+      controls.layout = wanted as LoungeLayoutV1;
+      return done(true, true, `Lounge layout is now ${controls.layout}.`);
+    }
+
+    if (name === "vol" || name === "volume") {
+      const parts = arg.toLowerCase().split(/\s+/).filter(Boolean);
+      const laneName = ["music", "spotlight", "stella"].includes(parts[0] ?? "") ? parts.shift() as "music" | "spotlight" | "stella" : "music";
+      if (!parts.length) return done(true, true, `Lounge volume — music ${controls.volume.music}, spotlight ${controls.volume.spotlight}, stella ${controls.volume.stella}. Mods: !vol [music|spotlight|stella] <0-100|up|down|mute>.`);
+      if (!privileged) return done(true, false, "Only a mod can change Lounge volume.");
+      const raw = parts[0]!;
+      const next = raw === "mute" ? 0 : raw === "up" ? controls.volume[laneName] + 10 : raw === "down" ? controls.volume[laneName] - 10
+        : /^\d{1,3}%?$/.test(raw) ? Number(raw.replace("%", "")) : NaN;
+      if (!Number.isFinite(next)) return done(true, false, "Usage: !vol [music|spotlight|stella] <0-100|up|down|mute>");
+      controls.volume[laneName] = Math.max(0, Math.min(100, Math.round(next)));
+      return done(true, true, `Lounge ${laneName} volume is now ${controls.volume[laneName]}.`);
+    }
+
+    if (name === "pause" || name === "resume" || name === "unpause") {
+      if (!privileged) return done(true, false, `Only a mod can ${name} a Lounge lane.`);
+      const lane = laneArg(arg);
+      if (!lane) return done(true, false, `Usage: !${name} [music|spotlight|movie|all]`);
+      const paused = name === "pause";
+      for (const key of lane === "all" ? ["music", "spotlight", "movie"] as const : [lane]) controls.paused[key] = paused;
+      return done(true, true, lane === "all"
+        ? `All Lounge lanes ${paused ? "paused" : "resumed"}.`
+        : `Lounge ${lane} lane ${paused ? "paused" : "resumed"}.`);
+    }
+
+    if (name === "ignore" || name === "unignore" || name === "ignorelist") {
+      if (!privileged) return done(true, false, "Only a mod can manage the Lounge ignore list.");
+      if (name === "ignorelist") return done(true, true, controls.ignored.length
+        ? `Lounge ignore list: ${controls.ignored.map(i => i.key).join(", ")}.`
+        : "The Lounge ignore list is empty.");
+      const mention = /<@!?(\d+)>/.exec(arg);
+      const key = (mention ? mention[1]! : arg.replace(/^@/, "").split(/\s+/)[0] ?? "").toLowerCase().slice(0, 120);
+      if (!key) return done(true, false, `Usage: !${name} @user`);
+      if (key === userId.toLowerCase() || key === displayName.toLowerCase()) return done(true, false, "You can't ignore yourself, mod.");
+      if (name === "ignore") {
+        if (controls.ignored.some(i => i.key === key)) return done(true, true, `${key} is already on the Lounge ignore list.`);
+        if (controls.ignored.length >= IGNORED_MAX) return done(true, false, "The Lounge ignore list is full.");
+        controls.ignored.push({ key, by: displayName, at: this.now() });
+        return done(true, true, `${key} is now ignored by Lounge request lanes (!sr/!votebump/!wr/!say/!img/games).`);
+      }
+      const before = controls.ignored.length;
+      controls.ignored = controls.ignored.filter(i => i.key !== key);
+      return done(true, true, controls.ignored.length < before ? `${key} removed from the Lounge ignore list.` : `${key} was not on the Lounge ignore list.`);
+    }
+
+    if (name === "clear") {
+      if (!privileged) return done(true, false, "Only a mod can clear Lounge lanes.");
+      const lane = laneArg(arg || "music");
+      if (!lane && arg.toLowerCase() !== "votes") return done(true, false, "Usage: !clear [music|spotlight|movie|votes|all]");
+      if (arg.toLowerCase() === "votes") { stored.candidates = []; return done(true, true, "Spotlight votes cleared."); }
+      if (lane === "all" || lane === "music") stored.music = [];
+      if (lane === "all" || lane === "spotlight") { stored.spotlightCurrent = null; stored.candidates = []; }
+      if (lane === "all" || lane === "movie") stored.movie = [];
+      return done(true, true, lane === "all" ? "All Lounge lanes cleared." : `Lounge ${lane} lane cleared.`);
+    }
 
     if (name === "sr" || name === "songrequest") {
       const videoId = parseYouTubeVideoId(arg);
@@ -310,9 +423,10 @@ export class DshLoungeMediaLanes {
       };
       if (stored.music.length === 0) item.startedAt = this.now();
       stored.music.push(item);
-      return done(true, true, stored.music.length === 1
+      const pausedNote = controls.paused.music ? " (music lane is paused by a mod — !resume to play)" : "";
+      return done(true, true, (stored.music.length === 1
         ? `Now playing in the Lounge: youtube.com/watch?v=${videoId} (requested by ${displayName})`
-        : `Queued at #${stored.music.length} in the Lounge: youtube.com/watch?v=${videoId}`);
+        : `Queued at #${stored.music.length} in the Lounge: youtube.com/watch?v=${videoId}`) + pausedNote);
     }
 
     if (name === "queue" || name === "nowplaying" || name === "np") {
@@ -322,6 +436,14 @@ export class DshLoungeMediaLanes {
     }
 
     if (name === "skip" || name === "next") {
+      const skipLane = laneArg(arg);
+      if (skipLane === "spotlight" || skipLane === "movie" || skipLane === "all") {
+        if (!privileged) return done(true, false, "Only a mod can skip that Lounge lane.");
+        if (skipLane !== "movie") stored.spotlightCurrent = null;
+        if (skipLane !== "spotlight") stored.movie.shift();
+        return done(true, true, skipLane === "all" ? "Spotlight and movie lanes skipped." : `Lounge ${skipLane} lane skipped.`);
+      }
+      if (!skipLane) return done(true, false, "Usage: !skip [music|spotlight|movie]");
       const head = stored.music[0];
       if (!head) return done(true, false, "Nothing is playing in the Lounge.");
       if (!privileged && head.requestedBy !== userId) return done(true, false, "Only a mod or the requester can skip this song.");
@@ -342,14 +464,16 @@ export class DshLoungeMediaLanes {
       if (login === SANDBOX_TENANT) return done(true, false, "SpaceMountainLive is the Lounge itself and cannot be spotlighted.");
       if (stored.spotlightCurrent?.login === login) return done(true, true, `${login} is already in the Lounge Spotlight.`);
       let candidate = stored.candidates.find(item => item.login === login);
+      if (!candidate && stored.candidates.length >= CANDIDATES_MAX) return done(true, false, "Too many Spotlight candidates right now — vote for a leading creator or wait for votes to expire.");
       if (!candidate) {
         candidate = { login, votes: 0, voters: [], firstVoteAt: this.now(), lastVoteAt: this.now() };
         stored.candidates.push(candidate);
       }
-      if (candidate.voters.includes(userId)) {
+      const voterKey = `${command.transport}:${userId.toLowerCase()}`;
+      if (candidate.voters.includes(voterKey) || candidate.voters.includes(userId)) {
         return done(true, false, `You already voted for ${login} (${candidate.votes}/${this.voteThreshold}).`);
       }
-      candidate.voters.push(userId);
+      candidate.voters.push(voterKey);
       candidate.votes = candidate.voters.length;
       candidate.lastVoteAt = this.now();
       if (candidate.votes >= this.voteThreshold) {
@@ -444,6 +568,7 @@ export class DshLoungeMediaLanes {
     const stored = this.load(tenantId);
     this.prune(stored);
     const head = stored.music[0];
+    if (sanitizeControls(stored.controls).paused.music) return this.view(tenantId);
     if (head && head.id === itemId) {
       const started = Date.parse(head.startedAt ?? head.requestedAt);
       if (Number.isFinite(started) && Date.parse(this.now()) - started >= this.advanceMinAgeMs) {
@@ -541,7 +666,7 @@ export class DshLoungeMediaLanes {
       if (!value || typeof value !== "object") return;
       const restored = sanitizeStored(value, this.now());
       const current = this.load(SANDBOX_TENANT);
-      const localEmpty = current.music.length === 0 && current.movie.length === 0 && !current.spotlightCurrent && current.candidates.length === 0 && !current.brb.active;
+      const localEmpty = current.music.length === 0 && current.movie.length === 0 && !current.spotlightCurrent && current.candidates.length === 0 && !current.brb.active && sanitizeControls(current.controls).ignored.length === 0;
       if (localEmpty || Date.parse(restored.updatedAt) > Date.parse(current.updatedAt)) {
         this.prune(restored);
         if (this.db) {
@@ -559,6 +684,7 @@ function sanitizeStored(value: unknown, now: string): StoredLanes {
   const raw = (value ?? {}) as Partial<StoredLanes>;
   const brbRaw = (raw.brb ?? {}) as Partial<LoungeBrbStateV1>;
   return {
+    controls: sanitizeControls(raw.controls),
     brb: brbRaw.active === true
       ? {
           active: true,
