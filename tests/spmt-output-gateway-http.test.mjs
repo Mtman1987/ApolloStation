@@ -95,7 +95,7 @@ test("SPMT exposes stable Public and signed-in Personal tenant overlay outputs",
     activePersonalOverlaySceneId: "personal-scene",
     overlayScenes: [
       { schemaVersion: 1, id: "public-scene", name: "Public", sources: [
-        { id: "stars", kind: "video", name: "Starfield", visible: true, x: 0, y: 0, width: 100, height: 100, opacity: 1, zIndex: 0, config: { url: "/assets/overlay-bay/starfield-pingpong.mp4", fit: "cover" } },
+        { id: "stars", kind: "video", name: "Starfield", visible: true, x: 0, y: 0, width: 100, height: 100, opacity: 1, zIndex: 0, config: { url: "/assets/overlay-bay/starfield-clean.mp4", fit: "cover" } },
         { id: "public-text", kind: "text", name: "Public title", visible: true, x: 0, y: 0, width: 100, height: 20, opacity: 1, zIndex: 1, config: { text: "PUBLIC OUTPUT" } },
         { id: "frame", kind: "frame", name: "Frame", visible: true, x: 0, y: 0, width: 100, height: 100, opacity: 1, zIndex: 2, config: { accent: "#21e6ff", secondary: "#7557ff" } },
       ] },
@@ -126,7 +126,7 @@ test("SPMT exposes stable Public and signed-in Personal tenant overlay outputs",
     const publicOutput = await fetch(`${base}/t/tenant-a/public`);
     assert.equal(publicOutput.status, 200);
     const publicHtml=await publicOutput.text();
-    assert.match(publicHtml, /PUBLIC OUTPUT/);assert.match(publicHtml, /<video[^>]+starfield-pingpong\.mp4[^>]+autoplay muted loop playsinline/);assert.match(publicHtml, /class="source source-frame"/);assert.match(publicHtml, /data-slot="activity"/);
+    assert.match(publicHtml, /PUBLIC OUTPUT/);assert.match(publicHtml, /<video[^>]+starfield-clean\.mp4[^>]+autoplay muted loop playsinline/);assert.match(publicHtml, /class="source source-frame"/);assert.match(publicHtml, /data-slot="activity"/);
     const anonymousPersonal = await fetch(`${base}/t/tenant-a/personal`);
     assert.equal(anonymousPersonal.status, 401);
     const browserPersonal = await fetch(`${base}/t/tenant-a/personal`, { headers: { accept: "text/html" } });
@@ -182,7 +182,7 @@ test("public output synthesizes the populated 24/7 Lounge scene when no scene is
     assert.equal(output.status, 200);
     const html = await output.text();
     assert.match(html, /24\/7 Channel/);
-    assert.match(html, /starfield-pingpong\.mp4/);
+    assert.match(html, /starfield-clean\.mp4/);
     assert.match(html, /class="source source-frame"/);
     assert.match(html, /--frame-accent:#21e6ff;--frame-secondary:#7557ff/);
     for (const panel of ["main", "now", "music", "chat", "tag", "creator0", "creator1", "athena"]) {
@@ -199,9 +199,9 @@ test("public output synthesizes the populated 24/7 Lounge scene when no scene is
     assert.equal(missing.status, 404);
     // Other tenants keep the empty transparent output; personal never synthesizes.
     const other = await (await fetch(`${base}/t/tenant-b/public`)).text();
-    assert.doesNotMatch(other, /starfield-pingpong/);
+    assert.doesNotMatch(other, /starfield-clean/);
     const personal = await fetch(`${base}/t/spacemountainlive/personal`, { headers: { authorization: "Bearer <redacted>" } });
-    assert.doesNotMatch(await personal.text(), /starfield-pingpong/);
+    assert.doesNotMatch(await personal.text(), /starfield-clean/);
   } finally { await gateway.close(); }
 });
 
@@ -228,7 +228,7 @@ test("saved public scene wins over the synthesized 24/7 Lounge fallback", async 
     // Dangling active id falls back instead of erroring/blanking.
     workspace.activePublicOverlaySceneId = "gone-scene";
     const fallback = await (await fetch(`${origin(gateway.server)}/t/spacemountainlive/public`)).text();
-    assert.match(fallback, /starfield-pingpong\.mp4/);
+    assert.match(fallback, /starfield-clean\.mp4/);
     assert.match(fallback, /lounge-247-athena/);
   } finally { await gateway.close(); }
 });
@@ -238,7 +238,7 @@ test("bare saved 24/7 template (starfield+frame only) merges Lounge panels + Ath
   const workspace = {
     activePublicOverlaySceneId: "bare-247",
     overlayScenes: [{ schemaVersion: 1, id: "bare-247", name: "24/7 Channel", sources: [
-      { id: "stars", kind: "video", name: "Starfield", visible: true, x: 0, y: 0, width: 100, height: 100, opacity: 1, zIndex: 0, config: { url: "/assets/overlay-bay/starfield-pingpong.mp4", fit: "cover" } },
+      { id: "stars", kind: "video", name: "Starfield", visible: true, x: 0, y: 0, width: 100, height: 100, opacity: 1, zIndex: 0, config: { url: "/assets/overlay-bay/starfield-clean.mp4", fit: "cover" } },
       { id: "frame", kind: "frame", name: "Neon broadcast frame", visible: true, x: 0, y: 0, width: 100, height: 100, opacity: 1, zIndex: 20, config: { accent: "#21e6ff", secondary: "#7557ff" } },
     ] }],
   };
@@ -259,7 +259,7 @@ test("bare saved 24/7 template (starfield+frame only) merges Lounge panels + Ath
     await gateway.listen();
     const base = origin(gateway.server);
     const html = await (await fetch(`${base}/t/spacemountainlive/public`)).text();
-    assert.match(html, /starfield-pingpong\.mp4/);
+    assert.match(html, /starfield-clean\.mp4/);
     assert.match(html, /broadcast-frame/);
     for (const panel of ["main", "now", "music", "chat", "tag", "creator0", "creator1", "athena"]) {
       assert.match(html, new RegExp(`lounge-247-${panel}`), panel);
