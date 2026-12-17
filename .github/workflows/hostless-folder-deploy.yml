@@ -72,6 +72,14 @@ jobs:
             PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=true npm install --omit=dev --no-audit --no-fund --prefix services/restream-control
             test -d services/restream-control/node_modules/express
             test -d services/restream-control/node_modules/playwright
+            # Bundle the pinned Chromium (@sparticuz) the same way: on-node
+            # provisioning fails on the tiny Node 2 ("no Chromium executable
+            # could be provisioned", verified live 2026-12-17), leaving the
+            # Lounge autoclicker deferred. start-node already resolves
+            # scripts/local-browser/runtime/chromium first.
+            node scripts/setup-local-browser.mjs
+            test -x scripts/local-browser/runtime/chromium
+            ls -lh scripts/local-browser/runtime/chromium
           fi
       - name: Pack prebuilt folder
         if: inputs.node == 'both' || inputs.node == matrix.node
