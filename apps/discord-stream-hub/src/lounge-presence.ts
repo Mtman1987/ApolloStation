@@ -71,8 +71,17 @@ export interface DshDiscordPresenceMemberV1 {
   streamTitle?: string;
 }
 
+/** How a live creator was matched to the community. MT (2026-12-17):
+ * real live people are acceptable proof even when the list is not final,
+ * so Discord-handle matches stay — labeled honestly, never tightened away
+ * before the panels prove out. Strongest source wins per login. */
+export type DshLoungeCreatorAttributionV1 =
+  | "seed" | "directory" | "live-monitor" | "raid-pile" | "checkin"
+  | "shoutout" | "streaming" | "discord-handle";
+
 export interface DshLoungeLiveCreatorV1 {
   twitchLogin: string;
+  attribution?: DshLoungeCreatorAttributionV1;
   displayName: string;
   title?: string;
   gameName?: string;
@@ -92,16 +101,52 @@ export interface DshLoungeChatMessageV1 {
   source: "discord" | "twitch";
 }
 
-/** Honest ChatTag numbers: live = live community creators right now,
- * online/players = Discord-online Mountaineers (games roster overrides
- * players in the overlay when a game is running). Never fabricated. */
-export interface DshLoungeTagStatsV1 { live: number; online: number; players: number; }
+/** Honest ChatTag numbers: live = live community creators right now.
+ * players = real ChatTag/Nebula players when a tag-state provider is
+ * wired; until then it is Discord-online Mountaineers, labeled via
+ * playersSource, and itName/itMinutes stay null (IT TIME shows "—")
+ * instead of borrowing an unrelated game clock. Never fabricated. */
+export interface DshLoungeTagStatsV1 {
+  live: number;
+  online: number;
+  players: number;
+  playersSource: "nebula-tag" | "discord-online";
+  itName: string | null;
+  itSince: string | null;
+  itMinutes: number | null;
+  itSource: "nebula-tag" | "unavailable";
+}
 
+/** Top 5 row: real SPMT XP leaderboard when reachable (points = lifetime
+ * XP, source "spmt-xp"); otherwise top live creators by real viewer
+ * count (source "live-viewers"). The label travels with the row so the
+ * panel never calls viewers "points" or invents a balance. */
 export interface DshLoungeTopCreatorV1 {
-  twitchLogin: string;
   displayName: string;
-  viewerCount: number;
+  source: "spmt-xp" | "live-viewers";
+  twitchLogin?: string;
+  viewerCount?: number;
+  points?: number;
+  spendableXp?: number;
+  level?: number;
+  rank?: number;
   avatarUrl?: string;
+  attribution?: DshLoungeCreatorAttributionV1;
+}
+
+export interface DshLoungeXpLeaderboardRowV1 {
+  userId?: string;
+  displayName?: string;
+  lifetimeXp?: number;
+  spendableXp?: number;
+  level?: number;
+  rank?: number;
+}
+
+export interface DshLoungeTagStateV1 {
+  itName?: string | null;
+  itSince?: string | null;
+  players?: number;
 }
 
 export interface DshLoungePresenceSnapshotV1 {
@@ -332,7 +377,7 @@ export function buildDshLoungeFeatures(snapshot: DshLoungePresenceSnapshotV1): D
   for (const creator of snapshot.liveCreators) {
     const login = cleanLogin(creator.twitchLogin);
     if (!login || isDshSystemOwnedTwitchLogin(login)) continue;
-    const detail = [creator.title, creator.gameName ? `Playing ${creator.gameName}` : "", creator.viewerCount !== undefined ? `${creator.viewerCount} viewers` : ""]
+    const detail = [creator.title, creator.gameName ? `Playing ${creator.gameName}` : "", creator.viewerCount !== undefined ? `${creator.viewerCount} viewers` : "", attributionLabel(creator.attribution)]
       .filter(Boolean).join(" · ");
     push({
       kind: creator.group === "Partners" ? "partner" : "creator",
@@ -441,6 +486,15 @@ export interface DshLoungePresenceServiceOptionsV1 {
   creatorLogins?: string[];
   /** Helix poll cache window; default 60s. */
   twitchCacheMs?: number;
+  /** SPMT authority origin + DSH service credential for the real XP
+   * leaderboard (Top 5). Defaults to SPMT_ORIGIN / DSH_WORKER_CREDENTIAL
+   * already present in the Node 1 DSH web process; no new secret. */
+  xpOrigin?: string;
+  xpCredential?: string;
+  /** Injected XP leaderboard reader (tests / alternate wiring). */
+  xpLeaderboard?: (tenantId: string, limit: number) => Promise<DshLoungeXpLeaderboardRowV1[]>;
+  /** Injected ChatTag/Nebula tag-state reader; absent = honest null IT. */
+  tagState?: () => DshLoungeTagStateV1 | undefined;
   syncIntervalMs?: number;
   fetchImpl?: typeof fetch;
   now?: () => string;
@@ -474,6 +528,11 @@ export class DshLoungePresenceService {
   private helixError: string | undefined;
   private helixTrackedCount = 0;
   private helixInFlight: Promise<void> | undefined;
+  private xpTop5: DshLoungeTopCreatorV1[] = [];
+  private xpCheckedAt: string | undefined;
+  private xpError: string | undefined;
+  private xpInFlight: Promise<void> | undefined;
+  private xpToken: { value: string; expiresAtMs: number } | undefined;
   private appToken: { value: string; expiresAtMs: number } | undefined;
   private readonly avatarCache = new Map<string, { url: string; expiresAtMs: number }>();
   private readonly fetchImpl: typeof fetch;
@@ -552,6 +611,7 @@ export class DshLoungePresenceService {
         ...(thumbnailUrl ? { thumbnailUrl } : {}),
         ...(startedAt ? { startedAt } : {}),
         source: helix ? "twitch-helix" : "live-monitor",
+        attribution: helix?.attribution ?? "live-monitor",
       });
     }
     const discordOnline = this.cache.online();
@@ -562,6 +622,7 @@ export class DshLoungePresenceService {
         displayName: member.displayName,
         ...(member.streamTitle ? { title: member.streamTitle } : {}),
         source: "discord-streaming",
+        attribution: "streaming",
       });
     }
     const piles = this.raidPile.piles(this.tenantId);
@@ -579,12 +640,14 @@ export class DshLoungePresenceService {
       discordOnline,
       liveCreators,
       chatFeed: [...this.chatRing],
-      tagStats: { live: liveCreators.length, online: discordOnline.length, players: discordOnline.length },
-      top5: liveCreators.slice(0, 5).map((creator) => ({
+      tagStats: this.tagStats(liveCreators.length, discordOnline.length),
+      top5: this.xpTop5.length ? [...this.xpTop5] : liveCreators.slice(0, 5).map((creator) => ({
         twitchLogin: creator.twitchLogin,
         displayName: creator.displayName,
         viewerCount: creator.viewerCount ?? 0,
+        source: "live-viewers" as const,
         ...(creator.avatarUrl ? { avatarUrl: creator.avatarUrl } : {}),
+        ...(creator.attribution ? { attribution: creator.attribution } : {}),
       })),
       piles: this.raidPile.piles(this.tenantId),
       checkins: this.store.recentCheckins(this.tenantId, new Date(nowMs - 12 * 3_600_000).toISOString()),
@@ -594,7 +657,10 @@ export class DshLoungePresenceService {
   }
 
   async sync(): Promise<{ state: DshLoungeStateV1; changed: boolean }> {
-    await this.refreshTwitchLive().catch(() => undefined);
+    await Promise.all([
+      this.refreshTwitchLive().catch(() => undefined),
+      this.refreshXpTop5().catch(() => undefined),
+    ]);
     if (this.options.writerEnabled === false) return { state: this.lounge.view(this.tenantId), changed: false };
     try {
       if (!this.gatewayReady && this.options.discordGuildId) await this.probeWidget().catch(() => 0);
@@ -614,44 +680,151 @@ export class DshLoungePresenceService {
   recordChatMessage(displayName: string, text: string, source: "discord" | "twitch" = "discord"): void {
     const clean = cleanText(String(text ?? ""), 280);
     if (!clean) return;
-    this.chatRing.push({ displayName: cleanText(displayName, 100) || "Mountaineer", text: clean, at: this.now(), source });
+    const name = cleanText(displayName, 100) || "Mountaineer";
+    // The same Discord message can arrive via gateway AND chat-gateway
+    // ingress; one copy in the feed is enough.
+    const nowMs = Date.parse(this.now());
+    const duplicate = this.chatRing.some((entry) => entry.displayName === name && entry.text === clean
+      && Math.abs(nowMs - Date.parse(entry.at)) < 15_000);
+    if (duplicate) return;
+    this.chatRing.push({ displayName: name, text: clean, at: this.now(), source });
     if (this.chatRing.length > 30) this.chatRing.splice(0, this.chatRing.length - 30);
   }
 
+  /** Honest ChatTag stats from the tag-state provider when wired. */
+  private tagStats(live: number, online: number): DshLoungeTagStatsV1 {
+    let tag: DshLoungeTagStateV1 | undefined;
+    try { tag = this.options.tagState?.(); } catch { tag = undefined; }
+    const itName = tag?.itName ? cleanText(tag.itName, 100) || null : null;
+    const itSince = itName && tag?.itSince && Number.isFinite(Date.parse(tag.itSince)) ? tag.itSince : null;
+    const players = tag && Number.isSafeInteger(tag.players) && Number(tag.players) >= 0 ? Number(tag.players) : undefined;
+    return {
+      live,
+      online,
+      players: players ?? online,
+      playersSource: players !== undefined ? "nebula-tag" : "discord-online",
+      itName,
+      itSince,
+      itMinutes: itSince ? Math.max(0, Math.floor((Date.parse(this.now()) - Date.parse(itSince)) / 60_000)) : null,
+      itSource: itName ? "nebula-tag" : "unavailable",
+    };
+  }
+
+  /**
+   * Real Top 5 points: SPMT XP leaderboard (lifetime XP) from the Node 1
+   * authority over loopback with the existing DSH service credential.
+   * Cached 60s; any failure keeps the last good rows, else snapshot()
+   * falls back to live creators labeled "live-viewers". Never fabricated.
+   */
+  async refreshXpTop5(force = false): Promise<DshLoungeTopCreatorV1[]> {
+    const reader = this.options.xpLeaderboard;
+    const origin = (this.options.xpOrigin ?? process.env.SPMT_ORIGIN ?? "").trim().replace(/\/$/, "");
+    const credential = (this.options.xpCredential ?? process.env.DSH_WORKER_CREDENTIAL ?? "").trim();
+    if (!reader && (!origin || !credential)) return this.xpTop5;
+    if (!force && this.xpCheckedAt && Date.parse(this.now()) - Date.parse(this.xpCheckedAt) < 60_000) return this.xpTop5;
+    if (this.xpInFlight) { await this.xpInFlight.catch(() => undefined); return this.xpTop5; }
+    this.xpInFlight = (async () => {
+      const rows = reader ? await reader(this.tenantId, 5) : await this.fetchXpLeaderboard(origin, credential);
+      const top = rows
+        .filter((row) => Number.isFinite(row.lifetimeXp) && Number(row.lifetimeXp) > 0)
+        .slice(0, 5)
+        .map((row, index): DshLoungeTopCreatorV1 => ({
+          displayName: cleanText(String(row.displayName ?? row.userId ?? "Mountaineer"), 100) || "Mountaineer",
+          source: "spmt-xp",
+          points: Math.trunc(Number(row.lifetimeXp)),
+          ...(Number.isFinite(row.spendableXp) ? { spendableXp: Math.trunc(Number(row.spendableXp)) } : {}),
+          ...(Number.isFinite(row.level) ? { level: Math.trunc(Number(row.level)) } : {}),
+          rank: Number.isSafeInteger(row.rank) ? Number(row.rank) : index + 1,
+        }));
+      if (top.length) this.xpTop5 = top;
+      this.xpError = undefined;
+    })().catch((error) => {
+      this.xpError = (error instanceof Error ? error.message : String(error)).slice(0, 200);
+      this.logger.warn(`[lounge-presence] XP leaderboard degraded: ${this.xpError}`);
+    }).finally(() => { this.xpCheckedAt = this.now(); this.xpInFlight = undefined; });
+    await this.xpInFlight;
+    return this.xpTop5;
+  }
+
+  private async fetchXpLeaderboard(origin: string, credential: string): Promise<DshLoungeXpLeaderboardRowV1[]> {
+    const url = new URL(origin);
+    const loopback = ["127.0.0.1", "localhost", "::1"].includes(url.hostname);
+    if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) throw new Error("XP origin must be HTTPS or loopback");
+    const nowMs = Date.parse(this.now());
+    if (!this.xpToken || this.xpToken.expiresAtMs < nowMs + 60_000) {
+      const response = await this.fetchImpl(`${origin}/v1/auth/service-token`, {
+        method: "POST",
+        headers: { accept: "application/json", "content-type": "application/json" },
+        body: JSON.stringify({ serviceId: "discord-stream-hub", credential }),
+        signal: AbortSignal.timeout(8_000),
+      });
+      if (!response.ok) throw new Error(`XP service token ${response.status}`);
+      const payload = asRecord(await response.json().catch(() => undefined));
+      const value = String(payload?.accessToken ?? "");
+      if (!value) throw new Error("XP service token response had no accessToken");
+      const expiresAt = Date.parse(String(payload?.accessExpiresAt ?? ""));
+      this.xpToken = { value, expiresAtMs: Number.isFinite(expiresAt) ? expiresAt : nowMs + 10 * 60_000 };
+    }
+    const response = await this.fetchImpl(`${origin}/v1/xp/leaderboard?limit=5`, {
+      headers: {
+        accept: "application/json",
+        authorization: `Bearer ${this.xpToken.value}`,
+        "x-spmt-app": "discord-stream-hub",
+        "x-spmt-tenant": this.tenantId,
+      },
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (response.status === 401 || response.status === 403) this.xpToken = undefined;
+    if (!response.ok) throw new Error(`XP leaderboard ${response.status}`);
+    const payload = await response.json().catch(() => undefined);
+    return asArray(payload).map((raw) => asRecord(raw) ?? {}) as DshLoungeXpLeaderboardRowV1[];
+  }
+
   /** Community creator logins from every source that already exists:
-   * config, member-directory Twitch links, live-monitor tracked members,
-   * raid pile, recent check-ins/shoutouts, Discord streaming presence. */
-  creatorLogins(): string[] {
-    const logins = new Set<string>();
-    const add = (value: string | undefined) => {
+   * config seed, member-directory Twitch links, live-monitor tracked
+   * members, raid pile, recent check-ins/shoutouts, Discord streaming
+   * presence, and Discord-handle matches. MT (2026-12-17): real live
+   * people are acceptable proof even if the list is not final — handle
+   * matches stay, labeled "discord-handle", instead of being tightened
+   * away before the panels prove out. Strongest attribution wins. */
+  creatorAttribution(): Map<string, DshLoungeCreatorAttributionV1> {
+    const strength: Record<DshLoungeCreatorAttributionV1, number> = {
+      seed: 7, directory: 6, "live-monitor": 5, "raid-pile": 4,
+      checkin: 3, shoutout: 2, streaming: 8, "discord-handle": 1,
+    };
+    const logins = new Map<string, DshLoungeCreatorAttributionV1>();
+    const add = (value: string | undefined, attribution: DshLoungeCreatorAttributionV1) => {
       const login = value ? cleanLogin(value) : undefined;
       // Twitch logins are 4-25 chars; one invalid user_login 400s the
       // whole Helix batch, so short handles never enter the poll.
-      if (login && login.length >= 4 && !isDshSystemOwnedTwitchLogin(login)) logins.add(login);
+      if (!login || login.length < 4 || isDshSystemOwnedTwitchLogin(login)) return;
+      const prior = logins.get(login);
+      if (!prior || strength[attribution] > strength[prior]) logins.set(login, attribution);
     };
-    for (const login of this.options.creatorLogins ?? []) add(login);
-    try { for (const member of this.monitor.listTrackedMembers(this.tenantId)) add(member.twitchLogin); } catch { /* table shape drift degrades */ }
+    for (const login of this.options.creatorLogins ?? []) add(login, "seed");
+    try { for (const member of this.monitor.listTrackedMembers(this.tenantId)) add(member.twitchLogin, "live-monitor"); } catch { /* table shape drift degrades */ }
     try {
       const row = this.directoryDb.prepare("SELECT body FROM dsh_member_directory WHERE tenant=?").get(this.tenantId) as { body: string | null } | undefined;
       const snapshot = row?.body ? asRecord(JSON.parse(row.body)) : undefined;
-      for (const raw of asArray(snapshot?.twitch)) add(String(asRecord(raw)?.login ?? ""));
+      for (const raw of asArray(snapshot?.twitch)) add(String(asRecord(raw)?.login ?? ""), "directory");
     } catch { /* directory not populated yet */ }
-    try { for (const pile of this.raidPile.piles(this.tenantId)) for (const member of pile.members) add(member.twitchLogin); } catch { /* degrade */ }
+    try { for (const pile of this.raidPile.piles(this.tenantId)) for (const member of pile.members) add(member.twitchLogin, "raid-pile"); } catch { /* degrade */ }
     const nowMs = Date.parse(this.now());
-    try { for (const checkin of this.store.recentCheckins(this.tenantId, new Date(nowMs - 30 * 86_400_000).toISOString(), 200)) add(checkin.twitchLogin); } catch { /* degrade */ }
-    try { for (const shoutout of this.store.recentShoutouts(this.tenantId, new Date(nowMs - 7 * 86_400_000).toISOString(), 100)) add(shoutout.twitchLogin); } catch { /* degrade */ }
-    // The existing community list: everyone online in Discord right now
-    // (the 120+ Mountaineers). Their Discord username is usually their
-    // Twitch handle too; display-name tokens are a fallback candidate.
-    // Helix simply returns nothing for handles that are not live (or do
-    // not exist on Twitch), so this proves the cards with real data
-    // first; directory/check-in links refine attribution later.
+    try { for (const checkin of this.store.recentCheckins(this.tenantId, new Date(nowMs - 30 * 86_400_000).toISOString(), 200)) add(checkin.twitchLogin, "checkin"); } catch { /* degrade */ }
+    try { for (const shoutout of this.store.recentShoutouts(this.tenantId, new Date(nowMs - 7 * 86_400_000).toISOString(), 100)) add(shoutout.twitchLogin, "shoutout"); } catch { /* degrade */ }
+    // The existing community list: everyone online in Discord right now.
+    // A streaming activity URL is Discord-proven; username/display-name
+    // candidates are handle matches — kept and labeled, per MT above.
     for (const member of this.cache.online()) {
-      add(member.twitchLogin);
-      add(member.username);
-      for (const candidate of displayNameLoginCandidates(member.displayName)) add(candidate);
+      add(member.twitchLogin, "streaming");
+      add(member.username, "discord-handle");
+      for (const candidate of displayNameLoginCandidates(member.displayName)) add(candidate, "discord-handle");
     }
-    return [...logins].sort().slice(0, 500);
+    return new Map([...logins.entries()].sort((a, b) => a[0].localeCompare(b[0])).slice(0, 500));
+  }
+
+  creatorLogins(): string[] {
+    return [...this.creatorAttribution().keys()];
   }
 
   /**
@@ -678,7 +851,8 @@ export class DshLoungePresenceService {
   }
 
   private async pollTwitchHelix(clientId: string, clientSecret: string, retried = false): Promise<void> {
-    const logins = this.creatorLogins();
+    const attribution = this.creatorAttribution();
+    const logins = [...attribution.keys()];
     this.helixTrackedCount = logins.length;
     if (!logins.length) { this.helixCreators = []; this.helixError = undefined; return; }
     const token = await this.twitchAppToken(clientId, clientSecret);
@@ -737,6 +911,7 @@ export class DshLoungePresenceService {
         ...(thumbnail.startsWith("https://") ? { thumbnailUrl: thumbnail } : {}),
         ...(row.started_at ? { startedAt: String(row.started_at) } : {}),
         source: "twitch-helix" as const,
+        attribution: attribution.get(login) ?? "discord-handle",
       };
     }).sort((a, b) => (b.viewerCount ?? 0) - (a.viewerCount ?? 0));
     this.helixError = undefined;
@@ -870,8 +1045,14 @@ export class DshLoungePresenceService {
       liveCreators: snapshot.liveCreators,
       creators: snapshot.liveCreators,
       chatFeed: snapshot.chatFeed ?? [],
-      tagStats: snapshot.tagStats ?? { live: snapshot.liveCreators.length, online: snapshot.discordOnline.length, players: snapshot.discordOnline.length },
+      tagStats: snapshot.tagStats ?? this.tagStats(snapshot.liveCreators.length, snapshot.discordOnline.length),
       top5: snapshot.top5 ?? [],
+      top5Source: this.xpTop5.length ? "spmt-xp" : "live-viewers",
+      xpLeaderboard: {
+        configured: Boolean(this.options.xpLeaderboard || ((this.options.xpOrigin ?? process.env.SPMT_ORIGIN) && (this.options.xpCredential ?? process.env.DSH_WORKER_CREDENTIAL))),
+        checkedAt: this.xpCheckedAt ?? null,
+        error: this.xpError ?? null,
+      },
       twitchHelix: {
         configured: Boolean(this.options.twitchClientId && this.options.twitchClientSecret),
         checkedAt: this.helixCheckedAt ?? null,
@@ -891,6 +1072,10 @@ export class DshLoungePresenceService {
   async handleIngress(command: { transport?: string; tenantId?: string; userId: string; displayName?: string; text: string; isMod?: boolean; isOwner?: boolean }): Promise<{ handled: boolean; ok: boolean; reply: string | null }> {
     const transport = command.transport === "twitch" ? "twitch" : "discord";
     const displayName = cleanText(command.displayName ?? command.userId, 100) || command.userId;
+    // Transport-agnostic chat feed: Discord ingress today, Twitch chat
+    // joins this exact lane after bot OAuth (source label travels with
+    // the message; dedupe covers gateway+ingress double delivery).
+    this.recordChatMessage(displayName, command.text, transport);
     const twitchLogin = transport === "twitch" ? cleanLogin(displayName) : undefined;
     const result = this.handleCommand({
       userId: command.userId.includes(":") ? command.userId : `${transport}:${command.userId}`,
@@ -921,6 +1106,8 @@ export class DshLoungePresenceService {
       const userId = cleanText(String(actorRaw?.userId ?? body?.userId ?? ""), 200);
       const text = String(body?.text ?? "");
       if (!userId || !text) { sendJson(response, 400, { error: "actor.userId and text are required" }); return true; }
+      const transport = body?.transport === "twitch" ? "twitch" : "discord";
+      this.recordChatMessage(cleanText(String(actorRaw?.displayName ?? body?.displayName ?? userId), 100) || userId, text, transport);
       const result = this.handleCommand({
         userId,
         displayName: cleanText(String(actorRaw?.displayName ?? body?.displayName ?? userId), 100) || userId,
@@ -1099,6 +1286,21 @@ export function displayNameLoginCandidates(displayName: string): string[] {
   for (const token of [...tokens].sort((a, b) => b.length - a.length).slice(0, 2)) out.add(token);
   if (stripped.length >= 4 && stripped.length <= 25) out.add(stripped);
   return [...out];
+}
+
+/** Short honest source label for creator cards. */
+export function attributionLabel(attribution: DshLoungeCreatorAttributionV1 | undefined): string {
+  switch (attribution) {
+    case "seed": return "community seed list";
+    case "directory": return "linked Twitch account";
+    case "live-monitor": return "tracked community creator";
+    case "raid-pile": return "Raid Pile creator";
+    case "checkin": return "checked-in creator";
+    case "shoutout": return "community shoutout";
+    case "streaming": return "streaming in Discord";
+    case "discord-handle": return "Discord handle match";
+    default: return "";
+  }
 }
 
 export function cleanLogin(value: string): string | undefined {
