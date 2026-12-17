@@ -33,6 +33,9 @@ jobs:
         env:
           RESTREAM_EMAIL: ${{ secrets.RESTREAM_EMAIL }}
           RESTREAM_PASSWORD: ${{ secrets.RESTREAM_PASSWORD }}
+          # Seeded signed-in session (base64 storageState); runner password
+          # login is rejected by Restream — see docs/lounge-keeper-session-seed.md
+          RESTREAM_SESSION_STATE: ${{ secrets.RESTREAM_SESSION_STATE }}
           TWITCH_CLIENT_ID: ${{ secrets.TWITCH_CLIENT_ID }}
           TWITCH_CLIENT_SECRET: ${{ secrets.TWITCH_CLIENT_SECRET }}
           KEEPER_HEADED: "1"
@@ -48,6 +51,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with: { name: keeper-diagnostic, path: services/restream-control/keeper-unknown.png, if-no-files-found: ignore }
       - name: Chain next hold (session handoff)
-        if: ${{ !inputs.dry_run }}
+        if: ${{ always() && !inputs.dry_run }}
         env: { GH_TOKEN: "${{ github.token }}" }
         run: gh workflow run lounge-keeper.yml --ref main || true

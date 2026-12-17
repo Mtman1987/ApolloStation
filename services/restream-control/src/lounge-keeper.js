@@ -14,9 +14,31 @@ const HOLD_MS = Number(process.env.KEEPER_HOLD_MINUTES || 335) * 60000;
 const CHECK_MS = Number(process.env.KEEPER_CHECK_SECONDS || 30) * 1000;
 const OFFLINE_GRACE_MS = Number(process.env.KEEPER_OFFLINE_GRACE_SECONDS || 300) * 1000;
 const DRY_RUN = process.env.KEEPER_DRY_RUN === '1';
+// Session seeding (2026-12-16, stream down >1h): Restream rejects password
+// login from datacenter runner IPs ("An error has occurred"), so the keeper
+// could never reach Go Live. A signed-in session captured from a real
+// browser (device/MT) is sealed into the RESTREAM_SESSION_STATE Actions
+// secret (base64 Playwright storageState JSON, cookies+origins) and seeded
+// into the keeper context — no login form, no Turnstile. When the seeded
+// session expires, re-seed (docs/lounge-keeper-session-seed.md); password
+// login remains only as a backoff-throttled fallback.
+function sessionStateFromEnv(env = process.env) {
+  const raw = env.RESTREAM_SESSION_STATE;
+  if (!raw) return null;
+  try {
+    const text = raw.trim().startsWith('{') ? raw : Buffer.from(raw.trim(), 'base64').toString('utf8');
+    const parsed = JSON.parse(text);
+    if (!parsed || !Array.isArray(parsed.cookies)) return null;
+    const cookies = parsed.cookies.filter(c => c && c.name && c.value && /(^|\.)restream\.io$/.test(String(c.domain || '').replace(/^\./, '')));
+    if (!cookies.length) return null;
+    return { cookies, origins: Array.isArray(parsed.origins) ? parsed.origins : [] };
+  } catch { return null; }
+}
 const delay = ms => new Promise(r => setTimeout(r, ms));
 const log = (event, extra = {}) => console.log(JSON.stringify({ t: new Date().toISOString(), event, ...extra }));
 let lastReported = '';
+let loginFailures = 0, nextLoginAt = 0;
+const loginBackoffMs = n => Math.min(30 * 60000, 60000 * 2 ** Math.min(n, 5));
 async function reportStatus(text) {
   if (!process.env.GH_TOKEN || text === lastReported) return;
   lastReported = text;
@@ -95,7 +117,8 @@ async function studioState(page) { return classify(await visibleButtons(page), p
 
 async function ensureSignedIn(page) {
   let state = await studioState(page);
-  if (state !== 'login_required') return state;
+  if (state !== 'login_required') { loginFailures = 0; return state; }
+  if (Date.now() < nextLoginAt) return state; // throttled: don't hammer login
   const config = loginConfigFromEnv();
   if (!config) throw new Error('login_required and RESTREAM_EMAIL/PASSWORD not configured');
   log('login-start');
@@ -127,6 +150,12 @@ async function ensureSignedIn(page) {
   await delay(8000);
   state = await studioState(page);
   log('login-done', { state });
+  if (state === 'login_required') {
+    loginFailures += 1;
+    nextLoginAt = Date.now() + loginBackoffMs(loginFailures);
+    log('login-rejected-backoff', { failures: loginFailures, retryInMinutes: Math.round((nextLoginAt - Date.now()) / 60000) });
+    await reportStatus('keeper: Restream login rejected from runner (attempt ' + loginFailures + '); backing off, session seed needed — see docs/lounge-keeper-session-seed.md');
+  } else loginFailures = 0;
   return state;
 }
 
@@ -152,10 +181,24 @@ async function main() {
     args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu',
       '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream',
       '--autoplay-policy=no-user-gesture-required',
-      '--disable-background-timer-throttling', '--disable-renderer-backgrounding'],
+      '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
+      '--disable-backgrounding-occluded-windows',
+      '--disable-features=CalculateNativeWinOcclusion,IntensiveWakeUpThrottling,TabDiscarding'], 
   });
-  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, permissions: ['camera', 'microphone'] });
+  const seeded = sessionStateFromEnv();
+  log('session-seed', { present: Boolean(seeded), cookies: seeded ? seeded.cookies.length : 0 });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, permissions: ['camera', 'microphone'], ...(seeded ? { storageState: seeded } : {}) });
   const page = await context.newPage();
+  // Keep-alive (old-app behaviour MT asked for): wake lock + visibility
+  // spoof + periodic no-op so the tab/browser is never treated as idle,
+  // discarded, or timer-throttled while it holds the broadcast session.
+  await page.addInitScript(() => {
+    try { Object.defineProperty(document, 'visibilityState', { get: () => 'visible' }); } catch {}
+    try { Object.defineProperty(document, 'hidden', { get: () => false }); } catch {}
+    const lock = async () => { try { await navigator.wakeLock?.request('screen'); } catch {} };
+    lock(); setInterval(lock, 60000);
+    setInterval(() => { try { document.dispatchEvent(new Event('visibilitychange')); } catch {} }, 30000);
+  }).catch(() => {});
   const deadline = Date.now() + HOLD_MS;
   let offlineSince = null, lastStartAt = 0;
   log('keeper-start', { studio: STUDIO_URL, channel: CHANNEL, holdMinutes: HOLD_MS / 60000, dryRun: DRY_RUN });
@@ -167,7 +210,10 @@ async function main() {
       if (state === 'unknown') { await delay(10000); state = await studioState(page); }
       const live = await twitchLive().catch(() => null);
       log('check', { studio: state, twitchLive: live });
-      await reportStatus('keeper check ' + new Date().toISOString() + ' studio=' + state + ' twitchLive=' + live + ' url=' + page.url());
+      await page.bringToFront().catch(() => {});
+      // Transition-only status (was: a comment every 30s check).
+      const key = state + '/' + live;
+      if (key !== reportStatus._key) { reportStatus._key = key; await reportStatus('keeper check ' + new Date().toISOString() + ' studio=' + state + ' twitchLive=' + live + ' url=' + page.url()); }
       if (state === 'unknown') { await page.evaluate(() => document.querySelectorAll('input').forEach(i => { i.value = ''; })).catch(() => {}); await page.screenshot({ path: 'keeper-unknown.png' }).catch(() => {}); }
       if (state === 'offline') {
         if (await goLive(page)) { lastStartAt = Date.now(); offlineSince = null; log('stream-started'); await reportStatus('keeper: Go Live clicked, studio live at ' + new Date().toISOString()); }
@@ -193,4 +239,4 @@ async function main() {
   await browser.close().catch(() => {});
 }
 if (require.main === module) main().catch(e => { log('keeper-fatal', { error: String(e.message || e).slice(0, 200) }); process.exit(1); });
-module.exports = { classify, twitchLive };
+module.exports = { classify, twitchLive, sessionStateFromEnv, loginBackoffMs };
