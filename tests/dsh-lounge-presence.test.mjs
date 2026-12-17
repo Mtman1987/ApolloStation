@@ -8,6 +8,7 @@ import {
   DshLoungePresenceService,
   buildDshLoungeFeatures,
   parseDshLoungeCommand,
+  displayNameLoginCandidates,
 } from '../apps/discord-stream-hub/dist/lounge-presence.js';
 import { DshLoungeStateStore } from '../apps/discord-stream-hub/dist/lounge-state.js';
 
@@ -246,4 +247,11 @@ test('Twitch Helix failure degrades to empty liveCreators, never throws', async 
   assert.deepEqual(summary.liveCreators, []);
   assert.equal(summary.tagStats.live, 0);
   assert.match(summary.twitchHelix.error, /network down/);
+});
+
+test('Discord display names yield Twitch login candidates for the community list', () => {
+  assert.ok(displayNameLoginCandidates('Kyouya_66').includes('kyouya_66'));
+  assert.ok(displayNameLoginCandidates('AryaEragonSkyBluStar').includes('aryaeragonskyblustar'));
+  assert.ok(displayNameLoginCandidates('~   Zinkybaby \u{1F31F}').includes('zinkybaby'));
+  assert.deepEqual(displayNameLoginCandidates('ab'), []);
 });
