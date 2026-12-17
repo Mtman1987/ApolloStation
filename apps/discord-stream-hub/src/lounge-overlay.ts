@@ -17,6 +17,62 @@ import { DshLoungeMoneyEvents } from "./lounge-money-events.js";
 import type { LoungeMoneyEventCardV1 } from "./lounge-money-events.js";
 import { DshLoungePresenceService } from "./lounge-presence.js";
 
+
+/**
+ * Lounge decoupling (MT, 2026-12-16): the 24/7 scene shell lives on static
+ * hosting (spacemountain.live/lounge-scene/, GitHub Pages) so Node folder
+ * deploys never restart the Restream browser source. The shell iframes the
+ * panels from Node 1 and probes state cross-origin; panels may also be
+ * served/cached statically later, so the read/advance lanes answer CORS for
+ * the static origins and preflight. Command/event ingress stays
+ * credentialed server-side only and gets no CORS. No credentials are ever
+ * allowed cross-origin (no Allow-Credentials), so echoing an allowlisted
+ * origin cannot leak session data.
+ */
+const LOUNGE_CORS_ORIGINS = new Set([
+  "https://spacemountain.live",
+  "http://spacemountain.live",
+  "https://www.spacemountain.live",
+  "http://www.spacemountain.live",
+  "https://mtman1987.github.io",
+]);
+const LOUNGE_CORS_PATHS = new Set([
+  "/apps/discord-stream-hub/api/lounge/state",
+  "/api/discord-stream-hub/lounge/state",
+  "/apps/discord-stream-hub/api/lounge/media",
+  "/api/discord-stream-hub/lounge/media",
+  "/apps/discord-stream-hub/api/lounge/media/advance",
+  "/api/discord-stream-hub/lounge/media/advance",
+  "/apps/discord-stream-hub/api/lounge/stella/advance",
+  "/api/discord-stream-hub/lounge/stella/advance",
+]);
+/** Sets CORS headers for allowlisted static origins; returns true when the
+ * request was a preflight that has been fully answered. */
+function handleLoungeCors(request: IncomingMessage, response: ServerResponse, url: URL): boolean {
+  if (!LOUNGE_CORS_PATHS.has(url.pathname)) return false;
+  const origin = String(request.headers.origin ?? "");
+  if (LOUNGE_CORS_ORIGINS.has(origin)) {
+    response.setHeader("access-control-allow-origin", origin);
+    response.setHeader("vary", "Origin");
+  }
+  if (request.method !== "OPTIONS") return false;
+  response.writeHead(204, {
+    "access-control-allow-methods": "GET, POST, OPTIONS",
+    "access-control-allow-headers": "content-type",
+    "access-control-max-age": "86400",
+    "content-length": "0",
+  });
+  response.end();
+  return true;
+}
+/** ?api=https://host[:port] pins panel polling/advance calls to an absolute
+ * Node origin, so a statically served panel keeps working when its own
+ * origin is not the node. Anything else is ignored (relative = same node). */
+function loungeApiBase(url: URL): string {
+  const raw = String(url.searchParams.get("api") ?? "").trim().replace(/\/+$/, "");
+  return /^https:\/\/[a-z0-9.-]+(?::\d{1,5})?$/i.test(raw) ? raw : "";
+}
+
 export class DshLoungeOverlayWeb {
   private readonly db: DatabaseSync;
   private readonly lounge: DshLoungeStateStore;
@@ -39,6 +95,7 @@ export class DshLoungeOverlayWeb {
   close() { this.presence.close(); this.stella.close(); this.money.close(); this.games.close(); this.lanes.close(); this.avatars.close(); this.host.close(); this.lounge.close(); this.db.close(); }
 
   async handle(request: IncomingMessage, response: ServerResponse, url: URL): Promise<boolean> {
+    if (handleLoungeCors(request, response, url)) return true;
     if (request.method === "GET" && url.pathname === "/apps/discord-stream-hub/overlay/lounge") { this.overlay(response, url); return true; }
     if (request.method === "GET" && (url.pathname === "/apps/discord-stream-hub/api/lounge/state" || url.pathname === "/api/discord-stream-hub/lounge/state")) { this.state(response, url); return true; }
     if (request.method === "GET" && (url.pathname === "/apps/discord-stream-hub/api/lounge/presence" || url.pathname === "/api/discord-stream-hub/lounge/presence")) return this.presence.handle(request, response, url);
@@ -64,9 +121,10 @@ export class DshLoungeOverlayWeb {
 
   private overlay(response: ServerResponse, url: URL) {
     let tenantId: string; try { tenantId = tenant(url); } catch (error) { response.writeHead(400, { "content-type": "text/plain; charset=utf-8" }); response.end(safe(error)); return; }
-    const endpoint = `/apps/discord-stream-hub/api/lounge/state?tenant=${encodeURIComponent(tenantId)}`;
+    const apiBase = loungeApiBase(url);
+    const endpoint = `${apiBase}/apps/discord-stream-hub/api/lounge/state?tenant=${encodeURIComponent(tenantId)}`;
     response.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", });
-    response.end(renderOverlay(endpoint, loungePanel(url)));
+    response.end(renderOverlay(endpoint, loungePanel(url)).replace("/assets/overlay-bay/starfield-pingpong.mp4", `${apiBase}/assets/overlay-bay/starfield-pingpong.mp4`));
   }
 
   private broadcast(tenantId: string) {
@@ -96,6 +154,7 @@ export class AsyncDshLoungeOverlayWeb {
   health(){return this.records.health();}
   close(){this.presence.close();this.stella.close();this.money.close();this.games.close();this.lanes.close();return this.records.close();}
   async handle(request:IncomingMessage,response:ServerResponse,url:URL):Promise<boolean>{
+    if(handleLoungeCors(request,response,url))return true;
     if(request.method==="GET"&&url.pathname==="/apps/discord-stream-hub/overlay/lounge"){this.overlay(response,url);return true;}
     if(request.method==="GET"&&(url.pathname==="/apps/discord-stream-hub/api/lounge/state"||url.pathname==="/api/discord-stream-hub/lounge/state")){await this.state(response,url);return true;}
     if(request.method==="GET"&&(url.pathname==="/apps/discord-stream-hub/api/lounge/presence"||url.pathname==="/api/discord-stream-hub/lounge/presence"))return this.presence.handle(request,response,url);
@@ -113,9 +172,10 @@ export class AsyncDshLoungeOverlayWeb {
   }
   private overlay(response:ServerResponse,url:URL){
     let tenantId:string;try{tenantId=tenant(url);}catch(error){response.writeHead(400,{"content-type":"text/plain; charset=utf-8"});response.end(safe(error));return;}
-    const endpoint=`/apps/discord-stream-hub/api/lounge/state?tenant=${encodeURIComponent(tenantId)}`;
+    const apiBase=loungeApiBase(url);
+    const endpoint=`${apiBase}/apps/discord-stream-hub/api/lounge/state?tenant=${encodeURIComponent(tenantId)}`;
     response.writeHead(200,{"content-type":"text/html; charset=utf-8","cache-control":"no-store",});
-    response.end(renderOverlay(endpoint,loungePanel(url)));
+    response.end(renderOverlay(endpoint,loungePanel(url)).replace("/assets/overlay-bay/starfield-pingpong.mp4",`${apiBase}/assets/overlay-bay/starfield-pingpong.mp4`));
   }
   private async state(response:ServerResponse,url:URL){
     try{
@@ -490,7 +550,7 @@ function applyStella(stella){try{
   else{imgEl.removeAttribute('src');imgEl.classList.add('hidden');if(!lastSpotlight&&!lastGameUrl)ph.classList.remove('hidden')}}
  pill('imgPill',image?'ART: '+image.prompt+' ('+image.by+')':'');
 }catch{}}
-async function tick(){try{const response=await fetch(endpoint,{cache:'no-store'});if(!response.ok)throw Error('state '+response.status);const data=await response.json(),program=data.program||{},feature=program.feature||{},state=data.state||{},host=data.host||{},clock=data.broadcast||{};text('eyebrow',(program.priority||'normal').replace('-',' ')+' · '+(feature.kind||program.slot?.kind||'community'));text('headline',program.headline||state.headline||'SpaceMountainLive Lounge');text('detail',feature.detail||feature.title||host.currentTopic||'Stella is watching community systems and hanging out with chat.');text('mode',(state.mode||'lounge').toUpperCase());pill('audience',state.physicalAudienceHolder?'PILE HERE: '+state.physicalAudienceHolder:'');pill('target',state.announcedTarget?'NEXT: '+state.announcedTarget:'');const restart=document.getElementById('restart');restart.textContent=clock.due?'RESTART DUE':'Maintenance in '+fmt(clock.secondsRemaining||0);restart.classList.toggle('maintenance',!!clock.warning);applyStrip(data);applyRail(data);applyMarquee(data);applyMedia(data.media);applyMoney(data.money);applyGames(data.games,data.media);applyStella(data.stella);applyAvatar(data);if(host.speechAudioUrl&&host.speechAudioUrl!==lastAudio){lastAudio=host.speechAudioUrl;audio.src=lastAudio;audio.play().catch(()=>{})}}catch{ text('detail','Community systems are reconnecting. Stella will be right back.');}finally{setTimeout(tick,2000)}}tick();
+let tickOk=false;async function tick(){try{const response=await fetch(endpoint,{cache:'no-store'});if(!response.ok)throw Error('state '+response.status);const data=await response.json();tickOk=true;const program=data.program||{},feature=program.feature||{},state=data.state||{},host=data.host||{},clock=data.broadcast||{};text('eyebrow',(program.priority||'normal').replace('-',' ')+' · '+(feature.kind||program.slot?.kind||'community'));text('headline',program.headline||state.headline||'SpaceMountainLive Lounge');text('detail',feature.detail||feature.title||host.currentTopic||'Stella is watching community systems and hanging out with chat.');text('mode',(state.mode||'lounge').toUpperCase());pill('audience',state.physicalAudienceHolder?'PILE HERE: '+state.physicalAudienceHolder:'');pill('target',state.announcedTarget?'NEXT: '+state.announcedTarget:'');const restart=document.getElementById('restart');restart.textContent=clock.due?'RESTART DUE':'Maintenance in '+fmt(clock.secondsRemaining||0);restart.classList.toggle('maintenance',!!clock.warning);applyStrip(data);applyRail(data);applyMarquee(data);applyMedia(data.media);applyMoney(data.money);applyGames(data.games,data.media);applyStella(data.stella);applyAvatar(data);if(host.speechAudioUrl&&host.speechAudioUrl!==lastAudio){lastAudio=host.speechAudioUrl;audio.src=lastAudio;audio.play().catch(()=>{})}}catch{ if(!tickOk)text('detail','Community systems are reconnecting. Stella will be right back.');}finally{setTimeout(tick,2000)}}tick();
 
 let lastRail='';
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
