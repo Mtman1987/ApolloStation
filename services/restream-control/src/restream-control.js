@@ -47,7 +47,8 @@ function allowedRestreamHost(value) {
   }
 }
 
-function createRestreamControl({ chromiumPath, chromium, profileDir, spawnImpl = spawn, login = null }) {
+function createRestreamControl({ chromiumPath: configuredChromiumPath, chromium, profileDir, spawnImpl = spawn, login = null }) {
+  let chromiumPath = configuredChromiumPath;
   if (typeof profileDir !== 'string' || !isAbsolute(profileDir)) throw Error('RESTREAM_PROFILE_DIR must be an explicit absolute persistent-volume path');
   // Legacy CLOUD_XBOX_MODES.restream: studio root, not the channel page.
   const controlUrl = process.env.RESTREAM_CONTROL_URL || process.env.RESTREAM_STUDIO_URL || 'https://studio.restream.io/';
@@ -82,6 +83,22 @@ function createRestreamControl({ chromiumPath, chromium, profileDir, spawnImpl =
       display = undefined;
 
       await mkdir(profileDir, { recursive: true });
+      if (!chromiumPath || !existsSync(chromiumPath)) {
+        // Lazy provisioning (min-max): download/extract the pinned Chromium
+        // only when the browser is first needed, never at node boot.
+        const { join: joinPath } = require('node:path');
+        const setupScript = joinPath(process.cwd(), 'scripts/setup-local-browser.mjs');
+        const candidate = await new Promise(resolveCandidate => {
+          const child = spawnImpl(process.execPath, [setupScript], { cwd: process.cwd(), stdio: ['ignore', 'pipe', 'inherit'] });
+          let out = '';
+          const timer = setTimeout(() => child.kill('SIGKILL'), 600000);
+          child.stdout?.on('data', bytes => { out += bytes.toString(); });
+          child.once('error', () => { clearTimeout(timer); resolveCandidate(''); });
+          child.once('close', code => { clearTimeout(timer); resolveCandidate(code === 0 ? out.trim().split('\n').pop()?.trim() || '' : ''); });
+        });
+        if (candidate && existsSync(candidate)) chromiumPath = candidate;
+        else throw Error('no Chromium executable could be provisioned');
+      }
       // Legacy mechanism (spmt-live xbox-worker startSession + hearmeout-main
       // worker restream-control ensureBrowser): headed Chromium on Xvfb with
       // a persistent profile. Hostless's Node image ships no Xvfb and its
@@ -129,7 +146,13 @@ function createRestreamControl({ chromiumPath, chromium, profileDir, spawnImpl =
           '--autoplay-policy=no-user-gesture-required',
           '--password-store=basic',
           '--use-gl=swiftshader',
-          '--window-size=1280,720',
+          // Min-max Node 2 (0.5 vCPU / 896MB shared): lean renderer.
+          '--mute-audio',
+          '--disable-extensions',
+          '--disable-sync',
+          '--renderer-process-limit=1',
+          '--js-flags=--max-old-space-size=128',
+          '--window-size=800,450',
           '--force-device-scale-factor=1',
           '--disable-background-timer-throttling',
           '--disable-backgrounding-occluded-windows',
@@ -155,7 +178,7 @@ function createRestreamControl({ chromiumPath, chromium, profileDir, spawnImpl =
         page = undefined;
       });
       page = context.pages()[0] || await context.newPage();
-      await page.setViewportSize({ width: 1280, height: 720 });
+      await page.setViewportSize({ width: 800, height: 450 });
       if (!allowedRestreamHost(page.url())) {
         await page.goto(controlUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
       }
@@ -302,6 +325,9 @@ function createRestreamControl({ chromiumPath, chromium, profileDir, spawnImpl =
       while (Date.now() < deadline) {
         current = await status();
         if (current.state === 'live') {
+          // Legacy optimizeRestreamController: shrink the held Studio
+          // viewport once live; Restream renders the source server-side.
+          await page?.setViewportSize({ width: 640, height: 360 }).catch(() => {});
           return { ok: true, action: 'controlled-start', alreadyLive: !startClicked, enteredWith, startedWith, before, after: current };
         }
         if (current.state === 'login_required') {
