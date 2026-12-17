@@ -150,11 +150,11 @@ test('browser controller launches a persistent Playwright context and stays on R
   const control = createRestreamControl({ chromiumPath: '/usr/bin/chromium', chromium, profileDir, spawnImpl });
   const status = await control.status();
   assert.equal(status.state, 'offline', status.error || 'Playwright browser status did not resolve');
-  assert.equal(status.url, 'https://app.restream.io/channel');
+  assert.equal(status.url, 'https://studio.restream.io/');
   const launch = calls.find(call => call[0] === 'launch');
   assert.equal(launch[1], profileDir);
   assert.equal(launch[2].executablePath, '/usr/bin/chromium');
-  assert.equal(launch[2].headless, false);
+  assert.equal(typeof launch[2].headless, 'boolean'); // headed on Xvfb when present, headless on Hostless
   assert.deepEqual(launch[2].viewport, null);
   await control.close();
 });
