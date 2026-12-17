@@ -684,15 +684,26 @@ export class DshLoungePresenceService {
     const token = await this.twitchAppToken(clientId, clientSecret);
     const headers = { "client-id": clientId, authorization: `Bearer ${token}`, accept: "application/json" };
     const streams: Array<Record<string, unknown>> = [];
-    for (let i = 0; i < logins.length; i += 100) {
+    // One malformed user_login 400s the whole Helix batch. Community
+    // candidates come from Discord handles, so bisect a rejected batch
+    // and drop only the offending login instead of losing every card.
+    const fetchBatch = async (batch: string[]): Promise<void> => {
       const url = new URL("https://api.twitch.tv/helix/streams");
-      for (const login of logins.slice(i, i + 100)) url.searchParams.append("user_login", login);
+      for (const login of batch) url.searchParams.append("user_login", login);
       const response = await this.fetchImpl(url, { headers, signal: AbortSignal.timeout(10_000) });
       if (response.status === 401 && !retried) { this.appToken = undefined; return this.pollTwitchHelix(clientId, clientSecret, true); }
+      if (response.status === 400 && batch.length > 1) {
+        const mid = Math.ceil(batch.length / 2);
+        await fetchBatch(batch.slice(0, mid));
+        await fetchBatch(batch.slice(mid));
+        return;
+      }
+      if (response.status === 400) { this.logger.warn(`[lounge-presence] Helix rejected login ${batch[0]}; dropped from poll`); return; }
       if (!response.ok) throw new Error(`Helix streams ${response.status}`);
       const payload = asRecord(await response.json().catch(() => undefined));
       for (const raw of asArray(payload?.data)) { const row = asRecord(raw); if (row) streams.push(row); }
-    }
+    };
+    for (let i = 0; i < logins.length; i += 100) await fetchBatch(logins.slice(i, i + 100));
     const live = streams
       .map((row) => ({ row, login: cleanLogin(String(row.user_login ?? "")) }))
       .filter((entry): entry is { row: Record<string, unknown>; login: string } => Boolean(entry.login) && logins.includes(entry.login!));
