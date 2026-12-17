@@ -299,7 +299,7 @@ if (role === "node2") {
     }
     if (!restreamChromiumPath) {
       const setup = spawnSync(process.execPath, [resolve(root, "scripts/setup-local-browser.mjs")], {
-        cwd: root, encoding: "utf8", timeout: 180000,
+        cwd: root, encoding: "utf8", timeout: 600000,
       });
       const candidate = String(setup.stdout || "").trim().split("\n").pop()?.trim() || "";
       if (setup.status === 0 && candidate && existsSync(candidate)) restreamChromiumPath = candidate;
