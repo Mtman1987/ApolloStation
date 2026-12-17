@@ -27,9 +27,9 @@ export function createSpmtOutputGateway(service: SpmtOutputGatewayServiceV1, opt
       }
       if ((request.method === "GET" || request.method === "HEAD") && !url.search && !url.hash) {
         const namedChild = TENANT_OUTPUT_CHILD.exec(url.pathname);
-        if (namedChild) return await renderTenantSceneChild(service, request, response, namedChild[1]!, namedChild[2]! as TenantOutputName, decodeURIComponent(namedChild[3]!), fetchImpl);
+        if (namedChild) return await renderTenantSceneChild(service, request, response, namedChild[1]!, namedChild[2]! as TenantOutputName, decodeURIComponent(namedChild[3]!), fetchImpl, publicBaseUrl);
         const named = TENANT_OUTPUT.exec(url.pathname);
-        if (named) return renderTenantScene(service, request, response, named[1]!, named[2]! as TenantOutputName, fetchImpl);
+        if (named) return renderTenantScene(service, request, response, named[1]!, named[2]! as TenantOutputName, fetchImpl, publicBaseUrl);
         const child = CHILD_OUTPUT.exec(url.pathname);
         if (child) return await renderSceneChild(service, request, response, child[1]!, decodeURIComponent(child[2]!), fetchImpl);
         const root = ROOT_OUTPUT.exec(url.pathname);
@@ -72,9 +72,44 @@ function outputSceneId(workspaceValue:unknown,output:TenantOutputName){const wor
 function outputUrl(base:URL,tenantId:string,output:TenantOutputName){return new URL(`/t/${encodeURIComponent(tenantId)}/${output}`,base).toString();}
 function describeTenantOutputs(service:SpmtOutputGatewayServiceV1,request:IncomingMessage,response:ServerResponse,url:URL,base:URL){const tenantId=text(request.headers["x-spmt-tenant"]??url.searchParams.get("tenantId"),"tenantId",200),token=accessToken(request);if(!token)throw new GatewayError(401,"Authentication is required");service.auth.authorize(token,"workspace:read",tenantId);const workspace=service.authority.getWorkspace(tenantId),publicSceneId=outputSceneId(workspace,"public"),personalSceneId=outputSceneId(workspace,"personal");return json(response,200,{schemaVersion:1,tenantId,editorUrl:new URL("/?view=workspace",base).toString(),public:{name:"public",sceneId:publicSceneId||null,url:outputUrl(base,tenantId,"public")},personal:{name:"personal",sceneId:personalSceneId||null,enabled:record(workspace)?.personalOverlayEnabled!==false,url:outputUrl(base,tenantId,"personal")},revision:record(workspace)?.revision});}
 function authorizeTenantOutput(service:SpmtOutputGatewayServiceV1,request:IncomingMessage,tenantId:string,output:TenantOutputName){if(output==="public")return undefined;const token=accessToken(request);if(!token)throw new GatewayError(401,"Sign in to view the Personal overlay");return service.auth.authorize(token,"workspace:read",tenantId).actorId;}
-function namedScene(service:SpmtOutputGatewayServiceV1,tenantId:string,output:TenantOutputName){const workspace=service.authority.getWorkspace(tenantId),sceneId=outputSceneId(workspace,output);if(output==="personal"&&record(workspace)?.personalOverlayEnabled===false)return undefined;if(!sceneId)return undefined;return findScene(workspace,sceneId);}
-function renderTenantScene(service:SpmtOutputGatewayServiceV1,request:IncomingMessage,response:ServerResponse,tenantId:string,output:TenantOutputName,_fetchImpl:typeof fetch){authorizeTenantOutput(service,request,tenantId,output);const scene=namedScene(service,tenantId,output);if(!scene)return emptyScene(response,output);return sceneHtml(response,scene,`/t/${encodeURIComponent(tenantId)}/${output}/source`);}
-async function renderTenantSceneChild(service:SpmtOutputGatewayServiceV1,request:IncomingMessage,response:ServerResponse,tenantId:string,output:TenantOutputName,sourceId:string,fetchImpl:typeof fetch){const viewerUserId=authorizeTenantOutput(service,request,tenantId,output),scene=namedScene(service,tenantId,output);if(!scene)return outputUnavailable(response);return renderNamedSource(service,request,response,tenantId,output,scene,sourceId,fetchImpl,viewerUserId);}
+function namedScene(service:SpmtOutputGatewayServiceV1,tenantId:string,output:TenantOutputName,request?:IncomingMessage,publicBaseUrl?:URL){
+  // Saved/active scene always wins. Only the public 24/7 Lounge tenant gets a
+  // synthesized populated scene when nothing is saved/active (or the active
+  // id dangles): an empty transparent public output blacked out the live
+  // Restream browser source even though the 24/7 preset exists in OverlayBay.
+  const fallback=()=>output==="public"&&tenantId==="spacemountainlive"?synthesizedLoungeScene(tenantId,requestOrigin(request,publicBaseUrl)):undefined;
+  let workspace:unknown;try{workspace=service.authority.getWorkspace(tenantId);}catch{return fallback();}
+  const sceneId=outputSceneId(workspace,output);
+  if(output==="personal"&&record(workspace)?.personalOverlayEnabled===false)return undefined;
+  if(!sceneId)return fallback();
+  try{return findScene(workspace,sceneId);}catch{return fallback();}
+}
+function requestOrigin(request:IncomingMessage|undefined,publicBaseUrl:URL|undefined){
+  const host=String(request?.headers.host??"").trim();
+  if(host&&/^[A-Za-z0-9.-]+(?::\d+)?$/.test(host)){
+    const forwarded=String(request?.headers["x-forwarded-proto"]??"").split(",")[0]!.trim();
+    const proto=forwarded==="http"||forwarded==="https"?forwarded:(/^(?:127\.0\.0\.1|localhost)(?::\d+)?$/.test(host)?"http":"https");
+    return `${proto}://${host}`;
+  }
+  return (publicBaseUrl??new URL("https://spmt.live")).origin;
+}
+// Deterministic mirror of createBroadcastOverlayScene (apps/spacemountain/src/
+// overlay-scenes.ts): starfield + Lounge panel widgets in the broadcast slots
+// + Athena overlapping the main stage + neon frame. Source ids are stable so
+// child routes resolve across restarts/deploys.
+const LOUNGE_247_PANELS=[["main","Lounge main stage",2.5,4.5,69.5,67],["now","Lounge now streaming",75.5,4.5,22,7.5],["music","Lounge music lane",75.5,16,22,24],["chat","Space Mountain chat / Top 5",75.5,44,22,49],["tag","ChatTag stats",2.5,76,21,17],["creator0","Live creator card 1",26.75,76,21,17],["creator1","Live creator card 2",51,76,21,17]] as const;
+function synthesizedLoungeScene(tenantId:string,origin:string):Record<string,unknown>{
+  const panel=(name:string)=>`${origin}/apps/discord-stream-hub/overlay/lounge?tenant=${encodeURIComponent(tenantId)}&panel=${name}`;
+  const widget=(id:string,name:string,x:number,y:number,width:number,height:number,zIndex:number,panelName:string)=>({schemaVersion:1,id,name,kind:"widget",x,y,width,height,zIndex,visible:true,locked:false,opacity:1,interactive:panelName==="main",parallax:0,config:{appId:"discord-stream-hub",widgetId:`lounge-${panelName}`,rendererUrl:panel(panelName),tenantId,panel:panelName,synthesized247:true}});
+  return{schemaVersion:1,id:"lounge-247-synthesized",name:"24/7 Channel",canvasWidth:1920,canvasHeight:1080,sources:[
+    {schemaVersion:1,id:"lounge-247-starfield",name:"Starfield",kind:"video",x:0,y:0,width:100,height:100,zIndex:0,visible:true,locked:true,opacity:1,interactive:false,parallax:0,config:{url:"/assets/overlay-bay/starfield-pingpong.mp4",fit:"cover",loop:true,muted:true}},
+    ...LOUNGE_247_PANELS.map(([panelName,name,x,y,width,height])=>widget(`lounge-247-${panelName}`,name,x,y,width,height,10,panelName)),
+    widget("lounge-247-athena","Athena host",1,36,16,42,15,"athena"),
+    {schemaVersion:1,id:"lounge-247-frame",name:"Neon broadcast frame",kind:"frame",x:0,y:0,width:100,height:100,zIndex:20,visible:true,locked:true,opacity:1,interactive:false,parallax:0,config:{preset:"broadcast-v1",accent:"#21e6ff",secondary:"#7557ff"}},
+  ]};
+}
+function renderTenantScene(service:SpmtOutputGatewayServiceV1,request:IncomingMessage,response:ServerResponse,tenantId:string,output:TenantOutputName,_fetchImpl:typeof fetch,publicBaseUrl?:URL){authorizeTenantOutput(service,request,tenantId,output);const scene=namedScene(service,tenantId,output,request,publicBaseUrl);if(!scene)return emptyScene(response,output);return sceneHtml(response,scene,`/t/${encodeURIComponent(tenantId)}/${output}/source`);}
+async function renderTenantSceneChild(service:SpmtOutputGatewayServiceV1,request:IncomingMessage,response:ServerResponse,tenantId:string,output:TenantOutputName,sourceId:string,fetchImpl:typeof fetch,publicBaseUrl?:URL){const viewerUserId=authorizeTenantOutput(service,request,tenantId,output),scene=namedScene(service,tenantId,output,request,publicBaseUrl);if(!scene)return outputUnavailable(response);return renderNamedSource(service,request,response,tenantId,output,scene,sourceId,fetchImpl,viewerUserId);}
 
 async function registerScene(service:SpmtOutputGatewayServiceV1,request:IncomingMessage,response:ServerResponse,publicBaseUrl:URL){const body=await readJson(request),tenantId=text(body.tenantId,"tenantId",200),sceneId=text(body.sceneId,"sceneId",200),token=accessToken(request);if(!token)throw new GatewayError(401,"Authentication is required");service.auth.authorize(token,"overlay:outputs:write",tenantId);const scene=findScene(service.authority.getWorkspace(tenantId),sceneId);ensureOverlayBayApp(service.control,tenantId,publicBaseUrl);const widget=service.control.registerOverlayWidget({tenantId,manifest:{schemaVersion:1,appId:OVERLAY_BAY_APP,widgetId:`scene:${sceneId}`,title:String(scene.name||"Overlay Bay Scene").slice(0,160),kind:"native",rendererUrl:new URL(`/_internal/overlay-scene/${encodeURIComponent(sceneId)}`,publicBaseUrl).toString(),requiredScopes:[],supportsAudio:true,supportsInteraction:true}});return json(response,200,{widget});}
 function ensureOverlayBayApp(control:ControlService,tenantId:string,publicBaseUrl:URL){control.registerApp({appId:OVERLAY_BAY_APP,name:"Overlay Bay",description:"SpaceMountain canonical overlay composition and browser-source runtime.",version:"1.0.1",launchUrl:new URL("/?view=workspace",publicBaseUrl).toString(),allowedScopes:[],surfaces:["overlay"],status:"active"});const installed=control.listInstalls(tenantId).find((item)=>item.appId===OVERLAY_BAY_APP&&item.enabled);if(!installed)control.installApp(tenantId,OVERLAY_BAY_APP,[]);}
@@ -86,7 +121,9 @@ async function renderSceneChild(service:SpmtOutputGatewayServiceV1,request:Incom
 async function renderNamedSource(service:SpmtOutputGatewayServiceV1,request:IncomingMessage,response:ServerResponse,tenantId:string,output:TenantOutputName,scene:Record<string,unknown>,sourceId:string,fetchImpl:typeof fetch,viewerUserId?:string){const source=(Array.isArray(scene.sources)?scene.sources:[]).map(record).find((candidate)=>candidate?.id===sourceId),item=record(source);if(!item)return outputUnavailable(response);const config=record(item.config)??{},kind=String(item.kind??"");let rendererUrl="",appId="",widgetId="";
   if(kind==="nebula"&&typeof config.mixId==="string"){try{const app=service.control.getApp("nebula-arcade"),target=new URL("/apps/nebula-arcade",new URL(app.launchUrl).origin);target.searchParams.set("surface","overlay");target.searchParams.set("mix",config.mixId);rendererUrl=target.toString();appId="nebula-arcade";widgetId=`game-mix:${config.mixId}`;}catch{return outputUnavailable(response);}}
   else{rendererUrl=typeof config.rendererUrl==="string"?config.rendererUrl:"";appId=typeof config.appId==="string"?config.appId:"";widgetId=typeof config.widgetId==="string"?config.widgetId:"";if(!rendererUrl&&appId&&widgetId){const widget=service.control.listOverlayWidgets(tenantId,appId).find((candidate)=>candidate.manifest.widgetId===widgetId);rendererUrl=widget?.manifest.rendererUrl??"";}}
-  if(!rendererUrl)return outputUnavailable(response);return fetchRenderer(service,request,response,rendererUrl,{grantId:`tenant-output:${output}`,tenantId,appId:appId||OVERLAY_BAY_APP,widgetId:widgetId||sourceId,...(viewerUserId?{viewerUserId}:{})},fetchImpl);}
+  if(!rendererUrl)return outputUnavailable(response);
+  if(config.synthesized247===true){let target:URL;try{target=new URL(rendererUrl);}catch{return outputUnavailable(response);}if(!["https:","http:"].includes(target.protocol)||target.username||target.password)return outputUnavailable(response);response.writeHead(302,{location:target.toString(),"cache-control":"no-store","referrer-policy":"no-referrer"});response.end();return;}
+  return fetchRenderer(service,request,response,rendererUrl,{grantId:`tenant-output:${output}`,tenantId,appId:appId||OVERLAY_BAY_APP,widgetId:widgetId||sourceId,...(viewerUserId?{viewerUserId}:{})},fetchImpl);}
 async function fetchRenderer(service:SpmtOutputGatewayServiceV1,request:IncomingMessage,response:ServerResponse,rendererValue:string,principal:{grantId:string;tenantId:string;appId:string;widgetId:string;viewerUserId?:string},fetchImpl:typeof fetch){if(principal.appId==="streamweaver"&&isStreamWeaverWidget(principal.widgetId)){
   if(!service.authority.listEvents||!service.control.listInstalls(principal.tenantId).some(item=>item.appId==="streamweaver"&&item.enabled))return outputUnavailable(response);
   const wantsJson=(request.headers.accept??"").includes("application/json");
