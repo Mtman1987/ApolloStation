@@ -124,8 +124,8 @@ function createLoungeWatchdog({
         const at = now();
         if (!offlineSince) offlineSince = at;
         report('offline', { twitch: 'offline', offlineForMs: at - offlineSince });
-        const graceMs = Math.max(15000, Number(process.env.STREAM_AUTO_START_GRACE_MS || 45000));
-        const cooldownMs = Math.max(30000, Number(process.env.STREAM_AUTO_START_COOLDOWN_MS || 60000));
+        const graceMs = Math.max(15000, Number(process.env.STREAM_AUTO_START_GRACE_MS || 240000));
+        const cooldownMs = Math.max(30000, Number(process.env.STREAM_AUTO_START_COOLDOWN_MS || 300000));
         if (at - offlineSince >= graceMs && at - lastAttemptAt >= cooldownMs) {
           lastAttemptAt = at;
           log.info?.('[Lounge] Twitch ' + twitchLogin + ' offline; pressing Go Live in the persistent Studio browser.');
