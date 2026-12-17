@@ -307,14 +307,14 @@ body[data-panel]:not([data-panel=""]){background:transparent}:root:has(body[data
 body[data-panel]:not([data-panel=""]) .stars-video,body[data-panel]:not([data-panel=""]) .stars,body[data-panel]:not([data-panel=""]) .strip,body[data-panel]:not([data-panel=""]) .marquee,body[data-panel]:not([data-panel=""]) .money-banner,body[data-panel]:not([data-panel=""]) .break-card{display:none!important}
 body[data-panel]:not([data-panel=""]) .grid{display:block;height:100%}
 body[data-panel]:not([data-panel=""]) .main,body[data-panel]:not([data-panel=""]) .rail,body[data-panel]:not([data-panel=""]) .bottom,body[data-panel]:not([data-panel=""]) .stella{display:none!important}
-body[data-panel="main"] .main{display:block!important;position:absolute;inset:0}
-body[data-panel="now"] .rail,body[data-panel="music"] .rail,body[data-panel="chat"] .rail{display:block!important;position:absolute;inset:0}
-body[data-panel="now"] .rail>*:not(.now-pill),body[data-panel="music"] .rail>*:not(.worker-panel),body[data-panel="chat"] .rail>*:not(.chat-panel){display:none!important}
-body[data-panel="now"] .now-pill,body[data-panel="music"] .worker-panel,body[data-panel="chat"] .chat-panel{position:absolute;inset:0;height:100%}
-body[data-panel="creator0"] .bottom,body[data-panel="creator1"] .bottom,body[data-panel="tag"] .bottom{display:block!important;position:absolute;inset:0}
-body[data-panel="creator0"] .bottom>*:not(#creatorCard0),body[data-panel="creator1"] .bottom>*:not(#creatorCard1),body[data-panel="tag"] .bottom>*:not(.tag-card){display:none!important}
-body[data-panel="creator0"] #creatorCard0,body[data-panel="creator1"] #creatorCard1,body[data-panel="tag"] .tag-card{position:absolute;inset:0;height:100%}
-body[data-panel="athena"] .stella{display:grid!important;left:0;bottom:0;width:100%;height:100%}
+body[data-panel="main"]:not([data-panel=""]) .main{display:block!important;position:absolute;inset:0}
+body[data-panel="now"]:not([data-panel=""]) .rail,body[data-panel="music"]:not([data-panel=""]) .rail,body[data-panel="chat"]:not([data-panel=""]) .rail{display:block!important;position:absolute;inset:0}
+body[data-panel="now"]:not([data-panel=""]) .rail>*:not(.now-pill),body[data-panel="music"]:not([data-panel=""]) .rail>*:not(.worker-panel),body[data-panel="chat"]:not([data-panel=""]) .rail>*:not(.chat-panel){display:none!important}
+body[data-panel="now"]:not([data-panel=""]) .now-pill,body[data-panel="music"]:not([data-panel=""]) .worker-panel,body[data-panel="chat"]:not([data-panel=""]) .chat-panel{position:absolute;inset:0;height:100%}
+body[data-panel="creator0"]:not([data-panel=""]) .bottom,body[data-panel="creator1"]:not([data-panel=""]) .bottom,body[data-panel="tag"]:not([data-panel=""]) .bottom{display:block!important;position:absolute;inset:0}
+body[data-panel="creator0"]:not([data-panel=""]) .bottom>*:not(#creatorCard0),body[data-panel="creator1"]:not([data-panel=""]) .bottom>*:not(#creatorCard1),body[data-panel="tag"]:not([data-panel=""]) .bottom>*:not(.tag-card){display:none!important}
+body[data-panel="creator0"]:not([data-panel=""]) #creatorCard0,body[data-panel="creator1"]:not([data-panel=""]) #creatorCard1,body[data-panel="tag"]:not([data-panel=""]) .tag-card{position:absolute;inset:0;height:100%}
+body[data-panel="athena"]:not([data-panel=""]) .stella{display:grid!important;left:0;bottom:0;width:100%;height:100%}body[data-panel="athena"]:not([data-panel=""]) .stella video,body[data-panel="athena"]:not([data-panel=""]) .stella canvas,body[data-panel="athena"]:not([data-panel=""]) .stella img{height:100%;width:100%;object-fit:contain}
 .stella canvas{max-width:100%;max-height:100%;filter:drop-shadow(0 12px 24px #000c) drop-shadow(0 0 26px #2cc7ff88)}
 </style></head><body${panel?` data-panel="${panel}"`:""}><main class="stage"><video class="stars-video" autoplay muted loop playsinline preload="auto" src="/assets/overlay-bay/starfield-pingpong.mp4"></video><div class="stars"></div>
 <div class="strip" aria-label="Lounge status"><span class="pill"><span id="liveDot" class="dot"></span><span id="liveLabel">LIVE</span></span><span id="stripHost" class="pill">STELLA · IDLE</span><span id="stripMusic" class="pill hidden"></span><span id="stripSpot" class="pill hidden"></span><span id="stripMovie" class="pill hidden"></span><span id="stripGame" class="pill hidden"></span><span id="stripMode" class="pill">LOUNGE</span></div>
