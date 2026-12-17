@@ -297,14 +297,10 @@ if (role === "node2") {
       const localRuntime = resolve(root, "scripts/local-browser/runtime/chromium");
       restreamChromiumPath = existsSync(localRuntime) ? localRuntime : (existsSync("/usr/bin/chromium") ? "/usr/bin/chromium" : "");
     }
-    if (!restreamChromiumPath) {
-      const setup = spawnSync(process.execPath, [resolve(root, "scripts/setup-local-browser.mjs")], {
-        cwd: root, encoding: "utf8", timeout: 600000,
-      });
-      const candidate = String(setup.stdout || "").trim().split("\n").pop()?.trim() || "";
-      if (setup.status === 0 && candidate && existsSync(candidate)) restreamChromiumPath = candidate;
-    }
-    if (restreamDepsReady && restreamChromiumPath) {
+    // Chromium provisioning is lazy (first browser use, in the controller):
+    // blocking supervisor boot on it wedges Node 2 ingress for minutes and
+    // the watchdog retries anyway. Empty path = provision on demand.
+    if (restreamDepsReady) {
       const restreamPort = process.env.RESTREAM_CONTROL_PORT ?? "3018";
       // Old-way arming (MT, 2026-12-17): the legacy Fly worker ran with
       // RESTREAM_AUTOMATION_ENABLED=true and the Helix watcher always on.
@@ -325,7 +321,7 @@ if (role === "node2") {
       }, { restartOnExit: true, nodeArgs: ["--max-old-space-size=64"] }]);
       console.info("[restream-control] Lounge broadcast controller and watchdog configured on Node 2 (loopback only; watchdog " + watchdogMode + "; automation " + (automationEnabled ? "enabled" : "disabled") + ").");
     } else {
-      const reason = !restreamDepsReady ? "service dependencies could not be installed" : "no Chromium executable could be provisioned";
+      const reason = "service dependencies could not be installed";
       console.warn("[restream-control] Lounge broadcast controller deferred: " + reason + ".");
       armMonitorFallback(reason);
     }
