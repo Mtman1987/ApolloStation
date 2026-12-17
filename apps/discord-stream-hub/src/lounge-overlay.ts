@@ -426,8 +426,8 @@ let gameReady=false,gameRetryAt=0;
 window.addEventListener('message',function(ev){if(ev.data&&ev.data.type==='nebula-mosaic-ready'){gameReady=true;const f=document.getElementById('gameFrame'),ph=document.getElementById('spotlightPlaceholder');f.classList.remove('hidden');ph.classList.add('hidden')}});
 function applyGames(games,media){try{const active=games?.activeGame||null;const spot=media?.spotlight?.current||null;const frameEl=document.getElementById('gameFrame'),ph=document.getElementById('spotlightPlaceholder');
  pill('gamePill',active?'GAME: '+active.name+' · spmt '+active.id+' join':'');
- const url=active&&!spot&&/^https:\/\//.test(active.embedUrl||'')?active.embedUrl:'';
- const needsHandshake=/\/mosaic(?:\?|$)/.test(url);
+ const url=active&&!spot&&/^https:\\/\\//.test(active.embedUrl||'')?active.embedUrl:'';
+ const needsHandshake=/\\/mosaic(?:\\?|$)/.test(url);
  if(url!==lastGameUrl){lastGameUrl=url;gameReady=false;gameRetryAt=Date.now()+30000;
   if(url){frameEl.src=url;if(needsHandshake){frameEl.classList.add('hidden');ph.classList.remove('hidden')}else{frameEl.classList.remove('hidden');ph.classList.add('hidden')}}
   else{frameEl.removeAttribute('src');frameEl.classList.add('hidden');if(!spot)ph.classList.remove('hidden')}}
@@ -467,7 +467,7 @@ function applyStella(stella){try{
   }catch{speechAckTimer=setTimeout(function(){ackSpeech(current.id)},est)}
  }
  if(!current&&lastSpeechId){lastSpeechId='';clearTimeout(speechAckTimer);try{if('speechSynthesis' in window)window.speechSynthesis.cancel()}catch{}}
- const image=stella&&stella.image&&/^https://image.pollinations.ai//.test(stella.image.url||'')?stella.image:null;
+ const image=stella&&stella.image&&/^https:\\/\\/image\\.pollinations\\.ai\\//.test(stella.image.url||'')?stella.image:null;
  const showImg=image&&!lastSpotlight&&!lastGameUrl?image.url:'';
  const imgEl=document.getElementById('imgLane'),ph=document.getElementById('spotlightPlaceholder');
  if(showImg!==lastImgUrl){lastImgUrl=showImg;
