@@ -566,11 +566,11 @@ function applyRail(data){try{
  for(let i=0;i<2;i++){const el=document.getElementById('creatorCard'+i),c=creators[i];
   if(c){el.innerHTML='<div class="avatar-dot">'+(c.avatarUrl&&/^https:\/\//.test(c.avatarUrl)?'<img src="'+esc(c.avatarUrl)+'" alt="">':esc((c.displayName||c.twitchLogin||'?')[0].toUpperCase()))+'</div><div class="who"><span class="live-badge"><i></i>LIVE '+(c.viewerCount??'')+'</span><b>'+esc(c.displayName||c.twitchLogin)+'</b><span class="game">'+esc(c.gameName||c.title||'Live now')+'</span></div>'}
   else{const f=(state.features||[])[i];el.innerHTML='<div class="avatar-dot">✦</div><div class="who"><span class="live-badge"><i></i>LOUNGE</span><b>'+esc(f?f.title:'Community')+'</b><span class="game">'+esc(f?(f.detail||''):((presence.discordOnlineCount||0)+' Mountaineers online'))+'</span></div>'}}
- const players=games.players||[];
- document.getElementById('tagName').textContent=players[0]?.displayName||games.activeGame?.name||'ChatTag';
- document.getElementById('tagLive').textContent=presence.tagStats?.live??creators.length;
- document.getElementById('tagIt').textContent=games.activeGame?Math.max(0,Math.floor((Date.now()-Date.parse(games.activeGame.since))/60000))+'m':'—';
- document.getElementById('tagPlayers').textContent=players.length||presence.tagStats?.players||presence.discordOnlineCount||0;
+ const tag=presence.tagStats||{};
+ document.getElementById('tagName').textContent=tag.itName?tag.itName+' is IT':'ChatTag';
+ document.getElementById('tagLive').textContent=tag.live??creators.length;
+ document.getElementById('tagIt').textContent=(tag.itMinutes??null)!==null?tag.itMinutes+'m':'—';
+ document.getElementById('tagPlayers').textContent=tag.players??presence.discordOnlineCount??0;
  const bits=data.money?.bitsLeaderboard||[];
  const msgs=[];
  for(const m of (presence.chatFeed||[]).slice(-6))msgs.push({who:m.displayName,tag:(m.source||'chat').toUpperCase(),text:m.text});
@@ -578,15 +578,17 @@ function applyRail(data){try{
  for(const a of (games.recentActions||[]).slice(-3))msgs.push({who:a.displayName,tag:'GAME',text:a.command+(a.args?.length?' '+a.args.join(' '):'')});
  if(!(presence.chatFeed||[]).length){for(const f of (state.features||[]).slice(0,4))msgs.push({who:f.title,tag:'',text:f.detail||''});
  for(const c of (presence.checkins||[]).slice(-2))msgs.push({who:c.displayName,tag:'CHECK-IN',text:'checked in · '+c.group});}
- const topLive=presence.top5||[];const key=JSON.stringify([bits,msgs,topLive]);
+ const topLive=presence.top5||[];const rotate=Math.floor(Date.now()/20000)%2;
+ const key=JSON.stringify([bits,msgs,topLive,rotate]);
  if(key===lastRail)return;lastRail=key;
  const title=document.getElementById('railTitle'),feed=document.getElementById('chatFeed');
- if(bits.length){title.textContent='SPACE MOUNTAIN TOP 5';
+ const showTop=topLive.length&&(!msgs.length||rotate===1);
+ if(bits.length&&rotate===0){title.textContent='SPACE MOUNTAIN TOP 5';
   feed.innerHTML=bits.slice(0,5).map((r,i)=>'<div class="top5-row"><span class="rank">'+(i+1)+'</span><b>'+esc(r.actor)+'</b><span class="pts">'+esc(r.bits)+'<small>BITS</small></span></div>').join('')}
+ else if(showTop){const xp=topLive[0]?.source==='spmt-xp';title.textContent=xp?'SPACE MOUNTAIN TOP 5':'TOP LIVE CREATORS';
+  feed.innerHTML=topLive.slice(0,5).map((r,i)=>'<div class="top5-row"><span class="rank">'+(r.rank||i+1)+'</span><b>'+esc(r.displayName||r.twitchLogin)+'</b><span class="pts">'+esc(xp?(r.points??0):(r.viewerCount??0))+'<small>'+(xp?'XP':'VIEWERS')+'</small></span></div>').join('')}
  else if(msgs.length){title.textContent='SPACE MOUNTAIN CHAT';
   feed.innerHTML=msgs.slice(-6).map(m=>'<div class="chat-msg"><b>'+esc(m.who)+'</b>'+(m.tag?'<span class="tag">'+esc(m.tag)+'</span>':'')+'<br>'+esc(m.text)+'</div>').join('')}
- else if(topLive.length){title.textContent='TOP LIVE CREATORS';
-  feed.innerHTML=topLive.slice(0,5).map((r,i)=>'<div class="top5-row"><span class="rank">'+(i+1)+'</span><b>'+esc(r.displayName||r.twitchLogin)+'</b><span class="pts">'+esc(r.viewerCount??0)+'<small>VIEWERS</small></span></div>').join('')}
  else{title.textContent='SPACE MOUNTAIN CHAT';
   feed.innerHTML='<div class="chat-empty"><div class="spark">✦</div>Waiting for the next<br>community message…</div>'}
 }catch{}}
