@@ -79,6 +79,9 @@ jobs:
             # scripts/local-browser/runtime/chromium first.
             node scripts/setup-local-browser.mjs
             test -x scripts/local-browser/runtime/chromium
+            # Ship only the extracted runtime, not the package that made it.
+            rm -rf scripts/local-browser/node_modules
+            du -sh scripts/local-browser/runtime
             ls -lh scripts/local-browser/runtime/chromium
           fi
       - name: Pack prebuilt folder
