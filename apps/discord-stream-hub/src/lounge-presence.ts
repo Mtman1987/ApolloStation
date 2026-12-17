@@ -1,4 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
+import { readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 import { SqliteDshLiveMonitor } from "./live-monitor.js";
@@ -491,6 +492,10 @@ export interface DshLoungePresenceServiceOptionsV1 {
    * already present in the Node 1 DSH web process; no new secret. */
   xpOrigin?: string;
   xpCredential?: string;
+  /** XP tenant override; default resolves the real workspace tenant from
+   * LOUNGE_XP_TENANT_ID or the DSH runtime config (the synthetic lounge
+   * tenant "spacemountainlive" has no XP rows of its own). */
+  xpTenantId?: string;
   /** Injected XP leaderboard reader (tests / alternate wiring). */
   xpLeaderboard?: (tenantId: string, limit: number) => Promise<DshLoungeXpLeaderboardRowV1[]>;
   /** Injected ChatTag/Nebula tag-state reader; absent = honest null IT. */
@@ -533,6 +538,8 @@ export class DshLoungePresenceService {
   private xpError: string | undefined;
   private xpInFlight: Promise<void> | undefined;
   private xpToken: { value: string; expiresAtMs: number } | undefined;
+  private xpTenantResolved: string | undefined;
+  private xpRowCount = 0;
   private appToken: { value: string; expiresAtMs: number } | undefined;
   private readonly avatarCache = new Map<string, { url: string; expiresAtMs: number }>();
   private readonly fetchImpl: typeof fetch;
@@ -724,7 +731,8 @@ export class DshLoungePresenceService {
     if (!force && this.xpCheckedAt && Date.parse(this.now()) - Date.parse(this.xpCheckedAt) < 60_000) return this.xpTop5;
     if (this.xpInFlight) { await this.xpInFlight.catch(() => undefined); return this.xpTop5; }
     this.xpInFlight = (async () => {
-      const rows = reader ? await reader(this.tenantId, 5) : await this.fetchXpLeaderboard(origin, credential);
+      const rows = reader ? await reader(this.xpTenant(), 5) : await this.fetchXpLeaderboard(origin, credential);
+      this.xpRowCount = rows.length;
       const top = rows
         .filter((row) => Number.isFinite(row.lifetimeXp) && Number(row.lifetimeXp) > 0)
         .slice(0, 5)
@@ -744,6 +752,27 @@ export class DshLoungePresenceService {
     }).finally(() => { this.xpCheckedAt = this.now(); this.xpInFlight = undefined; });
     await this.xpInFlight;
     return this.xpTop5;
+  }
+
+  /** Real XP workspace tenant: explicit override, else the DSH runtime
+   * config tenant matching our Discord guild (else its first tenant),
+   * else the lounge tenant. Cached after first successful resolve. */
+  private xpTenant(): string {
+    const explicit = (this.options.xpTenantId ?? process.env.LOUNGE_XP_TENANT_ID ?? "").trim();
+    if (explicit) return explicit;
+    if (this.xpTenantResolved) return this.xpTenantResolved;
+    try {
+      const configPath = (process.env.DSH_RUNTIME_CONFIG_PATH ?? "").trim();
+      if (configPath) {
+        const config = asRecord(JSON.parse(readFileSync(configPath, "utf8")));
+        const tenants = asArray(config?.tenants).map((raw) => asRecord(raw)).filter(Boolean) as Array<Record<string, unknown>>;
+        const guildId = this.options.discordGuildId ?? process.env.DISCORD_GUILD_ID;
+        const match = tenants.find((tenant) => guildId && asArray(tenant.discordGuildIds).map(String).includes(guildId)) ?? tenants[0];
+        const tenantId = cleanText(String(match?.tenantId ?? ""), 180);
+        if (tenantId) { this.xpTenantResolved = tenantId; return tenantId; }
+      }
+    } catch { /* runtime config absent/unreadable: lounge tenant fallback */ }
+    return this.tenantId;
   }
 
   private async fetchXpLeaderboard(origin: string, credential: string): Promise<DshLoungeXpLeaderboardRowV1[]> {
@@ -770,7 +799,7 @@ export class DshLoungePresenceService {
         accept: "application/json",
         authorization: `Bearer ${this.xpToken.value}`,
         "x-spmt-app": "discord-stream-hub",
-        "x-spmt-tenant": this.tenantId,
+        "x-spmt-tenant": this.xpTenant(),
       },
       signal: AbortSignal.timeout(8_000),
     });
@@ -1052,6 +1081,8 @@ export class DshLoungePresenceService {
         configured: Boolean(this.options.xpLeaderboard || ((this.options.xpOrigin ?? process.env.SPMT_ORIGIN) && (this.options.xpCredential ?? process.env.DSH_WORKER_CREDENTIAL))),
         checkedAt: this.xpCheckedAt ?? null,
         error: this.xpError ?? null,
+        tenantId: this.xpTenant(),
+        rows: this.xpRowCount,
       },
       twitchHelix: {
         configured: Boolean(this.options.twitchClientId && this.options.twitchClientSecret),
