@@ -33,6 +33,11 @@ function createRestreamService({ control, credential, automationEnabled = false 
   });
 
   app.get('/restream/status', async (_req, res) => {
+    // Monitor mode must never launch the browser: status polling alone
+    // wedged Node 2 (provisioning/Chromium on 0.5 vCPU, 2026-12-17).
+    if (!automationEnabled) {
+      return res.json({ configured: true, automationEnabled: false, state: 'unknown', recognized: { start: [], stop: [] }, error: null });
+    }
     try {
       const result = await control.status();
       return res.json({
