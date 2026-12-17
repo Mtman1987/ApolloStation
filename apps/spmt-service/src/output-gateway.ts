@@ -77,12 +77,28 @@ function namedScene(service:SpmtOutputGatewayServiceV1,tenantId:string,output:Te
   // synthesized populated scene when nothing is saved/active (or the active
   // id dangles): an empty transparent public output blacked out the live
   // Restream browser source even though the 24/7 preset exists in OverlayBay.
-  const fallback=()=>output==="public"&&tenantId==="spacemountainlive"?synthesizedLoungeScene(tenantId,requestOrigin(request,publicBaseUrl)):undefined;
+  const origin=requestOrigin(request,publicBaseUrl);
+  const fallback=()=>{if(output!=="public"||tenantId!=="spacemountainlive")return undefined;ensureLoungeWidgets(service,tenantId,origin);return synthesizedLoungeScene(tenantId,origin);};
   let workspace:unknown;try{workspace=service.authority.getWorkspace(tenantId);}catch{return fallback();}
   const sceneId=outputSceneId(workspace,output);
   if(output==="personal"&&record(workspace)?.personalOverlayEnabled===false)return undefined;
   if(!sceneId)return fallback();
-  try{return findScene(workspace,sceneId);}catch{return fallback();}
+  let scene:Record<string,unknown>;try{scene=findScene(workspace,sceneId);}catch{return fallback();}
+  // MT's saved 24/7 scene is the bare template (Starfield + Neon frame only,
+  // editor: "Installed apps have not registered widgets yet"). A bare saved
+  // scene must not blank the live picture: keep its starfield/frame and merge
+  // in the synthesized Lounge panels + Athena. Any saved widget/web source
+  // means MT customized it — saved scene then wins untouched.
+  if(output==="public"&&tenantId==="spacemountainlive"){
+    const sources=(Array.isArray(scene.sources)?scene.sources:[]).map(record).filter(Boolean) as Record<string,unknown>[];
+    if(sources.length>0&&sources.every((source)=>["video","frame"].includes(String(source.kind??"")))){
+      ensureLoungeWidgets(service,tenantId,origin);
+      const synth=synthesizedLoungeScene(tenantId,origin),synthSources=(synth.sources as Record<string,unknown>[]).filter((source)=>source.kind==="widget");
+      const ids=new Set(sources.map((source)=>String(source.id)));
+      return{...scene,sources:[...sources,...synthSources.filter((source)=>!ids.has(String(source.id)))]};
+    }
+  }
+  return scene;
 }
 function requestOrigin(request:IncomingMessage|undefined,publicBaseUrl:URL|undefined){
   const host=String(request?.headers.host??"").trim();
@@ -107,6 +123,24 @@ function synthesizedLoungeScene(tenantId:string,origin:string):Record<string,unk
     widget("lounge-247-athena","Athena host",1,36,16,42,15,"athena"),
     {schemaVersion:1,id:"lounge-247-frame",name:"Neon broadcast frame",kind:"frame",x:0,y:0,width:100,height:100,zIndex:20,visible:true,locked:true,opacity:1,interactive:false,parallax:0,config:{preset:"broadcast-v1",accent:"#21e6ff",secondary:"#7557ff"}},
   ]};
+}
+const loungeWidgetsEnsured=new Set<string>();
+function ensureLoungeWidgets(service:SpmtOutputGatewayServiceV1,tenantId:string,origin:string){
+  // Editor said "Installed apps have not registered widgets yet": register the
+  // Lounge panel widgets for this tenant (once per process/origin) so they
+  // appear in OverlayBay. Best-effort: public output must never fail on this.
+  const key=`${tenantId}|${origin}`;if(loungeWidgetsEnsured.has(key))return;loungeWidgetsEnsured.add(key);
+  try{
+    const control=service.control as unknown as Record<string,(...args:never[])=>unknown>;
+    if(typeof control.registerOverlayWidget!=="function")return;
+    try{(control.getApp as (id:string)=>unknown)("discord-stream-hub");}
+    catch{(control.registerApp as (app:Record<string,unknown>)=>unknown)({appId:"discord-stream-hub",name:"Discord Stream Hub",description:"SpaceMountain Lounge overlay panels and Athena host.",version:"1.0.0",launchUrl:`${origin}/apps/discord-stream-hub/overlay/lounge?tenant=${encodeURIComponent(tenantId)}`,allowedScopes:[],surfaces:["overlay"],status:"active"});}
+    const installs=(control.listInstalls as (t:string)=>Array<{appId:string;enabled:boolean}>)(tenantId);
+    if(!installs.some((item)=>item.appId==="discord-stream-hub"&&item.enabled))(control.installApp as (t:string,a:string,s:string[])=>unknown)(tenantId,"discord-stream-hub",[]);
+    for(const [panelName,name] of [...LOUNGE_247_PANELS.map(([panelName,name])=>[panelName,name] as const),["athena","Athena host"] as const]){
+      (control.registerOverlayWidget as (input:Record<string,unknown>)=>unknown)({tenantId,manifest:{schemaVersion:1,appId:"discord-stream-hub",widgetId:`lounge-${panelName}`,title:name,kind:"native",rendererUrl:`${origin}/apps/discord-stream-hub/overlay/lounge?tenant=${encodeURIComponent(tenantId)}&panel=${panelName}`,requiredScopes:[],supportsAudio:panelName==="main"||panelName==="music",supportsInteraction:panelName==="main"}});
+    }
+  }catch{/* registration is best-effort; synthesized scene still renders */}
 }
 function renderTenantScene(service:SpmtOutputGatewayServiceV1,request:IncomingMessage,response:ServerResponse,tenantId:string,output:TenantOutputName,_fetchImpl:typeof fetch,publicBaseUrl?:URL){authorizeTenantOutput(service,request,tenantId,output);const scene=namedScene(service,tenantId,output,request,publicBaseUrl);if(!scene)return emptyScene(response,output);return sceneHtml(response,scene,`/t/${encodeURIComponent(tenantId)}/${output}/source`);}
 async function renderTenantSceneChild(service:SpmtOutputGatewayServiceV1,request:IncomingMessage,response:ServerResponse,tenantId:string,output:TenantOutputName,sourceId:string,fetchImpl:typeof fetch,publicBaseUrl?:URL){const viewerUserId=authorizeTenantOutput(service,request,tenantId,output),scene=namedScene(service,tenantId,output,request,publicBaseUrl);if(!scene)return outputUnavailable(response);return renderNamedSource(service,request,response,tenantId,output,scene,sourceId,fetchImpl,viewerUserId);}
@@ -136,7 +170,7 @@ async function fetchRenderer(service:SpmtOutputGatewayServiceV1,request:Incoming
 const OVERLAY_CANVAS_CSS="html:root,html:root>body{background:transparent!important;color-scheme:only light!important}";
 function transparentRendererCanvas(body:Buffer){const html=body.toString("utf8"),style=`<style data-spmt-overlay-canvas="">${OVERLAY_CANVAS_CSS}</style>`;return Buffer.from(/<\/head\s*>/i.test(html)?html.replace(/<\/head\s*>/i,style+"</head>"):style+html);}
 
-function sceneHtml(response:ServerResponse,scene:Record<string,unknown>,childPrefix:string){const sources=(Array.isArray(scene.sources)?scene.sources:[]).map(record).filter((item):item is Record<string,unknown>=>Boolean(item)).filter((item)=>item.visible!==false).sort((a,b)=>Number(a.zIndex??0)-Number(b.zIndex??0)),body=sources.map((source)=>renderSource(source,childPrefix)).join(""),html=`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(String(scene.name??"Overlay Bay"))}</title><style>*{box-sizing:border-box}html,body{width:100%;height:100%;margin:0;overflow:hidden;background:transparent;color-scheme:only light}.source{position:absolute;overflow:hidden;transform:translateZ(0)}.source iframe{background:transparent;color-scheme:only light}.source iframe,.source img,.source video{width:100%;height:100%;border:0;object-fit:contain}.source-frame{pointer-events:none;overflow:visible}.broadcast-frame{position:absolute;inset:0}.broadcast-frame i{position:absolute;border:clamp(2px,.16vw,4px) solid var(--frame-accent);border-radius:clamp(8px,.8vw,18px);background:transparent;box-shadow:0 0 4px #fff,0 0 12px var(--frame-accent),0 0 28px var(--frame-secondary),inset 0 0 14px var(--frame-accent)}.source-text{white-space:pre-wrap;color:white;font:700 clamp(14px,2vw,42px)/1.2 system-ui;text-shadow:0 2px 8px #000}.source-placeholder{display:grid;place-items:center;width:100%;height:100%;border:1px dashed rgba(255,255,255,.3);color:rgba(255,255,255,.7);font:600 14px system-ui}</style></head><body>${body}</body></html>`,encoded=Buffer.from(html);response.writeHead(200,{"content-type":"text/html; charset=utf-8","content-length":String(encoded.byteLength),"cache-control":"no-store",});response.end(encoded);}
+function sceneHtml(response:ServerResponse,scene:Record<string,unknown>,childPrefix:string){const sources=(Array.isArray(scene.sources)?scene.sources:[]).map(record).filter((item):item is Record<string,unknown>=>Boolean(item)).filter((item)=>item.visible!==false).sort((a,b)=>Number(a.zIndex??0)-Number(b.zIndex??0)),body=sources.map((source)=>renderSource(source,childPrefix)).join(""),html=`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(String(scene.name??"Overlay Bay"))}</title><style>*{box-sizing:border-box}html,body{width:100%;height:100%;margin:0;overflow:hidden;background:transparent;color-scheme:only light}.source{position:absolute;overflow:hidden;transform:translateZ(0)}.source iframe{background:transparent;color-scheme:only light}.source iframe,.source img,.source video{width:100%;height:100%;border:0;object-fit:contain}.source-frame{pointer-events:none;overflow:visible}.broadcast-frame{position:absolute;inset:0}.broadcast-frame i{position:absolute;border:clamp(2px,.16vw,4px) solid var(--frame-accent);border-radius:clamp(8px,.8vw,18px);background:linear-gradient(165deg,#7557ff2e,#2a10604d);box-shadow:0 0 4px #fff,0 0 12px var(--frame-accent),0 0 28px var(--frame-secondary),inset 0 0 14px var(--frame-accent)}.source-text{white-space:pre-wrap;color:white;font:700 clamp(14px,2vw,42px)/1.2 system-ui;text-shadow:0 2px 8px #000}.source-placeholder{display:grid;place-items:center;width:100%;height:100%;border:1px dashed rgba(255,255,255,.3);color:rgba(255,255,255,.7);font:600 14px system-ui}</style></head><body>${body}</body></html>`,encoded=Buffer.from(html);response.writeHead(200,{"content-type":"text/html; charset=utf-8","content-length":String(encoded.byteLength),"cache-control":"no-store",});response.end(encoded);}
 function renderSource(source:Record<string,unknown>,childPrefix:string){const kind=String(source.kind??"widget"),config=record(source.config)??{},style=`left:${percent(source.x)}%;top:${percent(source.y)}%;width:${percent(source.width)}%;height:${percent(source.height)}%;opacity:${bounded(source.opacity,0,1,1)};z-index:${Math.max(0,Math.floor(Number(source.zIndex??0)))}`;if(kind==="text"||kind==="alert"||kind==="ticker"||kind==="links"||kind==="weather")return`<div class="source source-text" style="${style}">${escapeHtml(String(config.text??source.name??""))}</div>`;if(kind==="image"&&typeof config.url==="string")return`<div class="source" style="${style}"><img src="${escapeHtml(config.url)}" alt=""></div>`;if(kind==="video"&&typeof config.url==="string"){const fit=config.fit==="contain"?"contain":"cover";return`<div class="source" style="${style}"><video src="${escapeHtml(config.url)}" style="object-fit:${fit}" autoplay muted loop playsinline preload="auto"></video></div>`;}if(kind==="frame")return renderBroadcastFrame(style,config);if(kind==="web"&&typeof config.url==="string")return`<div class="source" style="${style}"><iframe src="${escapeHtml(config.url)}" sandbox="allow-scripts allow-forms allow-popups" referrerpolicy="no-referrer"></iframe></div>`;if((kind==="widget"||kind==="nebula"||kind==="xbox")&&(kind==="nebula"||typeof config.rendererUrl==="string"||(typeof config.appId==="string"&&typeof config.widgetId==="string")))return`<div class="source" style="${style}"><iframe src="${childPrefix}/${encodeURIComponent(String(source.id))}" allow="autoplay; microphone; camera" referrerpolicy="no-referrer"></iframe></div>`;return`<div class="source source-placeholder" style="${style}">${escapeHtml(String(source.name??kind))}</div>`;}
 function renderBroadcastFrame(style:string,config:Record<string,unknown>){const accent=hexColor(config.accent,"#21e6ff"),secondary=hexColor(config.secondary,"#7557ff"),slots=[["main",2.5,4.5,69.5,67],["alerts",75.5,4.5,22,7.5],["media",75.5,16,22,24],["activity",75.5,44,22,49],["stats",2.5,76,21,17],["shoutouts",26.75,76,21,17],["games",51,76,21,17]] as const;return`<div class="source source-frame" style="${style};--frame-accent:${accent};--frame-secondary:${secondary}"><div class="broadcast-frame">${slots.map(([name,x,y,width,height])=>`<i data-slot="${name}" style="left:${x}%;top:${y}%;width:${width}%;height:${height}%"></i>`).join("")}</div></div>`;}
 function findScene(workspaceValue:unknown,sceneId:string){const workspace=record(workspaceValue);if(!workspace)throw new GatewayError(404,"Workspace not found");const scene=(Array.isArray(workspace.overlayScenes)?workspace.overlayScenes:[]).map(record).find((item)=>item?.id===sceneId);if(!scene)throw new GatewayError(404,"Overlay scene not found");return scene;}
