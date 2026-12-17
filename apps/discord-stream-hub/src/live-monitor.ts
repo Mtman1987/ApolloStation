@@ -124,6 +124,14 @@ export class SqliteDshLiveMonitor {
     return rows.map((row) => (JSON.parse(row.body) as { member: DshLiveMemberV1 }).member);
   }
 
+  /** Every tracked community member (live or not): the creator-login
+   * directory the Lounge Helix app-token poll checks for live status. */
+  listTrackedMembers(tenantId: string): DshLiveMemberV1[] {
+    requireId(tenantId, "tenantId");
+    const rows = this.db.prepare("SELECT body FROM live_members WHERE tenant_id=? ORDER BY twitch_login").all(tenantId) as Array<{ body: string }>;
+    return rows.map((row) => (JSON.parse(row.body) as { member: DshLiveMemberV1 }).member);
+  }
+
   getLiveStream(tenantId: string, userId: string): DshTwitchStreamV1 | undefined {
     requireId(tenantId, "tenantId"); requireId(userId, "userId");
     const row=this.db.prepare("SELECT body FROM live_members WHERE tenant_id=? AND user_id=? AND is_live=1").get(tenantId,userId) as {body:string}|undefined;
