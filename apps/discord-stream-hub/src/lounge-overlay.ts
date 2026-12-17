@@ -224,11 +224,11 @@ html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#01030d;col
 .stars-video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none;opacity:.9}.stars{position:absolute;inset:0;pointer-events:none;background-image:radial-gradient(#fff 1px,transparent 1.4px),radial-gradient(#bfe9ff 1px,transparent 1.4px),radial-gradient(#fff .6px,transparent 1px);background-size:110px 110px,170px 170px,64px 64px;background-position:0 0,40px 70px,15px 30px;opacity:.75}
 .stage::after{content:"";position:absolute;inset:6px;z-index:7;border:2px solid #21e6ff;border-radius:20px;box-shadow:0 0 4px #fff,0 0 16px #21e6ff,0 0 36px #7557ff,inset 0 0 24px #21e6ff66;pointer-events:none}
 .grid{position:relative;z-index:2;display:grid;height:100%;grid-template-columns:minmax(0,1fr) 24.5vw;grid-template-rows:minmax(0,1fr) 17.5vh;gap:1.6vh 1.2vw}
-.frame{border:2px solid #21e6ff;border-radius:18px;background:linear-gradient(165deg,#0a1c4a8c,#050d2bb3);box-shadow:0 0 4px #fff8,0 0 18px #21e6ff88,0 0 34px #7557ff55,inset 0 0 24px #21e6ff22,0 18px 50px #000a}
-.main{position:relative;overflow:hidden;background:radial-gradient(circle at 50% 38%,#17305d59,transparent 62%),linear-gradient(160deg,#07163873,#040a248c)}
+.frame{border:2px solid #21e6ff;border-radius:18px;background:linear-gradient(165deg,#3b1d8f66,#160a3db3);box-shadow:0 0 4px #fff8,0 0 18px #21e6ff88,0 0 34px #7557ff55,inset 0 0 24px #21e6ff22,0 18px 50px #000a}
+.main{position:relative;overflow:hidden;background:radial-gradient(circle at 50% 38%,#4b2bb359,transparent 62%),linear-gradient(160deg,#2a106066,#0a05308c)}
 .spotlight-media,.img-lane{position:absolute;inset:0;width:100%;height:100%;border:0;background:transparent}
 .img-lane{object-fit:cover}
-.lane-placeholder{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:24px;color:#bfe9ff;font-size:clamp(15px,1.5vw,24px);line-height:1.45;background:radial-gradient(circle at 50% 40%,#12325e59,transparent 65%),linear-gradient(160deg,#07163866,#040a2473)}
+.lane-placeholder{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:24px;color:#bfe9ff;font-size:clamp(15px,1.5vw,24px);line-height:1.45;background:radial-gradient(circle at 50% 40%,#4b2bb34d,transparent 65%),linear-gradient(160deg,#2a106059,#0a053066)}
 .lane-placeholder b{display:block;font-size:1.5em;letter-spacing:.14em;color:#fff;margin-bottom:.4em;text-shadow:0 0 18px #19d7ff}
 .card-info{position:absolute;z-index:3;left:0;right:0;bottom:0;padding:12px 18px 12px 12.5vw;background:linear-gradient(transparent,#02061a99 38%,#02061ab3);pointer-events:none}
 .eyebrow{text-transform:uppercase;letter-spacing:.22em;color:#8fdcff;font-size:clamp(11px,1vw,17px);font-weight:800}
