@@ -32,7 +32,7 @@ export class DshLoungeOverlayWeb {
     this.db = new DatabaseSync(path, { timeout: 5_000 });
     this.db.exec("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS dsh_lounge_broadcast(tenant_id TEXT PRIMARY KEY,started_at TEXT NOT NULL,target_hours REAL NOT NULL) STRICT;");
     this.lounge = new DshLoungeStateStore(path, now); this.host = new DshLoungeHostStore(path, now); this.avatars = new SqliteDshLoungeAvatarStore(path); this.lanes = new DshLoungeMediaLanes({ databasePath: path, now }); this.games = new DshLoungeGames({ databasePath: path, now }); this.money = new DshLoungeMoneyEvents({ databasePath: path, now, onEvent: (tenantId, card) => this.stellaReact(tenantId, card) }); this.stella = new DshLoungeStella({ databasePath: path, now }); wireStellaDelegate(this.lanes, this.games, this.stella);
-    this.presence = new DshLoungePresenceService({ databasePath: path, now, ...(process.env.DISCORD_BOT_TOKEN ? { discordBotToken: process.env.DISCORD_BOT_TOKEN } : {}), ...(process.env.DISCORD_GUILD_ID ? { discordGuildId: process.env.DISCORD_GUILD_ID } : {}), ...(process.env.DSH_SERVICE_SECRET ? { serviceCredential: process.env.DSH_SERVICE_SECRET } : {}) });
+    this.presence = new DshLoungePresenceService({ databasePath: path, now, ...presenceEnvOptions() });
     this.presence.start();
     this.lanes.setCommandDelegate(async (command) => { const presence = await this.presence.handleIngress(command); if (presence.handled) return presence; const hosted = this.stella.handleCommand(command); return hosted.handled ? hosted : this.games.handleCommand(command); });
   }
@@ -84,7 +84,7 @@ export class AsyncDshLoungeOverlayWeb {
   constructor(options:{databasePath?:string;mode?:"sqlite"|"turso";url?:string;authToken?:string;now?:()=>string}={}){
     this.now=options.now??(()=>new Date().toISOString());
     this.records=createAsyncJsonRecordStore({service:"discord-stream-hub",...(options.databasePath?{databasePath:options.databasePath}:{}),...(options.mode?{mode:options.mode}:{}),...(options.url?{url:options.url}:{}),...(options.authToken?{authToken:options.authToken}:{})});
-    const gamesDb=options.databasePath??process.env.LOUNGE_MEDIA_LANES_DB??"/tmp/apollo-lounge-media-lanes.db";this.lanes=new DshLoungeMediaLanes({databasePath:gamesDb,now:this.now});this.games=new DshLoungeGames({databasePath:gamesDb,now:this.now});this.money=new DshLoungeMoneyEvents({databasePath:gamesDb,now:this.now,onEvent:(tenantId,card)=>{void this.stellaReact(tenantId,card).catch(()=>undefined);}});this.stella=new DshLoungeStella({databasePath:gamesDb,now:this.now});wireStellaDelegate(this.lanes,this.games,this.stella);this.presence=new DshLoungePresenceService({databasePath:gamesDb,now:this.now,writerEnabled:options.mode!=="turso",...(process.env.DISCORD_BOT_TOKEN?{discordBotToken:process.env.DISCORD_BOT_TOKEN}:{}),...(process.env.DISCORD_GUILD_ID?{discordGuildId:process.env.DISCORD_GUILD_ID}:{}),...(process.env.DSH_SERVICE_SECRET?{serviceCredential:process.env.DSH_SERVICE_SECRET}:{})});this.presence.start();this.lanes.setCommandDelegate(async(command)=>{const presence=await this.presence.handleIngress(command);if(presence.handled)return presence;const hosted=this.stella.handleCommand(command);return hosted.handled?hosted:this.games.handleCommand(command);});
+    const gamesDb=options.databasePath??process.env.LOUNGE_MEDIA_LANES_DB??"/tmp/apollo-lounge-media-lanes.db";this.lanes=new DshLoungeMediaLanes({databasePath:gamesDb,now:this.now});this.games=new DshLoungeGames({databasePath:gamesDb,now:this.now});this.money=new DshLoungeMoneyEvents({databasePath:gamesDb,now:this.now,onEvent:(tenantId,card)=>{void this.stellaReact(tenantId,card).catch(()=>undefined);}});this.stella=new DshLoungeStella({databasePath:gamesDb,now:this.now});wireStellaDelegate(this.lanes,this.games,this.stella);this.presence=new DshLoungePresenceService({databasePath:gamesDb,now:this.now,writerEnabled:options.mode!=="turso",...presenceEnvOptions()});this.presence.start();this.lanes.setCommandDelegate(async(command)=>{const presence=await this.presence.handleIngress(command);if(presence.handled)return presence;const hosted=this.stella.handleCommand(command);return hosted.handled?hosted:this.games.handleCommand(command);});
   }
   private readonly lanes:DshLoungeMediaLanes;
   private readonly games:DshLoungeGames;
@@ -138,9 +138,23 @@ export class AsyncDshLoungeOverlayWeb {
 function defaultLoungeState(tenantId:string,now:string):DshLoungeStateV1{return{schemaVersion:1,tenantId,twitchLogin:"spacemountainlive",mode:"lounge",headline:"SpaceMountainLive Lounge",features:[],pileIds:[],raidReturnPending:false,updatedAt:now};}
 function defaultLoungeHost(tenantId:string,now:string):DshLoungeHostStateV1{return{schemaVersion:1,tenantId,host:"stella",persistent:"idle",gestureNonce:0,speaking:false,updatedAt:now};}
 
+/** Runtime env for presence: Discord bot + Twitch APP credentials.
+ * Helix live-creator checks use an app token (client_credentials) —
+ * no user OAuth; OAuth stays for chat/bot/ads only. */
+function presenceEnvOptions() {
+  return {
+    ...(process.env.DISCORD_BOT_TOKEN ? { discordBotToken: process.env.DISCORD_BOT_TOKEN } : {}),
+    ...(process.env.DISCORD_GUILD_ID ? { discordGuildId: process.env.DISCORD_GUILD_ID } : {}),
+    ...(process.env.DSH_SERVICE_SECRET ? { serviceCredential: process.env.DSH_SERVICE_SECRET } : {}),
+    ...(process.env.TWITCH_CLIENT_ID ? { twitchClientId: process.env.TWITCH_CLIENT_ID } : {}),
+    ...(process.env.TWITCH_CLIENT_SECRET ? { twitchClientSecret: process.env.TWITCH_CLIENT_SECRET } : {}),
+    ...(process.env.LOUNGE_CREATOR_LOGINS ? { creatorLogins: process.env.LOUNGE_CREATOR_LOGINS.split(/[\s,]+/).filter(Boolean) } : {}),
+  };
+}
+
 /** Presence degrades to null: the overlay keeps its placeholder cards. */
 function presenceView(presence: DshLoungePresenceService) {
-  try { const s = presence.summary(); return { gatewayReady: s.gatewayReady, reducedIntents: s.reducedIntents, lastSyncAt: s.lastSyncAt, discordOnline: s.discordOnline, discordOnlineCount: s.discordOnlineCount, liveCreators: s.liveCreators, checkins: s.checkins }; } catch { return null; }
+  try { const s = presence.summary(); return { gatewayReady: s.gatewayReady, reducedIntents: s.reducedIntents, lastSyncAt: s.lastSyncAt, discordOnline: s.discordOnline, discordOnlineCount: s.discordOnlineCount, liveCreators: s.liveCreators, creators: s.creators, chatFeed: s.chatFeed, tagStats: s.tagStats, top5: s.top5, twitchHelix: s.twitchHelix, checkins: s.checkins }; } catch { return null; }
 }
 
 /** Media lanes degrade to null: the overlay keeps its placeholder cards. */
@@ -276,6 +290,7 @@ h1{font-size:clamp(26px,3.2vw,54px);line-height:1;margin:.12em 0;text-shadow:0 0
 .bottom{display:grid;grid-template-columns:1fr 1fr 1.05fr;gap:1.2vw;min-height:0}
 .creator-card{display:flex;align-items:center;gap:14px;padding:12px 18px;overflow:hidden}
 .creator-card .avatar-dot{flex:0 0 auto;width:clamp(52px,5.2vw,92px);height:clamp(52px,5.2vw,92px);border-radius:50%;border:2px solid #19d7ff;display:grid;place-items:center;font-size:clamp(20px,2vw,34px);font-weight:900;background:radial-gradient(circle at 35% 30%,#2a6cff,#0a1c4a);box-shadow:0 0 16px #19d7ff66}
+.creator-card .avatar-dot{overflow:hidden}.creator-card .avatar-dot img{width:100%;height:100%;object-fit:cover;border-radius:50%}
 .creator-card .who{min-width:0}
 .creator-card .live-badge{display:inline-flex;gap:6px;align-items:center;padding:2px 10px;border-radius:8px;background:#1a0b2e;border:1px solid #ff3b5766;color:#ffd7dd;font-weight:900;font-size:clamp(11px,.95vw,16px)}
 .creator-card .live-badge i{width:.55em;height:.55em;border-radius:50%;background:#ff3b57;box-shadow:0 0 10px #ff3b57}
@@ -487,28 +502,33 @@ function applyRail(data){try{
  else if(movie){nowLabel.textContent='NOW WATCHING';nowWho.textContent=movie.query;nowAvatar.textContent='▶'}
  else if(games.activeGame){nowLabel.textContent='NOW PLAYING';nowWho.textContent=games.activeGame.name;nowAvatar.textContent='✦'}
  else{const d=new Date();nowLabel.textContent='STATION TIME';nowWho.textContent=d.toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})+' · UTC '+d.toISOString().slice(11,16);nowAvatar.textContent='◷'}
- const creators=presence.liveCreators||[];
+ const creators=presence.creators||presence.liveCreators||[];
  for(let i=0;i<2;i++){const el=document.getElementById('creatorCard'+i),c=creators[i];
-  if(c){el.innerHTML='<div class="avatar-dot">'+esc((c.displayName||c.twitchLogin||'?')[0].toUpperCase())+'</div><div class="who"><span class="live-badge"><i></i>LIVE '+(c.viewerCount??'')+'</span><b>'+esc(c.displayName||c.twitchLogin)+'</b><span class="game">'+esc(c.gameName||c.title||'Live now')+'</span></div>'}
+  if(c){el.innerHTML='<div class="avatar-dot">'+(c.avatarUrl&&/^https:\/\//.test(c.avatarUrl)?'<img src="'+esc(c.avatarUrl)+'" alt="">':esc((c.displayName||c.twitchLogin||'?')[0].toUpperCase()))+'</div><div class="who"><span class="live-badge"><i></i>LIVE '+(c.viewerCount??'')+'</span><b>'+esc(c.displayName||c.twitchLogin)+'</b><span class="game">'+esc(c.gameName||c.title||'Live now')+'</span></div>'}
   else{const f=(state.features||[])[i];el.innerHTML='<div class="avatar-dot">✦</div><div class="who"><span class="live-badge"><i></i>LOUNGE</span><b>'+esc(f?f.title:'Community')+'</b><span class="game">'+esc(f?(f.detail||''):((presence.discordOnlineCount||0)+' Mountaineers online'))+'</span></div>'}}
  const players=games.players||[];
  document.getElementById('tagName').textContent=players[0]?.displayName||games.activeGame?.name||'ChatTag';
- document.getElementById('tagLive').textContent=creators.length;
+ document.getElementById('tagLive').textContent=presence.tagStats?.live??creators.length;
  document.getElementById('tagIt').textContent=games.activeGame?Math.max(0,Math.floor((Date.now()-Date.parse(games.activeGame.since))/60000))+'m':'—';
- document.getElementById('tagPlayers').textContent=players.length||presence.discordOnlineCount||0;
+ document.getElementById('tagPlayers').textContent=players.length||presence.tagStats?.players||presence.discordOnlineCount||0;
  const bits=data.money?.bitsLeaderboard||[];
  const msgs=[];
+ for(const m of (presence.chatFeed||[]).slice(-6))msgs.push({who:m.displayName,tag:(m.source||'chat').toUpperCase(),text:m.text});
  if(data.stella?.current?.text)msgs.push({who:'stellabot87',tag:'STELLA',text:data.stella.current.text});
  for(const a of (games.recentActions||[]).slice(-3))msgs.push({who:a.displayName,tag:'GAME',text:a.command+(a.args?.length?' '+a.args.join(' '):'')});
- for(const f of (state.features||[]).slice(0,4))msgs.push({who:f.title,tag:'',text:f.detail||''});
- for(const c of (presence.checkins||[]).slice(-2))msgs.push({who:c.displayName,tag:'CHECK-IN',text:'checked in · '+c.group});
- const key=JSON.stringify([bits,msgs]);
+ if(!(presence.chatFeed||[]).length){for(const f of (state.features||[]).slice(0,4))msgs.push({who:f.title,tag:'',text:f.detail||''});
+ for(const c of (presence.checkins||[]).slice(-2))msgs.push({who:c.displayName,tag:'CHECK-IN',text:'checked in · '+c.group});}
+ const topLive=presence.top5||[];const key=JSON.stringify([bits,msgs,topLive]);
  if(key===lastRail)return;lastRail=key;
  const title=document.getElementById('railTitle'),feed=document.getElementById('chatFeed');
  if(bits.length){title.textContent='SPACE MOUNTAIN TOP 5';
   feed.innerHTML=bits.slice(0,5).map((r,i)=>'<div class="top5-row"><span class="rank">'+(i+1)+'</span><b>'+esc(r.actor)+'</b><span class="pts">'+esc(r.bits)+'<small>BITS</small></span></div>').join('')}
+ else if(msgs.length){title.textContent='SPACE MOUNTAIN CHAT';
+  feed.innerHTML=msgs.slice(-6).map(m=>'<div class="chat-msg"><b>'+esc(m.who)+'</b>'+(m.tag?'<span class="tag">'+esc(m.tag)+'</span>':'')+'<br>'+esc(m.text)+'</div>').join('')}
+ else if(topLive.length){title.textContent='TOP LIVE CREATORS';
+  feed.innerHTML=topLive.slice(0,5).map((r,i)=>'<div class="top5-row"><span class="rank">'+(i+1)+'</span><b>'+esc(r.displayName||r.twitchLogin)+'</b><span class="pts">'+esc(r.viewerCount??0)+'<small>VIEWERS</small></span></div>').join('')}
  else{title.textContent='SPACE MOUNTAIN CHAT';
-  feed.innerHTML=msgs.length?msgs.slice(-6).map(m=>'<div class="chat-msg"><b>'+esc(m.who)+'</b>'+(m.tag?'<span class="tag">'+esc(m.tag)+'</span>':'')+'<br>'+esc(m.text)+'</div>').join(''):'<div class="chat-empty"><div class="spark">✦</div>Waiting for the next<br>community message…</div>'}
+  feed.innerHTML='<div class="chat-empty"><div class="spark">✦</div>Waiting for the next<br>community message…</div>'}
 }catch{}}
 
 </script></body></html>`;
