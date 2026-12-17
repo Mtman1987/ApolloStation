@@ -38,6 +38,7 @@ function createLoungeWatchdog({
   intervalMs,
   backoffMs = DEFAULT_BACKOFF_MS,
   onStatus,
+  twitch = null,
 } = {}) {
   const base = String(origin || '').replace(/\/+$/, '');
   if (!base) throw new Error('Lounge watchdog requires the restream-control origin');
@@ -45,7 +46,36 @@ function createLoungeWatchdog({
     throw new Error('Lounge watchdog requires the dedicated restream-control credential');
   }
   const active = mode === 'active';
-  const effectiveIntervalMs = intervalMs ?? (active ? DEFAULT_INTERVAL_MS : MONITOR_INTERVAL_MS);
+  // Legacy watcher cadence: Helix every 30s in active mode.
+  const effectiveIntervalMs = intervalMs ?? (active ? 30000 : MONITOR_INTERVAL_MS);
+  const twitchLogin = String(twitch?.login || 'spacemountainlive').toLowerCase();
+  const helixReady = Boolean(active && twitch?.clientId && twitch?.clientSecret);
+  let helixToken = '';
+  let helixTokenUntil = 0;
+  let offlineSince = 0;
+  let lastAttemptAt = 0;
+
+  async function twitchLiveState() {
+    if (!helixToken || now() >= helixTokenUntil) {
+      const tokenResponse = await fetchImpl('https://id.twitch.tv/oauth2/token', {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ client_id: twitch.clientId, client_secret: twitch.clientSecret, grant_type: 'client_credentials' }),
+        signal: AbortSignal.timeout ? AbortSignal.timeout(10000) : undefined,
+      });
+      const tokenBody = await tokenResponse.json().catch(() => ({}));
+      if (!tokenResponse.ok || !tokenBody.access_token) throw new Error('Twitch app token unavailable');
+      helixToken = tokenBody.access_token;
+      helixTokenUntil = now() + Math.max(60, Number(tokenBody.expires_in || 3600) - 60) * 1000;
+    }
+    const response = await fetchImpl('https://api.twitch.tv/helix/streams?user_login=' + encodeURIComponent(twitchLogin), {
+      headers: { 'client-id': twitch.clientId, authorization: 'Bearer ' + helixToken, accept: 'application/json' },
+      signal: AbortSignal.timeout ? AbortSignal.timeout(10000) : undefined,
+    });
+    const body = await response.json().catch(() => null);
+    if (!response.ok || !Array.isArray(body?.data)) throw new Error('Twitch Helix HTTP ' + response.status);
+    return body.data.length > 0;
+  }
   const headers = { authorization: 'Bearer ' + credential, 'content-type': 'application/json' };
 
   let checking = false;
@@ -58,7 +88,7 @@ function createLoungeWatchdog({
     // 'unreachable' + backoff, never stall the watchdog silently.
     const response = await fetchImpl(base + path, {
       method, headers, body: method === 'POST' ? '{}' : undefined,
-      signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(20000) : undefined,
+      signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(method === 'POST' ? 120000 : 20000) : undefined,
     });
     const body = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error('restream-control ' + path + ' answered ' + response.status + (body?.error ? ': ' + body.error : ''));
@@ -79,6 +109,39 @@ function createLoungeWatchdog({
     if (checking || now() < retryAt) return;
     checking = true;
     try {
+      if (helixReady) {
+        // Legacy runAutomaticStreamRecoveryCheck: watch Twitch itself.
+        // Live -> do nothing (never touch a broadcasting Studio). Offline
+        // past the grace -> one start attempt per cooldown, then verify
+        // on Helix. A failed probe never triggers a click.
+        const isLive = await twitchLiveState();
+        if (isLive) {
+          offlineSince = 0;
+          report('live', { twitch: 'live' });
+          retryAt = 0;
+          return;
+        }
+        const at = now();
+        if (!offlineSince) offlineSince = at;
+        report('offline', { twitch: 'offline', offlineForMs: at - offlineSince });
+        const graceMs = Math.max(15000, Number(process.env.STREAM_AUTO_START_GRACE_MS || 45000));
+        const cooldownMs = Math.max(30000, Number(process.env.STREAM_AUTO_START_COOLDOWN_MS || 60000));
+        if (at - offlineSince >= graceMs && at - lastAttemptAt >= cooldownMs) {
+          lastAttemptAt = at;
+          log.info?.('[Lounge] Twitch ' + twitchLogin + ' offline; pressing Go Live in the persistent Studio browser.');
+          await request('/restream/start', 'POST');
+          for (let attempt = 0; attempt < 18; attempt += 1) {
+            await new Promise(resolve => setTimeout(resolve, 5000));
+            if (await twitchLiveState().catch(() => false)) {
+              offlineSince = 0;
+              report('live', { twitch: 'live', recovered: true });
+              break;
+            }
+          }
+        }
+        retryAt = 0;
+        return;
+      }
       const status = await request('/restream/status');
       const state = typeof status.state === 'string' ? status.state : 'unknown';
       report(state, { automationEnabled: status.automationEnabled === true });
