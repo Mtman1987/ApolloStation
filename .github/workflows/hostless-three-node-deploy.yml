@@ -218,7 +218,7 @@ jobs:
                 ;;
             esac
             case "$file" in
-              apps/chat-gateway/*|apps/streamweaver/*|apps/nebula-arcade/*|packages/*|services/*|hostless.yaml|package.json|package-lock.json|tsconfig*.json|scripts/hostless/start-node.mjs|scripts/hostless/ensure-node-app.mjs)
+              apps/chat-gateway/*|apps/streamweaver/*|apps/nebula-arcade/*|apps/hearmeout/*|apps/stellar-core/*|packages/*|services/*|hostless.yaml|package.json|package-lock.json|tsconfig*.json|scripts/hostless/start-node.mjs|scripts/hostless/node2-ingress.mjs|scripts/hostless/ensure-node-app.mjs|tests/hostless-node2-ingress.test.mjs)
                 NODE2=true
                 ;;
             esac
