@@ -625,7 +625,9 @@ export class DshLoungePresenceService {
     const logins = new Set<string>();
     const add = (value: string | undefined) => {
       const login = value ? cleanLogin(value) : undefined;
-      if (login && !isDshSystemOwnedTwitchLogin(login)) logins.add(login);
+      // Twitch logins are 4-25 chars; one invalid user_login 400s the
+      // whole Helix batch, so short handles never enter the poll.
+      if (login && login.length >= 4 && !isDshSystemOwnedTwitchLogin(login)) logins.add(login);
     };
     for (const login of this.options.creatorLogins ?? []) add(login);
     try { for (const member of this.monitor.listTrackedMembers(this.tenantId)) add(member.twitchLogin); } catch { /* table shape drift degrades */ }
