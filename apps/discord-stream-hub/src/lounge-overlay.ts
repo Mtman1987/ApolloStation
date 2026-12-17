@@ -302,10 +302,10 @@ h1{font-size:clamp(26px,3.2vw,54px);line-height:1;margin:.12em 0;text-shadow:0 0
 /* OverlayBay panel mode: one Lounge frontend, each region is an editable
    OverlayBay widget source (?panel=main|now|music|chat|creator0|creator1|tag|athena).
    The 24/7 Channel scene composes these; direct URL keeps full composite. */
-body[data-panel] .stage{padding:0;background:transparent}
-body[data-panel] .stars-video,body[data-panel] .stars,body[data-panel] .strip,body[data-panel] .marquee,body[data-panel] .money-banner,body[data-panel] .break-card{display:none!important}
-body[data-panel] .grid{display:block;height:100%}
-body[data-panel] .main,body[data-panel] .rail,body[data-panel] .bottom,body[data-panel] .stella{display:none!important}
+body[data-panel]:not([data-panel=""]) .stage{padding:0;background:transparent}
+body[data-panel]:not([data-panel=""]) .stars-video,body[data-panel]:not([data-panel=""]) .stars,body[data-panel]:not([data-panel=""]) .strip,body[data-panel]:not([data-panel=""]) .marquee,body[data-panel]:not([data-panel=""]) .money-banner,body[data-panel]:not([data-panel=""]) .break-card{display:none!important}
+body[data-panel]:not([data-panel=""]) .grid{display:block;height:100%}
+body[data-panel]:not([data-panel=""]) .main,body[data-panel]:not([data-panel=""]) .rail,body[data-panel]:not([data-panel=""]) .bottom,body[data-panel]:not([data-panel=""]) .stella{display:none!important}
 body[data-panel="main"] .main{display:block!important;position:absolute;inset:0}
 body[data-panel="now"] .rail,body[data-panel="music"] .rail,body[data-panel="chat"] .rail{display:block!important;position:absolute;inset:0}
 body[data-panel="now"] .rail>*:not(.now-pill),body[data-panel="music"] .rail>*:not(.worker-panel),body[data-panel="chat"] .rail>*:not(.chat-panel){display:none!important}
@@ -315,7 +315,7 @@ body[data-panel="creator0"] .bottom>*:not(#creatorCard0),body[data-panel="creato
 body[data-panel="creator0"] #creatorCard0,body[data-panel="creator1"] #creatorCard1,body[data-panel="tag"] .tag-card{position:absolute;inset:0;height:100%}
 body[data-panel="athena"] .stella{display:grid!important;left:0;bottom:0;width:100%;height:100%}
 .stella canvas{max-width:100%;max-height:100%;filter:drop-shadow(0 12px 24px #000c) drop-shadow(0 0 26px #2cc7ff88)}
-</style></head><body data-panel="${panel}"><main class="stage"><video class="stars-video" autoplay muted loop playsinline preload="auto" src="/assets/overlay-bay/starfield-pingpong.mp4"></video><div class="stars"></div>
+</style></head><body${panel?` data-panel="${panel}"`:""}><main class="stage"><video class="stars-video" autoplay muted loop playsinline preload="auto" src="/assets/overlay-bay/starfield-pingpong.mp4"></video><div class="stars"></div>
 <div class="strip" aria-label="Lounge status"><span class="pill"><span id="liveDot" class="dot"></span><span id="liveLabel">LIVE</span></span><span id="stripHost" class="pill">STELLA · IDLE</span><span id="stripMusic" class="pill hidden"></span><span id="stripSpot" class="pill hidden"></span><span id="stripMovie" class="pill hidden"></span><span id="stripGame" class="pill hidden"></span><span id="stripMode" class="pill">LOUNGE</span></div>
 <div class="grid">
 <section class="main frame">
