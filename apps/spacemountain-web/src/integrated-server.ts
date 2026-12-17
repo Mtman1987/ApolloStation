@@ -83,7 +83,13 @@ export function createIntegratedSpaceMountainWebHost(options:IntegratedSpaceMoun
       // exactly that one cross-origin post through the guard — the service
       // enforces the same origin allowlist before setting any session cookie.
       const entranceAuthRequest=request.method==='POST'&&url.pathname==='/v1/auth/browser-login'&&['https://spacemountain.live','https://www.spacemountain.live','https://spmt.live','https://www.spmt.live','https://apollo-node-1.hostless.app'].includes(request.headers.origin??'');
-      if (!sameOrigin&&!activityRequest&&!entranceAuthRequest) return json(response, 403, { error: "cross_origin_request", message: "Open this action from the signed-in app." });
+      // The static Lounge scene shell (spacemountain.live/lounge-scene/) is
+      // decoupled from Node deploys; its panels report music/Stella advance
+      // cross-origin. Those two lanes are unauthenticated by design (they can
+      // only retire the exact head item after its min-age) and DSH enforces
+      // the same static-origin allowlist before answering CORS.
+      const loungeAdvanceRequest=request.method==='POST'&&LOUNGE_CORS_PATHS.has(url.pathname)&&LOUNGE_STATIC_ORIGINS.includes(request.headers.origin??'');
+      if (!sameOrigin&&!activityRequest&&!entranceAuthRequest&&!loungeAdvanceRequest) return json(response, 403, { error: "cross_origin_request", message: "Open this action from the signed-in app." });
     }
 
     if(url.pathname === "/bulletin" || url.pathname.startsWith("/bulletin/")) {
@@ -123,7 +129,10 @@ export function createIntegratedSpaceMountainWebHost(options:IntegratedSpaceMoun
     const activityPath = url.pathname === '/activity' || url.pathname === '/activity-lite' || url.pathname === '/watch' || url.pathname === '/lounge-media/player' || url.pathname === '/spotlight-media' || url.pathname.startsWith('/spotlight-media/') || url.pathname.startsWith('/api/spotlight-media/') || url.pathname === '/api/watch' || url.pathname.startsWith('/api/watch/') || url.pathname === '/api/internal/watch' || url.pathname.startsWith('/api/internal/watch/') || (url.pathname === '/' && url.searchParams.has('frame_id')) || /^\/api\/watch\/sessions\/[^/]+\/(?:state|broadcast\/[^/]+|screen\/[a-f0-9-]{36}\/[^/]+)$/.test(url.pathname) || url.pathname === '/api/discord/interactions';
     const app=activityPath?'hearmeout':greenAppForPath(url.pathname);if(app&&options.greenAppOrigins?.[app]){
       const path=url.pathname===`/health/${app}`?"/health/ready":url.pathname+url.search;
-      return proxyDirect(request,response,options.greenAppOrigins[app]!,path,true);
+      // Lounge CORS lanes: the real browser Origin must reach DSH unrewritten
+      // so its static-origin allowlist can echo it; every other green-app
+      // request keeps the loopback rewrite.
+      return proxyDirect(request,response,options.greenAppOrigins[app]!,path,!LOUNGE_CORS_PATHS.has(url.pathname));
     }
     return proxyInner(request,response,basePort);
   }catch(error){if(!response.headersSent)json(response,500,{error:"parity_gateway_failure",message:error instanceof Error?error.message:"unknown error"});else response.destroy(error instanceof Error?error:undefined);}});
@@ -140,6 +149,10 @@ function isPreviewAuthorized(header:string|undefined,password:string):boolean{
   const supplied=Buffer.from(decoded.slice(separator+1),"utf8"),expected=Buffer.from(password,"utf8");
   return supplied.byteLength===expected.byteLength&&timingSafeEqual(supplied,expected);
 }
+// Static Lounge scene shell origins + the read/advance lanes it may call
+// cross-origin (mirrors LOUNGE_CORS_* in discord-stream-hub lounge-overlay).
+const LOUNGE_STATIC_ORIGINS=['https://spacemountain.live','http://spacemountain.live','https://www.spacemountain.live','http://www.spacemountain.live','https://mtman1987.github.io'];
+const LOUNGE_CORS_PATHS=new Set(['/apps/discord-stream-hub/api/lounge/state','/api/discord-stream-hub/lounge/state','/apps/discord-stream-hub/api/lounge/media','/api/discord-stream-hub/lounge/media','/apps/discord-stream-hub/api/lounge/media/advance','/api/discord-stream-hub/lounge/media/advance','/apps/discord-stream-hub/api/lounge/stella/advance','/api/discord-stream-hub/lounge/stella/advance']);
 function greenAppForPath(pathname:string):GreenAppId|undefined{for(const appId of GREEN_APP_IDS)if(pathname===`/apps/${appId}`||pathname.startsWith(`/apps/${appId}/`)||pathname===`/api/${appId}`||pathname.startsWith(`/api/${appId}/`)||pathname===`/health/${appId}`)return appId;return undefined;}
 // Apps live inside the Apollo shell (universal header, rocket dock, universal
 // settings, workspace tray). A bare browser navigation to an app page must

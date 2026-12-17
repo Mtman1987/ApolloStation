@@ -79,6 +79,11 @@ export interface ProductAppWebServerOptionsV1 {
   browserJs?: string | undefined;
   extraCss?: string | undefined;
   trustedParentOrigins?: readonly string[] | undefined;
+  /** Public cross-origin API lanes (e.g. the static Lounge scene shell):
+   * exact canonical pathnames + origins allowed CORS without credentials.
+   * The app handler still enforces its own allowlist; this only stops the
+   * generic read-only preflight gate from rejecting those lanes. */
+  crossOriginApi?: { paths: readonly string[]; origins: readonly string[] } | undefined;
   handleApi?: ((request: IncomingMessage, response: ServerResponse, url: URL) => boolean | Promise<boolean>) | undefined;
   close?: (() => void | Promise<void>) | undefined;
 }
@@ -100,6 +105,25 @@ export function createProductAppWebServer(options: ProductAppWebServerOptionsV1)
       const appApiPrefix = `/apps/${descriptor.appId}/api/`;
       if (url.pathname.startsWith(appApiPrefix)) url.pathname = `/api/${descriptor.appId}/${url.pathname.slice(appApiPrefix.length)}`;
       const isAppApi = url.pathname === `/api/${descriptor.appId}` || url.pathname.startsWith(`/api/${descriptor.appId}/`);
+      const crossOriginLane = isAppApi && options.crossOriginApi?.paths.includes(url.pathname)
+        && typeof request.headers.origin === "string" && options.crossOriginApi.origins.includes(request.headers.origin)
+        ? request.headers.origin : undefined;
+      if (crossOriginLane && request.method === "OPTIONS") {
+        response.writeHead(204, {
+          "access-control-allow-origin": crossOriginLane,
+          "access-control-allow-methods": "GET, POST, OPTIONS",
+          "access-control-allow-headers": "content-type",
+          "access-control-max-age": "86400",
+          "vary": "Origin",
+          "content-length": "0",
+        });
+        response.end();
+        return;
+      }
+      if (crossOriginLane) {
+        response.setHeader("access-control-allow-origin", crossOriginLane);
+        response.setHeader("vary", "Origin");
+      }
       if (isAppApi && request.method === "OPTIONS") {
         const origin = request.headers.origin;
         const requestedMethod = String(request.headers["access-control-request-method"] ?? "GET").toUpperCase();

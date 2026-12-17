@@ -79,6 +79,12 @@ export function createDiscordStreamHubWebServer(options: DiscordStreamHubWebServ
   const proposals = workflowOptions ? new DshProposalControls(workflowOptions) : undefined;
   return createProductAppWebServer({
     descriptor: DISCORD_STREAM_HUB_WEB_DESCRIPTOR,
+    // Static Lounge scene shell (spacemountain.live/lounge-scene/) lanes:
+    // state/media reads + advance posts, no credentials, static origins only.
+    crossOriginApi: {
+      paths: ["/api/discord-stream-hub/lounge/state", "/api/discord-stream-hub/lounge/media", "/api/discord-stream-hub/lounge/media/advance", "/api/discord-stream-hub/lounge/stella/advance"],
+      origins: ["https://spacemountain.live", "http://spacemountain.live", "https://www.spacemountain.live", "http://www.spacemountain.live", "https://mtman1987.github.io"],
+    },
     port: options.port, host: options.host, buildSha: options.buildSha,
     extraCss: DSH_CONTROL_CSS,
     browserJs: appSurfaceBrowserJs(SURFACE) + DSH_PAGE_ALIASES_JS + dshBotInstallBrowserJs(options.discordClientId) + DSH_CONTROL_JS
