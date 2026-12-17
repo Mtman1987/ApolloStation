@@ -31,7 +31,8 @@ function sessionStateFromEnv(env = process.env) {
     if (!parsed || !Array.isArray(parsed.cookies)) return null;
     const cookies = parsed.cookies.filter(c => c && c.name && c.value && /(^|\.)restream\.io$/.test(String(c.domain || '').replace(/^\./, '')));
     if (!cookies.length) return null;
-    return { cookies, origins: Array.isArray(parsed.origins) ? parsed.origins : [] };
+    const origins = (Array.isArray(parsed.origins) ? parsed.origins : []).filter(o => o && /(^|\.)restream\.io$/i.test(String(o.origin||'').replace(/^https?:\/\//,'').split('/')[0]));
+    return { cookies, origins };
   } catch { return null; }
 }
 const delay = ms => new Promise(r => setTimeout(r, ms));
@@ -80,15 +81,18 @@ async function visibleButtons(page) {
   for (const frame of page.frames()) {
     const labels = await frame.evaluate(() => Array.from(document.querySelectorAll('button,[role="button"]')).map(el => {
       const s = getComputedStyle(el), r = el.getBoundingClientRect();
-      const vis = s.display !== 'none' && s.visibility !== 'hidden' && r.width > 0 && r.height > 0 && !el.disabled;
-      return vis ? String(el.textContent || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim() : null;
+      const vis = s.display !== 'none' && s.visibility !== 'hidden' && r.width > 0 && r.height > 0;
+      const label = String(el.textContent || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+      return vis && label ? label + (el.disabled ? ' (disabled)' : '') : null;
     }).filter(Boolean)).catch(() => []);
     rows.push(...labels);
   }
   return rows;
 }
-function classify(labels, url) {
+function classify(labels, url, text = '') {
+  if (/unable to connect to the room|connection.*firewall|firewall.*connection/i.test(text)) return 'room_blocked';
   if (/\/(login|signin|auth)(\/|$|\?)/i.test(new URL(url).pathname)) return 'login_required';
+  if (labels.some(l => START.some(re => re.test(l.replace(/ \(disabled\)$/i, ''))) && /\(disabled\)$/i.test(l))) return 'go_live_disabled';
   const start = labels.filter(l => START.some(re => re.test(l)));
   const stop = labels.filter(l => STOP.some(re => re.test(l)));
   if (start.length >= 1 && stop.length === 0) return 'offline';
@@ -113,7 +117,7 @@ async function clickLabel(page, patterns) {
   }
   return null;
 }
-async function studioState(page) { return classify(await visibleButtons(page), page.url()); }
+async function studioState(page) { const text = await page.evaluate(() => document.body ? document.body.innerText.slice(0, 2000) : '').catch(() => ''); return classify(await visibleButtons(page), page.url(), text); }
 
 async function ensureSignedIn(page) {
   let state = await studioState(page);
@@ -186,7 +190,8 @@ async function main() {
       '--disable-features=CalculateNativeWinOcclusion,IntensiveWakeUpThrottling,TabDiscarding'], 
   });
   const seeded = sessionStateFromEnv();
-  log('session-seed', { present: Boolean(seeded), cookies: seeded ? seeded.cookies.length : 0 });
+  const expiries = seeded ? seeded.cookies.map(c => c.expires).filter(e => e && e > 0) : [];
+  log('session-seed', { present: Boolean(seeded), cookies: seeded ? seeded.cookies.length : 0, earliestExpiry: expiries.length ? new Date(Math.min(...expiries) * 1000).toISOString() : null });
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, permissions: ['camera', 'microphone'], ...(seeded ? { storageState: seeded } : {}) });
   const page = await context.newPage();
   // Keep-alive (old-app behaviour MT asked for): wake lock + visibility
@@ -214,7 +219,7 @@ async function main() {
       // Transition-only status (was: a comment every 30s check).
       const key = state + '/' + live;
       if (key !== reportStatus._key) { reportStatus._key = key; await reportStatus('keeper check ' + new Date().toISOString() + ' studio=' + state + ' twitchLive=' + live + ' url=' + page.url()); }
-      if (state === 'unknown') { await page.evaluate(() => document.querySelectorAll('input').forEach(i => { i.value = ''; })).catch(() => {}); await page.screenshot({ path: 'keeper-unknown.png' }).catch(() => {}); }
+      if (state === 'unknown' || state === 'room_blocked' || state === 'go_live_disabled') { await page.evaluate(() => document.querySelectorAll('input').forEach(i => { i.value = ''; })).catch(() => {}); await page.screenshot({ path: 'keeper-unknown.png' }).catch(() => {}); }
       if (state === 'offline') {
         if (await goLive(page)) { lastStartAt = Date.now(); offlineSince = null; log('stream-started'); await reportStatus('keeper: Go Live clicked, studio live at ' + new Date().toISOString()); }
       } else if (state === 'live' && live === false && Date.now() - lastStartAt > 10 * 60000) {
