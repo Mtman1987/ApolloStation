@@ -129,6 +129,47 @@ test('queue state persists in sqlite and mirrors to the dev-store sandbox', asyn
   assert.equal(lanes.view('spacemountainlive').commandIngress.configured, true);
 });
 
+test('mod controls: layout/vol/pause/clear/ignore are mod-gated state', t => {
+  const { lanes } = fixture(t);
+  const mod = (text) => lanes.handleCommand({ transport: 'discord', userId: 'mod1', displayName: 'Mod', text, isMod: true });
+  // Viewers can read, never set.
+  assert.match(lanes.handleCommand(discord('!layout')).reply, /layout: default/);
+  assert.equal(lanes.handleCommand(discord('!layout spotlight')).ok, false);
+  assert.equal(lanes.handleCommand(discord('!vol 10')).ok, false);
+  assert.equal(lanes.handleCommand(discord('!pause')).ok, false);
+  assert.equal(lanes.handleCommand(discord('!ignore @x')).ok, false);
+  assert.equal(mod('!layout spotlight').state.presentation.controls.layout, 'spotlight');
+  assert.equal(mod('!layout bogus').ok, false);
+  assert.equal(mod('!layout reset').state.presentation.controls.layout, 'default');
+  assert.equal(mod('!vol 40').state.presentation.controls.volume.music, 40);
+  assert.equal(mod('!vol stella up').state.presentation.controls.volume.stella, 65);
+  assert.equal(mod('!vol spotlight mute').state.presentation.controls.volume.spotlight, 0);
+  assert.equal(mod('!vol 999').state.presentation.controls.volume.music, 100);
+  // Pause holds queue advance; resume releases it.
+  lanes.handleCommand(discord('!sr https://youtu.be/dQw4w9WgXcQ'));
+  lanes.handleCommand(discord('!sr https://youtu.be/abcdefghijk', { id: '222', username: 'two' }));
+  const headId = lanes.view('spacemountainlive').music.nowPlaying.id;
+  assert.equal(mod('!pause').state.presentation.controls.paused.music, true);
+  assert.equal(lanes.advanceMusic('spacemountainlive', headId).music.nowPlaying.id, headId, 'paused lane does not advance');
+  mod('!resume');
+  assert.equal(lanes.advanceMusic('spacemountainlive', headId).music.nowPlaying.videoId, 'abcdefghijk');
+  assert.equal(mod('!pause all').state.presentation.controls.paused.spotlight, true);
+  mod('!resume all');
+  // Ignore list blocks request lanes by id and by name; unignore restores.
+  assert.equal(mod('!ignore <@999>').ok, true);
+  assert.equal(lanes.handleCommand(discord('!sr https://youtu.be/12345678901', { id: '999', username: 'troll' })).ok, false);
+  assert.equal(lanes.handleCommand(discord('!votebump creatorone', { id: '999', username: 'troll' })).ok, false);
+  assert.match(mod('!ignorelist').reply, /999/);
+  mod('!unignore 999');
+  assert.equal(lanes.handleCommand(discord('!votebump creatorone', { id: '999', username: 'troll' })).ok, true);
+  // Lane-scoped skip/clear.
+  mod('!bump creatorone');
+  assert.equal(lanes.handleCommand(discord('!skip spotlight')).ok, false, 'viewer lane skip refused');
+  assert.equal(mod('!skip spotlight').state.spotlight.current, null);
+  assert.equal(mod('!clear votes').state.spotlight.candidates.length, 0);
+  assert.equal(mod('!clear all').state.music.nowPlaying, null);
+});
+
 test('BRB presentation: mod !brb/!back flip the fallback card state, viewers cannot', t => {
   const { lanes } = fixture(t);
   assert.equal(lanes.view('spacemountainlive').presentation.brb.active, false);

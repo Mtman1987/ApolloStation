@@ -140,6 +140,23 @@ test("!t translates through the verified Venice lane when wired", async () => {
   assert.match(await table.handle(toMessage(discordMessage("!t es hello chat"))), /@MT: translated:es hello chat/);
 });
 
+test("mod control commands forward to Node 1 media ingress, ignore keeps mention id", async () => {
+  const forwarded = [];
+  const table = new LoungeCommandTable({
+    store: { persistent: false, load: async () => null, save: () => undefined },
+    forwardMedia: async (_message, text) => { forwarded.push(text); return `node1:${text}`; },
+  });
+  const modMsg = (content, extra = {}) => toMessage(discordMessage(content, {
+    member: { roles: [], permissions: "8" }, ...extra,
+  }));
+  assert.equal(await table.handle(modMsg("!layout spotlight")), "node1:!layout spotlight");
+  assert.equal(await table.handle(modMsg("!vol music 40")), "node1:!vol music 40");
+  assert.equal(await table.handle(modMsg("!pause all")), "node1:!pause all");
+  assert.equal(await table.handle(modMsg("!ignore <@222>", { mentions: [{ id: "222", username: "troll" }] })), "node1:!ignore 222");
+  assert.deepEqual(forwarded, ["!layout spotlight", "!vol music 40", "!pause all", "!ignore 222"]);
+  assert.match(await table.handle(toMessage(discordMessage("!commands 8"))), /!layout.*!vol.*!ignore/);
+});
+
 test("consumer gates Twitch off until bot OAuth switch flips", async () => {
   const sent = [];
   const consumer = createLoungeCommandConsumer({
