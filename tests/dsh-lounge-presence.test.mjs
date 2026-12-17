@@ -178,3 +178,72 @@ test('HTTP command lane requires the service credential; presence summary is rea
   assert.equal(presence.json.checkins.length, 1);
   assert.ok(presence.json.features.some((feature) => feature.id === 'checkin:u1'));
 });
+
+test('Twitch Helix app-token poll populates liveCreators/creators/avatar/tagStats/top5 (no user OAuth), cached 60s', async (t) => {
+  const path = tempDb(t);
+  let now = '2026-12-16T20:40:00.000Z';
+  const calls = [];
+  const fetchImpl = async (url, init = {}) => {
+    const href = String(url);
+    calls.push(href);
+    if (href.startsWith('https://id.twitch.tv/oauth2/token')) {
+      assert.match(String(init.body), /grant_type=client_credentials/);
+      return { ok: true, status: 200, json: async () => ({ access_token: 'app-token-test', expires_in: 3600 }) };
+    }
+    if (href.startsWith('https://api.twitch.tv/helix/streams')) {
+      assert.equal(init.headers.authorization, 'Bearer app-token-test');
+      assert.match(href, /user_login=creatorone/);
+      assert.doesNotMatch(href, /spacemountainlive/);
+      return { ok: true, status: 200, json: async () => ({ data: [
+        { user_login: 'creatorone', user_name: 'Creator One', title: 'Co-op night', game_name: 'Nebula', viewer_count: 42, thumbnail_url: 'https://static-cdn.jtvnw.net/previews-ttv/live_user_creatorone-{width}x{height}.jpg', started_at: '2026-12-16T20:00:00Z' },
+      ] }) };
+    }
+    if (href.startsWith('https://api.twitch.tv/helix/users')) {
+      return { ok: true, status: 200, json: async () => ({ data: [
+        { login: 'creatorone', display_name: 'Creator One', profile_image_url: 'https://static-cdn.jtvnw.net/jtv_user_pictures/creatorone-profile_image-300x300.png' },
+      ] }) };
+    }
+    throw new Error('unexpected fetch ' + href);
+  };
+  const service = new DshLoungePresenceService({
+    databasePath: path, tenantId: 'spacemountainlive', now: () => now, fetchImpl,
+    twitchClientId: 'test-client-id', twitchClientSecret: 'test-client-secret',
+    creatorLogins: ['CreatorOne', 'quietcreator', 'spacemountainlive'],
+  });
+  t.after(() => service.close());
+  service.recordChatMessage('Ada', 'hello lounge', 'discord');
+  await service.sync();
+  const summary = service.summary();
+  assert.equal(summary.liveCreators.length, 1);
+  assert.equal(summary.creators[0].twitchLogin, 'creatorone');
+  assert.equal(summary.creators[0].viewerCount, 42);
+  assert.match(summary.creators[0].avatarUrl, /profile_image/);
+  assert.equal(summary.creators[0].source, 'twitch-helix');
+  assert.equal(summary.tagStats.live, 1);
+  assert.equal(summary.top5[0].viewerCount, 42);
+  assert.equal(summary.chatFeed[0].text, 'hello lounge');
+  assert.equal(summary.twitchHelix.configured, true);
+  assert.equal(summary.twitchHelix.trackedLogins, 2);
+  assert.equal(summary.twitchHelix.error, null);
+  assert.ok(summary.features.some((f) => f.id === 'live:creatorone'));
+  const streamCalls = calls.filter((c) => c.includes('/helix/streams')).length;
+  now = '2026-12-16T20:40:30.000Z';
+  await service.sync();
+  assert.equal(calls.filter((c) => c.includes('/helix/streams')).length, streamCalls, '60s cache: no re-poll');
+});
+
+test('Twitch Helix failure degrades to empty liveCreators, never throws', async (t) => {
+  const path = tempDb(t);
+  const service = new DshLoungePresenceService({
+    databasePath: path, tenantId: 'spacemountainlive', now: () => '2026-12-16T20:40:00.000Z',
+    fetchImpl: async () => { throw new Error('network down'); },
+    twitchClientId: 'test-client-id', twitchClientSecret: 'test-client-secret',
+    creatorLogins: ['creatorone'],
+  });
+  t.after(() => service.close());
+  await service.sync();
+  const summary = service.summary();
+  assert.deepEqual(summary.liveCreators, []);
+  assert.equal(summary.tagStats.live, 0);
+  assert.match(summary.twitchHelix.error, /network down/);
+});

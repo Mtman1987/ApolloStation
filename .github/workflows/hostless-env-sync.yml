@@ -63,6 +63,12 @@ jobs:
           # Actions secret (name/status only); no new secret is created.
           APOLLO_RUNTIME_NODE1_TWITCH_EVENTSUB_SECRET: ${{ secrets.TWITCH_EVENTSUB_SECRET }}
           APOLLO_RUNTIME_NODE1_LOUNGE_EVENTSUB_ENABLED: "0"
+          # Lounge live-creator cards / ChatTag LIVE count: Twitch Helix
+          # with an APP token (client_credentials) — public stream data,
+          # NO user OAuth (OAuth stays chat/bot/ads). Existing Actions
+          # secrets, names only; synced to Node 1 runtime env.
+          APOLLO_RUNTIME_NODE1_TWITCH_CLIENT_ID: ${{ secrets.TWITCH_CLIENT_ID }}
+          APOLLO_RUNTIME_NODE1_TWITCH_CLIENT_SECRET: ${{ secrets.TWITCH_CLIENT_SECRET }}
           APOLLO_RUNTIME_NODE1_LOUNGE_ADS_ENABLED: "0"
           APOLLO_RUNTIME_NODE1_LOUNGE_STREAMELEMENTS_ENABLED: "0"
         run: |

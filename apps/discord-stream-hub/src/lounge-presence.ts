@@ -23,8 +23,13 @@ import { isDshSystemOwnedTwitchLogin } from "./system-live-channels.js";
  *   presence/message-content intents are not enabled for the bot).
  *   A Discord "streaming" activity carries the Twitch URL, so live
  *   creators feed the shoutout rotation before Twitch bot OAuth lands.
- * - DSH live-monitor live members/streams (Twitch presence, once the
- *   live worker / bot OAuth feeds it).
+ * - Twitch Helix with an APP access token (client_credentials from the
+ *   existing TWITCH_CLIENT_ID/TWITCH_CLIENT_SECRET): live status for
+ *   community creators needs NO user OAuth — OAuth is only for
+ *   chat/bot/ads. Creator logins come from the member directory,
+ *   live-monitor tracked members, raid pile, check-ins/shoutouts,
+ *   Discord streaming presence, and LOUNGE_CREATOR_LOGINS config.
+ * - DSH live-monitor live members/streams.
  * - Raid Pile membership/target and the next Raid Train slot.
  * - Check-ins and shoutout requests recorded by the command lane.
  *
@@ -71,11 +76,38 @@ export interface DshLoungeLiveCreatorV1 {
   gameName?: string;
   viewerCount?: number;
   group?: string;
+  /** Helix users profile_image_url. */
+  avatarUrl?: string;
+  thumbnailUrl?: string;
+  startedAt?: string;
+  source?: "twitch-helix" | "discord-streaming" | "live-monitor";
+}
+
+export interface DshLoungeChatMessageV1 {
+  displayName: string;
+  text: string;
+  at: string;
+  source: "discord" | "twitch";
+}
+
+/** Honest ChatTag numbers: live = live community creators right now,
+ * online/players = Discord-online Mountaineers (games roster overrides
+ * players in the overlay when a game is running). Never fabricated. */
+export interface DshLoungeTagStatsV1 { live: number; online: number; players: number; }
+
+export interface DshLoungeTopCreatorV1 {
+  twitchLogin: string;
+  displayName: string;
+  viewerCount: number;
+  avatarUrl?: string;
 }
 
 export interface DshLoungePresenceSnapshotV1 {
   discordOnline: DshDiscordPresenceMemberV1[];
   liveCreators: DshLoungeLiveCreatorV1[];
+  chatFeed?: DshLoungeChatMessageV1[];
+  tagStats?: DshLoungeTagStatsV1;
+  top5?: DshLoungeTopCreatorV1[];
   piles: DshRaidPileViewV1[];
   checkins: DshLoungeCheckinV1[];
   shoutouts: DshLoungeShoutoutRequestV1[];
@@ -395,6 +427,13 @@ export interface DshLoungePresenceServiceOptionsV1 {
    * and presence still record, but this service must not write sqlite state
    * the overlay is not reading. */
   writerEnabled?: boolean;
+  /** Twitch app credentials for Helix app-token live checks (no user OAuth). */
+  twitchClientId?: string;
+  twitchClientSecret?: string;
+  /** Extra community creator logins to poll (LOUNGE_CREATOR_LOGINS). */
+  creatorLogins?: string[];
+  /** Helix poll cache window; default 60s. */
+  twitchCacheMs?: number;
   syncIntervalMs?: number;
   fetchImpl?: typeof fetch;
   now?: () => string;
@@ -420,7 +459,16 @@ export class DshLoungePresenceService {
   private readonly raidPile: DshRaidPileStore;
   private readonly raidTrain: DshRaidTrainStore;
   private readonly store: DshLoungePresenceStore;
+  private readonly directoryDb: DatabaseSync;
   private readonly cache = new DshDiscordPresenceCache();
+  private readonly chatRing: DshLoungeChatMessageV1[] = [];
+  private helixCreators: DshLoungeLiveCreatorV1[] = [];
+  private helixCheckedAt: string | undefined;
+  private helixError: string | undefined;
+  private helixTrackedCount = 0;
+  private helixInFlight: Promise<void> | undefined;
+  private appToken: { value: string; expiresAtMs: number } | undefined;
+  private readonly avatarCache = new Map<string, { url: string; expiresAtMs: number }>();
   private readonly fetchImpl: typeof fetch;
   private readonly now: () => string;
   private readonly logger: Pick<Console, "info" | "warn">;
@@ -446,6 +494,7 @@ export class DshLoungePresenceService {
     this.raidPile = new DshRaidPileStore(options.databasePath);
     this.raidTrain = new DshRaidTrainStore(options.databasePath, this.now);
     this.store = new DshLoungePresenceStore(options.databasePath, this.now);
+    this.directoryDb = new DatabaseSync(options.databasePath, { timeout: 5_000 });
   }
 
   start(): void {
@@ -464,23 +513,38 @@ export class DshLoungePresenceService {
     if (this.heartbeat) clearInterval(this.heartbeat);
     if (this.reconnect) clearTimeout(this.reconnect);
     try { this.socket?.close(1000); } catch { /* already gone */ }
-    this.store.close(); this.raidTrain.close(); this.raidPile.close(); this.monitor.close(); this.lounge.close();
+    this.store.close(); this.raidTrain.close(); this.raidPile.close(); this.monitor.close(); this.lounge.close(); this.directoryDb.close();
   }
 
   snapshot(): DshLoungePresenceSnapshotV1 {
     const nowMs = Date.parse(this.now());
     const liveByLogin = new Map<string, DshLoungeLiveCreatorV1>();
+    for (const creator of this.helixCreators) {
+      const login = cleanLogin(creator.twitchLogin);
+      if (login && !isDshSystemOwnedTwitchLogin(login)) liveByLogin.set(login, creator);
+    }
     for (const member of this.monitor.getLiveMembers(this.tenantId)) {
       const stream = this.monitor.getLiveStream(this.tenantId, member.canonicalUserId);
       const login = cleanLogin(member.twitchLogin);
       if (!login) continue;
+      const helix = liveByLogin.get(login);
+      const title = helix?.title ?? stream?.title;
+      const gameName = helix?.gameName ?? stream?.gameName;
+      const viewerCount = helix?.viewerCount ?? stream?.viewerCount;
+      const avatarUrl = helix?.avatarUrl ?? stream?.avatarUrl;
+      const thumbnailUrl = helix?.thumbnailUrl ?? stream?.thumbnailUrl;
+      const startedAt = helix?.startedAt ?? stream?.startedAt;
       liveByLogin.set(login, {
         twitchLogin: login,
-        displayName: stream?.displayName ?? member.displayName ?? login,
-        ...(stream?.title ? { title: stream.title } : {}),
-        ...(stream?.gameName ? { gameName: stream.gameName } : {}),
-        ...(stream ? { viewerCount: stream.viewerCount } : {}),
+        displayName: helix?.displayName ?? stream?.displayName ?? member.displayName ?? login,
+        ...(title ? { title } : {}),
+        ...(gameName ? { gameName } : {}),
+        ...(viewerCount !== undefined ? { viewerCount } : {}),
         group: member.group,
+        ...(avatarUrl ? { avatarUrl } : {}),
+        ...(thumbnailUrl ? { thumbnailUrl } : {}),
+        ...(startedAt ? { startedAt } : {}),
+        source: helix ? "twitch-helix" : "live-monitor",
       });
     }
     const discordOnline = this.cache.online();
@@ -490,6 +554,7 @@ export class DshLoungePresenceService {
         twitchLogin: member.twitchLogin,
         displayName: member.displayName,
         ...(member.streamTitle ? { title: member.streamTitle } : {}),
+        source: "discord-streaming",
       });
     }
     const piles = this.raidPile.piles(this.tenantId);
@@ -501,9 +566,19 @@ export class DshLoungePresenceService {
       }
     }
     const raidTrainNext = this.nextRaidTrainSlot();
+    const liveCreators = [...liveByLogin.values()]
+      .sort((a, b) => (b.viewerCount ?? -1) - (a.viewerCount ?? -1) || a.displayName.localeCompare(b.displayName));
     return {
       discordOnline,
-      liveCreators: [...liveByLogin.values()],
+      liveCreators,
+      chatFeed: [...this.chatRing],
+      tagStats: { live: liveCreators.length, online: discordOnline.length, players: discordOnline.length },
+      top5: liveCreators.slice(0, 5).map((creator) => ({
+        twitchLogin: creator.twitchLogin,
+        displayName: creator.displayName,
+        viewerCount: creator.viewerCount ?? 0,
+        ...(creator.avatarUrl ? { avatarUrl: creator.avatarUrl } : {}),
+      })),
       piles: this.raidPile.piles(this.tenantId),
       checkins: this.store.recentCheckins(this.tenantId, new Date(nowMs - 12 * 3_600_000).toISOString()),
       shoutouts: this.store.recentShoutouts(this.tenantId, new Date(nowMs - 6 * 3_600_000).toISOString()),
@@ -512,6 +587,7 @@ export class DshLoungePresenceService {
   }
 
   async sync(): Promise<{ state: DshLoungeStateV1; changed: boolean }> {
+    await this.refreshTwitchLive().catch(() => undefined);
     if (this.options.writerEnabled === false) return { state: this.lounge.view(this.tenantId), changed: false };
     try {
       if (!this.gatewayReady && this.options.discordGuildId) await this.probeWidget().catch(() => 0);
@@ -523,6 +599,135 @@ export class DshLoungePresenceService {
       this.lastError = error instanceof Error ? error.message : String(error);
       throw error;
     }
+  }
+
+
+  /** Ring buffer of real community chat (Discord MESSAGE_CREATE today,
+   * Twitch chat joins the same lane after bot OAuth). */
+  recordChatMessage(displayName: string, text: string, source: "discord" | "twitch" = "discord"): void {
+    const clean = cleanText(String(text ?? ""), 280);
+    if (!clean) return;
+    this.chatRing.push({ displayName: cleanText(displayName, 100) || "Mountaineer", text: clean, at: this.now(), source });
+    if (this.chatRing.length > 30) this.chatRing.splice(0, this.chatRing.length - 30);
+  }
+
+  /** Community creator logins from every source that already exists:
+   * config, member-directory Twitch links, live-monitor tracked members,
+   * raid pile, recent check-ins/shoutouts, Discord streaming presence. */
+  creatorLogins(): string[] {
+    const logins = new Set<string>();
+    const add = (value: string | undefined) => {
+      const login = value ? cleanLogin(value) : undefined;
+      if (login && !isDshSystemOwnedTwitchLogin(login)) logins.add(login);
+    };
+    for (const login of this.options.creatorLogins ?? []) add(login);
+    try { for (const member of this.monitor.listTrackedMembers(this.tenantId)) add(member.twitchLogin); } catch { /* table shape drift degrades */ }
+    try {
+      const row = this.directoryDb.prepare("SELECT body FROM dsh_member_directory WHERE tenant=?").get(this.tenantId) as { body: string | null } | undefined;
+      const snapshot = row?.body ? asRecord(JSON.parse(row.body)) : undefined;
+      for (const raw of asArray(snapshot?.twitch)) add(String(asRecord(raw)?.login ?? ""));
+    } catch { /* directory not populated yet */ }
+    try { for (const pile of this.raidPile.piles(this.tenantId)) for (const member of pile.members) add(member.twitchLogin); } catch { /* degrade */ }
+    const nowMs = Date.parse(this.now());
+    try { for (const checkin of this.store.recentCheckins(this.tenantId, new Date(nowMs - 30 * 86_400_000).toISOString(), 200)) add(checkin.twitchLogin); } catch { /* degrade */ }
+    try { for (const shoutout of this.store.recentShoutouts(this.tenantId, new Date(nowMs - 7 * 86_400_000).toISOString(), 100)) add(shoutout.twitchLogin); } catch { /* degrade */ }
+    for (const member of this.cache.online()) add(member.twitchLogin);
+    return [...logins].sort().slice(0, 500);
+  }
+
+  /**
+   * Live creators via Twitch Helix with an APP token
+   * (client_credentials) — public stream data, no user OAuth.
+   * Cached 60s; any failure degrades to an empty Helix list (Discord /
+   * live-monitor sources still show) and never breaks the overlay.
+   */
+  async refreshTwitchLive(force = false): Promise<DshLoungeLiveCreatorV1[]> {
+    const clientId = this.options.twitchClientId?.trim(), clientSecret = this.options.twitchClientSecret?.trim();
+    if (!clientId || !clientSecret) { this.helixCreators = []; return this.helixCreators; }
+    const cacheMs = Math.max(5_000, this.options.twitchCacheMs ?? 60_000);
+    if (!force && this.helixCheckedAt && Date.parse(this.now()) - Date.parse(this.helixCheckedAt) < cacheMs) return this.helixCreators;
+    if (this.helixInFlight) { await this.helixInFlight.catch(() => undefined); return this.helixCreators; }
+    this.helixInFlight = this.pollTwitchHelix(clientId, clientSecret)
+      .catch((error) => {
+        this.helixCreators = [];
+        this.helixError = (error instanceof Error ? error.message : String(error)).slice(0, 200);
+        this.logger.warn(`[lounge-presence] Twitch Helix live check degraded: ${this.helixError}`);
+      })
+      .finally(() => { this.helixCheckedAt = this.now(); this.helixInFlight = undefined; });
+    await this.helixInFlight;
+    return this.helixCreators;
+  }
+
+  private async pollTwitchHelix(clientId: string, clientSecret: string, retried = false): Promise<void> {
+    const logins = this.creatorLogins();
+    this.helixTrackedCount = logins.length;
+    if (!logins.length) { this.helixCreators = []; this.helixError = undefined; return; }
+    const token = await this.twitchAppToken(clientId, clientSecret);
+    const headers = { "client-id": clientId, authorization: `Bearer ${token}`, accept: "application/json" };
+    const streams: Array<Record<string, unknown>> = [];
+    for (let i = 0; i < logins.length; i += 100) {
+      const url = new URL("https://api.twitch.tv/helix/streams");
+      for (const login of logins.slice(i, i + 100)) url.searchParams.append("user_login", login);
+      const response = await this.fetchImpl(url, { headers, signal: AbortSignal.timeout(10_000) });
+      if (response.status === 401 && !retried) { this.appToken = undefined; return this.pollTwitchHelix(clientId, clientSecret, true); }
+      if (!response.ok) throw new Error(`Helix streams ${response.status}`);
+      const payload = asRecord(await response.json().catch(() => undefined));
+      for (const raw of asArray(payload?.data)) { const row = asRecord(raw); if (row) streams.push(row); }
+    }
+    const live = streams
+      .map((row) => ({ row, login: cleanLogin(String(row.user_login ?? "")) }))
+      .filter((entry): entry is { row: Record<string, unknown>; login: string } => Boolean(entry.login) && logins.includes(entry.login!));
+    // Avatars for whoever is live (Helix users profile_image_url), cached 30m.
+    const nowMs = Date.parse(this.now());
+    const missing = live.map((entry) => entry.login).filter((login) => (this.avatarCache.get(login)?.expiresAtMs ?? 0) < nowMs);
+    for (let i = 0; i < missing.length; i += 100) {
+      try {
+        const url = new URL("https://api.twitch.tv/helix/users");
+        for (const login of missing.slice(i, i + 100)) url.searchParams.append("login", login);
+        const response = await this.fetchImpl(url, { headers, signal: AbortSignal.timeout(10_000) });
+        if (!response.ok) break;
+        const payload = asRecord(await response.json().catch(() => undefined));
+        for (const raw of asArray(payload?.data)) {
+          const user = asRecord(raw), login = cleanLogin(String(user?.login ?? ""));
+          const avatar = String(user?.profile_image_url ?? "");
+          if (login && avatar.startsWith("https://")) this.avatarCache.set(login, { url: avatar, expiresAtMs: nowMs + 30 * 60_000 });
+        }
+      } catch { /* avatar is decoration; live status already proven */ }
+    }
+    this.helixCreators = live.map(({ row, login }) => {
+      const avatarUrl = this.avatarCache.get(login)?.url;
+      const thumbnail = String(row.thumbnail_url ?? "").replace("{width}", "320").replace("{height}", "180");
+      return {
+        twitchLogin: login,
+        displayName: cleanText(String(row.user_name ?? login), 100) || login,
+        ...(row.title ? { title: cleanText(String(row.title), 180) } : {}),
+        ...(row.game_name ? { gameName: cleanText(String(row.game_name), 100) } : {}),
+        viewerCount: Number.isSafeInteger(row.viewer_count) ? Number(row.viewer_count) : 0,
+        ...(avatarUrl ? { avatarUrl } : {}),
+        ...(thumbnail.startsWith("https://") ? { thumbnailUrl: thumbnail } : {}),
+        ...(row.started_at ? { startedAt: String(row.started_at) } : {}),
+        source: "twitch-helix" as const,
+      };
+    }).sort((a, b) => (b.viewerCount ?? 0) - (a.viewerCount ?? 0));
+    this.helixError = undefined;
+  }
+
+  private async twitchAppToken(clientId: string, clientSecret: string): Promise<string> {
+    const nowMs = Date.parse(this.now());
+    if (this.appToken && this.appToken.expiresAtMs > nowMs + 60_000) return this.appToken.value;
+    const response = await this.fetchImpl("https://id.twitch.tv/oauth2/token", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
+      body: new URLSearchParams({ client_id: clientId, client_secret: clientSecret, grant_type: "client_credentials" }).toString(),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) throw new Error(`Twitch app token ${response.status}`);
+    const payload = asRecord(await response.json().catch(() => undefined));
+    const value = String(payload?.access_token ?? "");
+    if (!value) throw new Error("Twitch app token response had no access_token");
+    const expiresIn = Number(payload?.expires_in) || 3600;
+    this.appToken = { value, expiresAtMs: nowMs + expiresIn * 1000 };
+    return value;
   }
 
   private nextRaidTrainSlot(): DshRaidTrainSlotV1 | undefined {
@@ -633,6 +838,16 @@ export class DshLoungePresenceService {
       discordOnline: snapshot.discordOnline.slice(0, 50),
       discordOnlineCount: snapshot.discordOnline.length,
       liveCreators: snapshot.liveCreators,
+      creators: snapshot.liveCreators,
+      chatFeed: snapshot.chatFeed ?? [],
+      tagStats: snapshot.tagStats ?? { live: snapshot.liveCreators.length, online: snapshot.discordOnline.length, players: snapshot.discordOnline.length },
+      top5: snapshot.top5 ?? [],
+      twitchHelix: {
+        configured: Boolean(this.options.twitchClientId && this.options.twitchClientSecret),
+        checkedAt: this.helixCheckedAt ?? null,
+        trackedLogins: this.helixTrackedCount,
+        error: this.helixError ?? null,
+      },
       checkins: snapshot.checkins,
       pileIds: state.pileIds,
       features: state.features,
@@ -808,13 +1023,15 @@ export class DshLoungePresenceService {
     const channelId = snowflake(data.channel_id);
     if (!authorId || !channelId || authorId === this.botUserId) return;
     const member = asRecord(data.member);
+    const chatDisplayName = cleanText(String(member?.nick ?? author.global_name ?? author.username ?? authorId), 100) || authorId;
+    this.recordChatMessage(chatDisplayName, String(data.content ?? ""), "discord");
     // A streaming presence is the only Twitch link Discord itself proves;
     // raid-pile join from Discord uses it, otherwise the reply explains
     // linking in SpaceMountain (web join already resolves identity).
     const streamingLogin = this.cache.online().find((online) => online.discordUserId === authorId)?.twitchLogin;
     const result = this.handleCommand({
       userId: `discord:${authorId}`,
-      displayName: cleanText(String(member?.nick ?? author.global_name ?? author.username ?? authorId), 100) || authorId,
+      displayName: chatDisplayName,
       ...(streamingLogin ? { twitchLogin: streamingLogin } : {}),
     }, String(data.content ?? ""));
     if (!result || !this.options.discordBotToken) return;
