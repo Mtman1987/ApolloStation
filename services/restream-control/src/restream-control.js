@@ -325,9 +325,14 @@ function createRestreamControl({ chromiumPath: configuredChromiumPath, chromium,
       while (Date.now() < deadline) {
         current = await status();
         if (current.state === 'live') {
-          // Legacy optimizeRestreamController: shrink the held Studio
-          // viewport once live; Restream renders the source server-side.
-          await page?.setViewportSize({ width: 640, height: 360 }).catch(() => {});
+          // Legacy optimizeRestreamController, streamlined: shrink the held
+          // Studio viewport and turn local camera/mic off once live.
+          // Restream renders the browser source server-side; the local
+          // preview is pure cost on the tiny node.
+          await page?.setViewportSize({ width: 320, height: 180 }).catch(() => {});
+          for (const pattern of [/^turn off camera/i, /^stop camera/i, /^mute( microphone)?$/i]) {
+            await maybeConfirm([pattern]).catch(() => {});
+          }
           return { ok: true, action: 'controlled-start', alreadyLive: !startClicked, enteredWith, startedWith, before, after: current };
         }
         if (current.state === 'login_required') {
