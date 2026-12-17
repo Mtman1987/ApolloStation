@@ -95,3 +95,41 @@ test('static lounge scene shell replicates OverlayBay geometry and retry contrac
   assert.ok(script);
   assert.doesNotThrow(() => new Function(script));
 });
+
+test('product-web crossOriginApi lanes pass preflight + CORS for static origins only', async (t) => {
+  const { createProductAppWebServer } = await import('../packages/app-foundation/dist/product-web.js');
+  const app = createProductAppWebServer({
+    descriptor: { appId: 'discord-stream-hub', name: 'DSH', kicker: 'k', tagline: 't', description: 'd', sceneUrl: '/x.webp', sections: [] },
+    port: 0, host: '127.0.0.1',
+    crossOriginApi: {
+      paths: ['/api/discord-stream-hub/lounge/state', '/api/discord-stream-hub/lounge/media/advance'],
+      origins: ['https://spacemountain.live', 'http://spacemountain.live'],
+    },
+    handleApi: (request, response) => { response.writeHead(200, { 'content-type': 'application/json' }); response.end('{}'); return true; },
+  });
+  await app.listen();
+  t.after(() => app.close());
+  const base = 'http://127.0.0.1:' + app.server.address().port;
+
+  const preflight = await fetch(base + '/apps/discord-stream-hub/api/lounge/media/advance', {
+    method: 'OPTIONS',
+    headers: { origin: 'http://spacemountain.live', 'access-control-request-method': 'POST', 'access-control-request-headers': 'content-type' },
+  });
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers.get('access-control-allow-origin'), 'http://spacemountain.live');
+  assert.match(preflight.headers.get('access-control-allow-methods') || '', /POST/);
+  assert.equal(preflight.headers.get('access-control-allow-credentials'), null);
+
+  const state = await fetch(base + '/apps/discord-stream-hub/api/lounge/state?tenant=spacemountainlive', {
+    headers: { origin: 'https://spacemountain.live' },
+  });
+  assert.equal(state.status, 200);
+  assert.equal(state.headers.get('access-control-allow-origin'), 'https://spacemountain.live');
+
+  const stranger = await fetch(base + '/apps/discord-stream-hub/api/lounge/media/advance', {
+    method: 'OPTIONS',
+    headers: { origin: 'https://evil.example', 'access-control-request-method': 'POST', 'access-control-request-headers': 'content-type' },
+  });
+  assert.equal(stranger.status, 403);
+  assert.equal(stranger.headers.get('access-control-allow-origin'), null);
+});
