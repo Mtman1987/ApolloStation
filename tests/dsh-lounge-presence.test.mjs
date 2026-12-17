@@ -255,3 +255,97 @@ test('Discord display names yield Twitch login candidates for the community list
   assert.ok(displayNameLoginCandidates('~   Zinkybaby \u{1F31F}').includes('zinkybaby'));
   assert.deepEqual(displayNameLoginCandidates('ab'), []);
 });
+
+test('creator attribution keeps Discord-handle matches, labeled; seed/streaming win', async (t) => {
+  const path = tempDb(t);
+  const service = new DshLoungePresenceService({
+    databasePath: path, tenantId: 'spacemountainlive', now: () => '2026-12-17T15:00:00.000Z',
+    creatorLogins: ['seedcreator'],
+  });
+  t.after(() => service.close());
+  // Seed the presence cache through the public gateway-shaped payload.
+  const cache = service['cache'];
+  cache.applyGuildCreate({
+    id: '111111111111111111',
+    members: [
+      { user: { id: '222222222222222222', username: 'impakt' } },
+      { user: { id: '333333333333333333', username: 'seedcreator' } },
+      { user: { id: '444444444444444444', username: 'streamerx' } },
+    ],
+    presences: [
+      { user: { id: '222222222222222222' }, status: 'online', activities: [] },
+      { user: { id: '333333333333333333' }, status: 'online', activities: [] },
+      { user: { id: '444444444444444444' }, status: 'online', activities: [{ type: 1, name: 'Twitch', url: 'https://twitch.tv/streamerx' }] },
+    ],
+  });
+  const attribution = service.creatorAttribution();
+  assert.equal(attribution.get('impakt'), 'discord-handle', 'real handle match kept, labeled');
+  assert.equal(attribution.get('seedcreator'), 'seed', 'seed beats handle match');
+  assert.equal(attribution.get('streamerx'), 'streaming', 'streaming URL beats handle match');
+  assert.ok(service.creatorLogins().includes('impakt'));
+});
+
+test('Top5 = real SPMT XP leaderboard when reachable; honest live-viewers fallback otherwise', async (t) => {
+  const path = tempDb(t);
+  const service = new DshLoungePresenceService({
+    databasePath: path, tenantId: 'spacemountainlive', now: () => '2026-12-17T15:00:00.000Z',
+    xpLeaderboard: async () => [
+      { userId: 'u1', displayName: 'Ada', lifetimeXp: 12000, spendableXp: 300, level: 9, rank: 1 },
+      { userId: 'u2', displayName: 'Ben', lifetimeXp: 8000, spendableXp: 100, level: 7, rank: 2 },
+      { userId: 'u3', displayName: 'Zero', lifetimeXp: 0 },
+    ],
+  });
+  t.after(() => service.close());
+  await service.refreshXpTop5(true);
+  const summary = service.summary();
+  assert.equal(summary.top5Source, 'spmt-xp');
+  assert.deepEqual(summary.top5.map((r) => [r.displayName, r.points, r.source]), [
+    ['Ada', 12000, 'spmt-xp'],
+    ['Ben', 8000, 'spmt-xp'],
+  ]);
+  assert.equal(summary.xpLeaderboard.error, null);
+
+  const path2 = tempDb(t);
+  const bare = new DshLoungePresenceService({ databasePath: path2, tenantId: 'spacemountainlive', now: () => '2026-12-17T15:00:00.000Z' });
+  t.after(() => bare.close());
+  const bareSummary = bare.summary();
+  assert.equal(bareSummary.top5Source, 'live-viewers');
+  assert.deepEqual(bareSummary.top5, []);
+});
+
+test('ChatTag stats honest: null IT without tag provider, real IT with one', async (t) => {
+  const path = tempDb(t);
+  const bare = new DshLoungePresenceService({ databasePath: path, tenantId: 'spacemountainlive', now: () => '2026-12-17T15:00:00.000Z' });
+  t.after(() => bare.close());
+  assert.deepEqual(bare.summary().tagStats, {
+    live: 0, online: 0, players: 0, playersSource: 'discord-online',
+    itName: null, itSince: null, itMinutes: null, itSource: 'unavailable',
+  });
+
+  const path2 = tempDb(t);
+  const tagged = new DshLoungePresenceService({
+    databasePath: path2, tenantId: 'spacemountainlive', now: () => '2026-12-17T15:00:00.000Z',
+    tagState: () => ({ itName: 'Ada', itSince: '2026-12-17T14:42:00.000Z', players: 37 }),
+  });
+  t.after(() => tagged.close());
+  const stats = tagged.summary().tagStats;
+  assert.equal(stats.itName, 'Ada');
+  assert.equal(stats.itMinutes, 18);
+  assert.equal(stats.players, 37);
+  assert.equal(stats.playersSource, 'nebula-tag');
+  assert.equal(stats.itSource, 'nebula-tag');
+});
+
+test('chat feed ingress is transport-agnostic (Twitch-ready) and dedupes double delivery', async (t) => {
+  const path = tempDb(t);
+  const service = new DshLoungePresenceService({ databasePath: path, tenantId: 'spacemountainlive', now: () => '2026-12-17T15:00:00.000Z' });
+  t.after(() => service.close());
+  await service.handleIngress({ transport: 'twitch', userId: 't1', displayName: 'TwitchFan', text: 'hello from twitch' });
+  await service.handleIngress({ transport: 'discord', userId: 'd1', displayName: 'DiscordFan', text: '!checkin' });
+  service.recordChatMessage('DiscordFan', '!checkin', 'discord');
+  const feed = service.summary().chatFeed;
+  assert.deepEqual(feed.map((m) => [m.displayName, m.source]), [
+    ['TwitchFan', 'twitch'],
+    ['DiscordFan', 'discord'],
+  ]);
+});
