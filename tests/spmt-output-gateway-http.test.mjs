@@ -186,12 +186,15 @@ test("public output synthesizes the populated 24/7 Lounge scene when no scene is
     assert.match(html, /class="source source-frame"/);
     assert.match(html, /--frame-accent:#21e6ff;--frame-secondary:#7557ff/);
     for (const panel of ["main", "now", "music", "chat", "tag", "creator0", "creator1", "athena"]) {
-      assert.match(html, new RegExp(`/t/spacemountainlive/public/source/lounge-247-${panel}`), panel);
+      assert.match(html, new RegExp(`data-source-id="lounge-247-${panel}"`), panel);
+      assert.match(html, new RegExp(`/apps/discord-stream-hub/overlay/lounge\\?tenant=spacemountainlive&amp;panel=${panel}`), panel);
     }
-    // Child source resolves deterministically and redirects to the Lounge panel.
-    const child = await fetch(`${base}/t/spacemountainlive/public/source/lounge-247-athena`, { redirect: "manual" });
-    assert.equal(child.status, 302);
-    assert.equal(child.headers.get("location"), `${base}/apps/discord-stream-hub/overlay/lounge?tenant=spacemountainlive&panel=athena`);
+    // Child source resolves deterministically to a 200 loader for the panel
+    // (a 302 is stripped by the web overlay proxy; relative URL avoids the
+    // loopback host the proxy forwards).
+    const child = await fetch(`${base}/t/spacemountainlive/public/source/lounge-247-athena`);
+    assert.equal(child.status, 200);
+    assert.match(await child.text(), /panel=athena/);
     const missing = await fetch(`${base}/t/spacemountainlive/public/source/lounge-247-nope`, { redirect: "manual" });
     assert.equal(missing.status, 404);
     // Other tenants keep the empty transparent output; personal never synthesizes.
@@ -262,8 +265,8 @@ test("bare saved 24/7 template (starfield+frame only) merges Lounge panels + Ath
       assert.match(html, new RegExp(`lounge-247-${panel}`), panel);
     }
     assert.deepEqual(registered.sort(), ["lounge-athena", "lounge-chat", "lounge-creator0", "lounge-creator1", "lounge-main", "lounge-music", "lounge-now", "lounge-tag"]);
-    const child = await fetch(`${base}/t/spacemountainlive/public/source/lounge-247-main`, { redirect: "manual" });
-    assert.equal(child.status, 302);
-    assert.match(child.headers.get("location"), /panel=main$/);
+    const child = await fetch(`${base}/t/spacemountainlive/public/source/lounge-247-main`);
+    assert.equal(child.status, 200);
+    assert.match(await child.text(), /panel=main/);
   } finally { await gateway.close(); }
 });
