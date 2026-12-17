@@ -1,14 +1,13 @@
 name: Lounge keeper (Restream auto Go Live)
-# MT automation: persistent background browser holds the Restream Studio
-# session, watches Twitch (Helix app token), clicks Go Live when down.
-# Public repo => free runners; ~5.5h holds chained run-to-run, cron backstop.
+# DEMOTED 2026-12-17: primary autoclicker is the Node 2 restream-control
+# service (legacy Fly-worker mechanism on Hostless). Runner login/WebRTC
+# proved unreliable, so this is a manual fallback only — no schedule, no
+# self-chaining.
 on:
   workflow_dispatch:
     inputs:
       dry_run: { description: "Dry run (login+classify only)", type: boolean, default: false }
       hold_minutes: { description: "Hold minutes", type: string, default: "335" }
-  schedule:
-    - cron: "17 */6 * * *"
 permissions:
   contents: read
   actions: write
@@ -50,7 +49,3 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with: { name: keeper-diagnostic, path: services/restream-control/keeper-unknown.png, if-no-files-found: ignore }
-      - name: Chain next hold (session handoff)
-        if: ${{ always() && !inputs.dry_run }}
-        env: { GH_TOKEN: "${{ github.token }}" }
-        run: gh workflow run lounge-keeper.yml --ref main || true

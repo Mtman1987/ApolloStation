@@ -306,24 +306,24 @@ if (role === "node2") {
     }
     if (restreamDepsReady && restreamChromiumPath) {
       const restreamPort = process.env.RESTREAM_CONTROL_PORT ?? "3018";
+      // Old-way arming (MT, 2026-12-17): the legacy Fly worker ran with
+      // RESTREAM_AUTOMATION_ENABLED=true and the Helix watcher always on.
+      // Provisioned credentials = armed; explicit env still opts out.
+      const automationEnabled = process.env.RESTREAM_AUTOMATION_ENABLED !== "false";
       node2.push(["services/restream-control/src/server.js", {
         PORT: restreamPort,
         HOST: "127.0.0.1",
         RESTREAM_PROFILE_DIR: process.env.RESTREAM_PROFILE_DIR ?? "/tmp/apollo-restream-profile",
         RESTREAM_PROFILE_EPHEMERAL: "1",
         PLAYWRIGHT_EXECUTABLE_PATH: restreamChromiumPath,
-        RESTREAM_AUTOMATION_ENABLED: process.env.RESTREAM_AUTOMATION_ENABLED ?? "false",
-      }]);
-      // Wave 1A: watchdog arms in monitor mode by default — status checks
-      // only, never touching the live Studio session. Active self-healing
-      // requires RESTREAM_WATCHDOG_MODE=active AND
-      // RESTREAM_AUTOMATION_ENABLED=true, both explicit owner steps.
-      const watchdogMode = process.env.RESTREAM_WATCHDOG_MODE === "active" ? "active" : "monitor";
+        RESTREAM_AUTOMATION_ENABLED: automationEnabled ? "true" : "false",
+      }, { restartOnExit: true, nodeArgs: ["--max-old-space-size=256"] }]);
+      const watchdogMode = process.env.RESTREAM_WATCHDOG_MODE === "monitor" || !automationEnabled ? "monitor" : "active";
       node2.push(["services/restream-control/src/watchdog-start.js", {
         RESTREAM_CONTROL_ORIGIN: "http://127.0.0.1:" + restreamPort,
         RESTREAM_WATCHDOG_MODE: watchdogMode,
-      }]);
-      console.info("[restream-control] Lounge broadcast controller and watchdog configured on Node 2 (loopback only; watchdog " + watchdogMode + "; automation " + (process.env.RESTREAM_AUTOMATION_ENABLED === "true" ? "enabled" : "disabled") + ").");
+      }, { restartOnExit: true, nodeArgs: ["--max-old-space-size=64"] }]);
+      console.info("[restream-control] Lounge broadcast controller and watchdog configured on Node 2 (loopback only; watchdog " + watchdogMode + "; automation " + (automationEnabled ? "enabled" : "disabled") + ").");
     } else {
       const reason = !restreamDepsReady ? "service dependencies could not be installed" : "no Chromium executable could be provisioned";
       console.warn("[restream-control] Lounge broadcast controller deferred: " + reason + ".");

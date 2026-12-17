@@ -27,7 +27,14 @@ function writeStatus(status) {
 
 let watchdog = null;
 try {
-  watchdog = createLoungeWatchdog({ origin, credential, mode, onStatus: writeStatus });
+  watchdog = createLoungeWatchdog({
+    origin, credential, mode, onStatus: writeStatus,
+    twitch: {
+      clientId: String(process.env.TWITCH_CLIENT_ID || '').trim(),
+      clientSecret: String(process.env.TWITCH_CLIENT_SECRET || '').trim(),
+      login: String(process.env.STREAM_CONTINUITY_TWITCH_LOGIN || 'spacemountainlive').trim().toLowerCase(),
+    },
+  });
 } catch (error) {
   console.error('[Lounge] Watchdog disabled: ' + (error?.message || String(error)));
   writeStatus({ mode, state: 'disabled', error: String(error?.message || error).slice(0, 200), checkedAt: new Date().toISOString() });
@@ -37,7 +44,7 @@ if (watchdog) {
   writeStatus({ mode, state: 'starting', checkedAt: new Date().toISOString() });
   watchdog.start();
   console.log('[Lounge] Broadcast watchdog running against ' + origin + ' in ' + mode + ' mode (' +
-    (mode === 'active' ? '15s' : '60s') + ' checks, 30s failure backoff).');
+    (mode === 'active' ? '30s Helix' : '60s') + ' checks, 30s failure backoff).');
   process.once('SIGTERM', () => watchdog.stop());
   process.once('SIGINT', () => watchdog.stop());
 } else {

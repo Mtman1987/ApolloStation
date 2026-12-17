@@ -61,8 +61,13 @@ jobs:
           APOLLO_RUNTIME_NODE2_RESTREAM_PASSWORD: ${{ secrets.RESTREAM_PASSWORD }}
           APOLLO_RUNTIME_NODE2_RESTREAM_TOTP_SECRET: ${{ secrets.RESTREAM_TOTP_SECRET }}
           APOLLO_RUNTIME_NODE2_RESTREAM_CONTROL_CREDENTIAL: ${{ secrets.RESTREAM_CONTROL_CREDENTIAL }}
-          APOLLO_RUNTIME_NODE2_RESTREAM_AUTOMATION_ENABLED: ${{ secrets.RESTREAM_AUTOMATION_ENABLED }}
-          APOLLO_RUNTIME_NODE2_RESTREAM_WATCHDOG_MODE: "monitor"
+          APOLLO_RUNTIME_NODE2_RESTREAM_AUTOMATION_ENABLED: "true"
+          APOLLO_RUNTIME_NODE2_RESTREAM_WATCHDOG_MODE: "active"
+          APOLLO_RUNTIME_NODE2_RESTREAM_SESSION_STATE: ${{ secrets.RESTREAM_SESSION_STATE }}
+          # Helix watcher (legacy StreamAutoStart): existing Twitch app
+          # secrets, now also on Node 2 where the watchdog runs.
+          APOLLO_RUNTIME_NODE2_TWITCH_CLIENT_ID: ${{ secrets.TWITCH_CLIENT_ID }}
+          APOLLO_RUNTIME_NODE2_TWITCH_CLIENT_SECRET: ${{ secrets.TWITCH_CLIENT_SECRET }}
           # HearMeOut worker credential: self-provisioned shared secret
           # (generated once, sealed into Actions secrets 2026-12-16), synced
           # to Node 1 (SPMT verifies it) and Node 2 (HearMeOut presents it),

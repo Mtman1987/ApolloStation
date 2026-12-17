@@ -1,5 +1,6 @@
 const { spawn } = require('node:child_process');
 const { mkdir } = require('node:fs/promises');
+const { existsSync } = require('node:fs');
 const { isAbsolute } = require('node:path');
 const { performRestreamLogin, SUBMIT_LABELS } = require('./restream-login');
 
@@ -27,6 +28,9 @@ const START_CONFIRM_LABELS = [
   /^start stream$/i,
   /^start streaming$/i,
 ];
+// Legacy spmt-live xbox-worker.cjs restreamState(): the Studio pre-screen
+// shows "Enter Studio" before the Go Live control exists.
+const ENTER_LABELS = [/^enter studio$/i];
 
 function normalizeLabel(value) {
   return String(value || '').replace(/\s+/g, ' ').trim();
@@ -45,7 +49,8 @@ function allowedRestreamHost(value) {
 
 function createRestreamControl({ chromiumPath, chromium, profileDir, spawnImpl = spawn, login = null }) {
   if (typeof profileDir !== 'string' || !isAbsolute(profileDir)) throw Error('RESTREAM_PROFILE_DIR must be an explicit absolute persistent-volume path');
-  const controlUrl = process.env.RESTREAM_CONTROL_URL || 'https://app.restream.io/channel';
+  // Legacy CLOUD_XBOX_MODES.restream: studio root, not the channel page.
+  const controlUrl = process.env.RESTREAM_CONTROL_URL || process.env.RESTREAM_STUDIO_URL || 'https://studio.restream.io/';
   const loginConfig = login && login.email && login.password ? login : null;
   let display;
   let context;
@@ -77,28 +82,37 @@ function createRestreamControl({ chromiumPath, chromium, profileDir, spawnImpl =
       display = undefined;
 
       await mkdir(profileDir, { recursive: true });
-      display = spawnImpl('Xvfb', ['-displayfd', '3', '-screen', '0', '1280x900x24', '-nolisten', 'tcp', '-ac'], {
-        stdio: ['ignore', 'ignore', 'pipe', 'pipe'],
-      });
-      const displayNumber = await new Promise((resolve, reject) => {
-        let output = '';
-        const timer = setTimeout(() => reject(Error('Restream display did not start')), 8000);
-        display.once('error', () => { clearTimeout(timer); reject(Error('Restream display is unavailable')); });
-        display.stdio[3].on('data', bytes => {
-          output += bytes.toString();
-          if (/^\d+\s*$/.test(output) && output.includes('\n')) {
-            clearTimeout(timer);
-            resolve(output.trim());
-          }
+      // Legacy mechanism (spmt-live xbox-worker startSession + hearmeout-main
+      // worker restream-control ensureBrowser): headed Chromium on Xvfb with
+      // a persistent profile. Hostless's Node image ships no Xvfb and its
+      // provisioned Chromium (@sparticuz) is headless, so use Xvfb when the
+      // binary exists and headless otherwise — same profile, same clicks.
+      const xvfbPath = ['/usr/bin/Xvfb', '/usr/local/bin/Xvfb'].find(candidate => existsSync(candidate));
+      let env = { ...process.env };
+      if (xvfbPath) {
+        display = spawnImpl(xvfbPath, ['-displayfd', '3', '-screen', '0', '1280x720x24', '-nolisten', 'tcp', '-ac'], {
+          stdio: ['ignore', 'ignore', 'pipe', 'pipe'],
         });
-      });
-
-      const env = { ...process.env, DISPLAY: ':' + displayNumber };
+        const displayNumber = await new Promise((resolve, reject) => {
+          let output = '';
+          const timer = setTimeout(() => reject(Error('Restream display did not start')), 8000);
+          display.once('error', () => { clearTimeout(timer); reject(Error('Restream display is unavailable')); });
+          display.stdio[3].on('data', bytes => {
+            output += bytes.toString();
+            if (/^\d+\s*$/.test(output) && output.includes('\n')) {
+              clearTimeout(timer);
+              resolve(output.trim());
+            }
+          });
+        });
+        env = { ...process.env, DISPLAY: ':' + displayNumber };
+      }
       context = await chromium.launchPersistentContext(profileDir, {
         executablePath: chromiumPath,
-        headless: false,
+        headless: !xvfbPath,
         viewport: null,
         env,
+        permissions: ['camera', 'microphone'],
         ignoreDefaultArgs: ['--enable-automation'],
         args: [
           '--no-sandbox',
@@ -106,18 +120,42 @@ function createRestreamControl({ chromiumPath, chromium, profileDir, spawnImpl =
           '--disable-dev-shm-usage',
           '--disable-gpu',
           '--disable-infobars',
-          '--window-size=1280,900',
+          '--no-first-run',
+          '--no-default-browser-check',
+          // Legacy Studio-host flags: fake camera/mic so the WebRTC room
+          // joins without hardware, autoplay for the browser source.
+          '--use-fake-ui-for-media-stream',
+          '--use-fake-device-for-media-stream',
+          '--autoplay-policy=no-user-gesture-required',
+          '--password-store=basic',
+          '--use-gl=swiftshader',
+          '--window-size=1280,720',
           '--force-device-scale-factor=1',
           '--disable-background-timer-throttling',
+          '--disable-backgrounding-occluded-windows',
           '--disable-renderer-backgrounding',
         ],
       });
+      // Lean session persistence across redeploys: if a seeded storageState
+      // is provisioned (RESTREAM_SESSION_STATE, same secret the demoted
+      // runner keeper used), restore its Restream cookies into the fresh
+      // profile. Otherwise the vaulted re-login routine below is the
+      // compensating control, exactly as designed for Hostless.
+      const seed = process.env.RESTREAM_SESSION_STATE?.trim();
+      if (seed) {
+        try {
+          const parsed = JSON.parse(Buffer.from(seed, 'base64').toString('utf8'));
+          const cookies = (Array.isArray(parsed?.cookies) ? parsed.cookies : [])
+            .filter(cookie => /(^|\.)restream\.io$/i.test(String(cookie?.domain || '').replace(/^\./, '')));
+          if (cookies.length) await context.addCookies(cookies);
+        } catch { lastError = 'Restream session seed could not be restored'; }
+      }
       context.on('close', () => {
         lastError ||= 'Restream control browser disconnected';
         page = undefined;
       });
       page = context.pages()[0] || await context.newPage();
-      await page.setViewportSize({ width: 1280, height: 900 });
+      await page.setViewportSize({ width: 1280, height: 720 });
       if (!allowedRestreamHost(page.url())) {
         await page.goto(controlUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
       }
@@ -134,13 +172,13 @@ function createRestreamControl({ chromiumPath, chromium, profileDir, spawnImpl =
     const rows = [];
     for (let frameIndex = 0; frameIndex < targetPage.frames().length; frameIndex++) {
       const frame = targetPage.frames()[frameIndex];
-      const labels = await frame.evaluate(() => Array.from(document.querySelectorAll('button')).map((button, index) => {
+      const labels = await frame.evaluate(() => Array.from(document.querySelectorAll('button,[role="button"]')).map((button, index) => {
         const style = getComputedStyle(button);
         const rect = button.getBoundingClientRect();
         const visible = style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity || '1') > 0 && rect.width > 0 && rect.height > 0 && !button.disabled;
         return visible ? {
           index,
-          label: String(button.textContent || button.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim(),
+          label: String(button.innerText || button.textContent || button.getAttribute('aria-label') || button.getAttribute('title') || '').replace(/\s+/g, ' ').trim(),
         } : null;
       }).filter(Boolean)).catch(() => []);
       for (const row of labels) rows.push({ frameIndex, index: row.index, label: normalizeLabel(row.label) });
@@ -154,7 +192,9 @@ function createRestreamControl({ chromiumPath, chromium, profileDir, spawnImpl =
       || labels.some(label => /^(?:log in|sign in|continue with google)$/i.test(label));
     const start = buttons.filter(row => START_LABELS.some(re => re.test(row.label)));
     const stop = buttons.filter(row => STOP_LABELS.some(re => re.test(row.label)));
+    const enter = buttons.filter(row => ENTER_LABELS.some(re => re.test(row.label)));
     if (login) return { state: 'login_required', start, stop };
+    if (enter.length && !start.length && !stop.length) return { state: 'prestudio', start, stop };
     if (start.length === 1 && stop.length === 0) return { state: 'offline', start, stop };
     if (stop.length === 1 && start.length === 0) return { state: 'live', start, stop };
     if (!start.length && !stop.length) return { state: 'unknown', start, stop };
@@ -204,10 +244,10 @@ function createRestreamControl({ chromiumPath, chromium, profileDir, spawnImpl =
     const match = matches[0];
     const frame = targetPage.frames()[match.frameIndex];
     const clicked = await frame.evaluate(({ index, allowed }) => {
-      const buttons = Array.from(document.querySelectorAll('button'));
+      const buttons = Array.from(document.querySelectorAll('button,[role="button"]'));
       const button = buttons[index];
       if (!button) return false;
-      const label = String(button.textContent || button.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+      const label = String(button.innerText || button.textContent || button.getAttribute('aria-label') || button.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
       if (!allowed.includes(label.toLowerCase())) return false;
       const style = getComputedStyle(button);
       const rect = button.getBoundingClientRect();
@@ -246,24 +286,57 @@ function createRestreamControl({ chromiumPath, chromium, profileDir, spawnImpl =
     if (resetTask) throw Error('Restream reset is already in progress');
     if (startTask) return startTask;
     startTask = (async () => {
+      // Legacy runControlledRestreamStart (spmt-live xbox-worker.cjs):
+      // poll the Studio state for up to 60s — Enter Studio on the
+      // pre-screen, Go Live when ready (one retry), live when the End
+      // Stream control appears. Login is handled by the vaulted routine
+      // once, then the loop continues into the Studio.
       const before = await status();
-      if (before.state !== 'offline') throw Error('Restream start requires a recognized offline state; current state is ' + before.state);
-
-      const startLabel = await clickExactly(START_LABELS);
-      let started = await waitForState('live', 15000);
-      if (started.state !== 'live') {
-        await maybeConfirm(START_CONFIRM_LABELS);
-        started = await waitForState('live', 45000);
+      const deadline = Date.now() + 90000;
+      let enteredWith = null;
+      let startedWith = null;
+      let startClicked = false;
+      let startRetried = false;
+      let loginAttempted = false;
+      let current = before;
+      while (Date.now() < deadline) {
+        current = await status();
+        if (current.state === 'live') {
+          return { ok: true, action: 'controlled-start', alreadyLive: !startClicked, enteredWith, startedWith, before, after: current };
+        }
+        if (current.state === 'login_required') {
+          if (!loginConfig || loginAttempted) throw Error('Restream persistent browser requires login');
+          loginAttempted = true;
+          await login();
+          continue;
+        }
+        if (current.state === 'prestudio') {
+          if (startClicked) throw Error('Restream returned to the pre-studio screen after Go Live was clicked');
+          enteredWith = await clickExactly(ENTER_LABELS);
+          await delay(1500);
+          continue;
+        }
+        if (current.state === 'offline') {
+          if (!startClicked) {
+            startedWith = await clickExactly(START_LABELS);
+            startClicked = true;
+            await delay(3500);
+            continue;
+          }
+          if (!startRetried && Date.now() + 5000 < deadline) {
+            const retry = await maybeConfirm(START_CONFIRM_LABELS);
+            if (retry) { startRetried = true; await delay(3500); continue; }
+          }
+          await delay(1000);
+          continue;
+        }
+        // unknown / ambiguous / error: Studio still loading; keep polling
+        // until the deadline, like the legacy loop.
+        await delay(1000);
       }
-      if (started.state !== 'live') throw Error('Restream did not reach a recognized live state after ' + startLabel);
-
-      return {
-        ok: true,
-        action: 'controlled-start',
-        startedWith: startLabel,
-        before,
-        after: started,
-      };
+      throw Error(startClicked
+        ? 'Restream Go Live was clicked but a live state was not confirmed'
+        : 'Restream Studio did not become ready for a start-only action; current state is ' + current.state);
     })().finally(() => { startTask = undefined; });
     return startTask;
   }
@@ -315,7 +388,7 @@ function createRestreamControl({ chromiumPath, chromium, profileDir, spawnImpl =
   async function login() {
     if (process.env.RESTREAM_AUTOMATION_ENABLED !== 'true') throw Error('Restream automation is disabled');
     if (!loginConfig) throw Error('Restream login credentials are not configured');
-    if (startTask || resetTask) throw Error('Restream control action is already in progress');
+    if (resetTask) throw Error('Restream control action is already in progress');
     if (loginTask) return loginTask;
     loginTask = (async () => {
       const before = await status();
