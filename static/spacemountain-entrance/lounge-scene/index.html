@@ -1,0 +1,137 @@
+<!doctype html>
+<!-- LOUNGE-SCENE-SHELL v1 — static decoupling shell (MT, 2026-12-16).
+     This page is the Restream browser-source URL. It lives on static hosting
+     (GitHub Pages: spacemountain.live/lounge-scene/) so Node 1 folder
+     deploys never restart the Lounge scene: a deploy blips only the state
+     API, panels keep their last state and reconnect on their own.
+     Geometry/sources replicate the OverlayBay 24/7 scene literally
+     (/t/spacemountainlive/public on Node 1, which stays up untouched).
+     Visual/cell fixes are parity work and intentionally NOT done here.
+     Params: ?tenant=spacemountainlive &node=https://apollo-node-1.hostless.app &v=<cache-bust> -->
+<html lang="en" data-lounge-scene-version="1"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>24/7 Channel</title><style>*{box-sizing:border-box}html,body{width:100%;height:100%;margin:0;overflow:hidden;background:#01030d;color-scheme:only light}.source{position:absolute;overflow:hidden;transform:translateZ(0)}.source iframe{background:transparent;color-scheme:only light}.source iframe,.source img,.source video{width:100%;height:100%;border:0;object-fit:contain}.source-frame{pointer-events:none;overflow:visible}.broadcast-frame{position:absolute;inset:0}.broadcast-frame i{position:absolute;border:clamp(2px,.16vw,4px) solid var(--frame-accent);border-radius:clamp(8px,.8vw,18px);background:linear-gradient(165deg,#7557ff2e,#2a10604d);box-shadow:0 0 4px #fff,0 0 12px var(--frame-accent),0 0 28px var(--frame-secondary),inset 0 0 14px var(--frame-accent)}</style></head><body>
+<div class="source" style="left:0%;top:0%;width:100%;height:100%;opacity:1;z-index:0"><video id="starfield" style="object-fit:cover" autoplay muted loop playsinline preload="auto"></video></div>
+<div class="source" data-source-id="lounge-247-main" style="left:2.5%;top:4.5%;width:69.5%;height:67%;opacity:1;z-index:10"><iframe data-panel="main" title="Lounge main" allow="autoplay; microphone; camera" referrerpolicy="no-referrer"></iframe></div>
+<div class="source" data-source-id="lounge-247-now" style="left:75.5%;top:4.5%;width:22%;height:7.5%;opacity:1;z-index:10"><iframe data-panel="now" title="Lounge now" allow="autoplay; microphone; camera" referrerpolicy="no-referrer"></iframe></div>
+<div class="source" data-source-id="lounge-247-music" style="left:75.5%;top:16%;width:22%;height:24%;opacity:1;z-index:10"><iframe data-panel="music" title="Lounge music" allow="autoplay; microphone; camera" referrerpolicy="no-referrer"></iframe></div>
+<div class="source" data-source-id="lounge-247-chat" style="left:75.5%;top:44%;width:22%;height:49%;opacity:1;z-index:10"><iframe data-panel="chat" title="Lounge chat" allow="autoplay; microphone; camera" referrerpolicy="no-referrer"></iframe></div>
+<div class="source" data-source-id="lounge-247-tag" style="left:2.5%;top:76%;width:21%;height:17%;opacity:1;z-index:10"><iframe data-panel="tag" title="Lounge tag" allow="autoplay; microphone; camera" referrerpolicy="no-referrer"></iframe></div>
+<div class="source" data-source-id="lounge-247-creator0" style="left:26.75%;top:76%;width:21%;height:17%;opacity:1;z-index:10"><iframe data-panel="creator0" title="Lounge creator 0" allow="autoplay; microphone; camera" referrerpolicy="no-referrer"></iframe></div>
+<div class="source" data-source-id="lounge-247-creator1" style="left:51%;top:76%;width:21%;height:17%;opacity:1;z-index:10"><iframe data-panel="creator1" title="Lounge creator 1" allow="autoplay; microphone; camera" referrerpolicy="no-referrer"></iframe></div>
+<div class="source" data-source-id="lounge-247-athena" style="left:1%;top:36%;width:16%;height:42%;opacity:1;z-index:15"><iframe data-panel="athena" title="Lounge Athena" allow="autoplay; microphone; camera" referrerpolicy="no-referrer"></iframe></div>
+<div class="source source-frame" style="left:0%;top:0%;width:100%;height:100%;opacity:1;z-index:20;--frame-accent:#21e6ff;--frame-secondary:#7557ff"><div class="broadcast-frame"><i data-slot="main" style="left:2.5%;top:4.5%;width:69.5%;height:67%"></i><i data-slot="alerts" style="left:75.5%;top:4.5%;width:22%;height:7.5%"></i><i data-slot="media" style="left:75.5%;top:16%;width:22%;height:24%"></i><i data-slot="activity" style="left:75.5%;top:44%;width:22%;height:49%"></i><i data-slot="stats" style="left:2.5%;top:76%;width:21%;height:17%"></i><i data-slot="shoutouts" style="left:26.75%;top:76%;width:21%;height:17%"></i><i data-slot="games" style="left:51%;top:76%;width:21%;height:17%"></i></div></div>
+<script>
+(function () {
+  "use strict";
+  var VERSION = "1";
+  var params = new URLSearchParams(location.search);
+  var tenant = (params.get("tenant") || "spacemountainlive").trim();
+  var node = (params.get("node") || "https://apollo-node-1.hostless.app").trim().replace(/\/+$/, "");
+  if (!/^https:\/\/[a-z0-9.-]+(?::\d{1,5})?$/i.test(node)) node = "https://apollo-node-1.hostless.app";
+  var version = (params.get("v") || VERSION).trim();
+
+  function panelUrl(panel, attempt) {
+    return node + "/apps/discord-stream-hub/overlay/lounge?tenant=" + encodeURIComponent(tenant) +
+      "&panel=" + encodeURIComponent(panel) + "&api=" + encodeURIComponent(node) +
+      "&v=" + encodeURIComponent(version) + (attempt ? "&retry=" + attempt : "");
+  }
+  var stateUrl = node + "/apps/discord-stream-hub/api/lounge/state?tenant=" + encodeURIComponent(tenant);
+
+  // Starfield: original asset via CDN (other guy's server carries the bytes),
+  // Node 1 asset as fallback. Once playing, never touched again.
+  var video = document.getElementById("starfield");
+  var starfieldCdn = "https://cdn.jsdelivr.net/gh/Mtman1987/ApolloStation@main/apps/spacemountain-web/assets/overlay-bay/starfield-pingpong.mp4";
+  var starfieldNode = node + "/assets/overlay-bay/starfield-pingpong.mp4";
+  var videoPlaying = false, videoAttempt = 0;
+  video.addEventListener("playing", function () { videoPlaying = true; });
+  video.addEventListener("error", function () {
+    if (videoPlaying) return;
+    videoAttempt += 1;
+    var delay = Math.min(30000, 2000 * Math.pow(2, videoAttempt - 1));
+    setTimeout(function () {
+      if (videoPlaying) return;
+      video.src = (videoAttempt % 2 ? starfieldNode : starfieldCdn);
+      video.load(); video.play().catch(function () {});
+    }, delay);
+  }, true);
+  video.src = starfieldCdn;
+  video.play().catch(function () {});
+
+  // Panel continuity: a cross-origin iframe "load" event also fires for
+  // 404/502 error pages, so load alone cannot prove a panel rendered. The
+  // state probe (CORS-allowlisted for this origin) is the health signal:
+  // a panel that loaded while the API was up is good and is NEVER reloaded
+  // (node deploys blip the API only; the panel keeps last state and its own
+  // poll reconnects). A panel that loaded while the API was down/unknown is
+  // suspect and gets reloaded, with backoff, once the API is back.
+  var apiUp = null; // null = unknown yet
+  var panels = Array.prototype.map.call(document.querySelectorAll("iframe[data-panel]"), function (frame) {
+    var entry = { frame: frame, panel: frame.getAttribute("data-panel"), good: false, started: false, attempts: 0, nextRetryAt: 0 };
+    frame.addEventListener("load", function () {
+      if (!entry.started) return;
+      if (apiUp === true) entry.good = true;
+      else entry.nextRetryAt = Date.now() + Math.min(30000, 2000 * Math.pow(2, entry.attempts));
+    });
+    return entry;
+  });
+
+  function startPanel(entry) {
+    entry.started = true;
+    entry.frame.src = panelUrl(entry.panel, entry.attempts);
+  }
+  function retrySuspects() {
+    if (apiUp !== true) return;
+    var stagger = 0;
+    panels.forEach(function (entry) {
+      if (entry.good || !entry.started || Date.now() < entry.nextRetryAt) return;
+      entry.attempts += 1;
+      entry.nextRetryAt = Date.now() + Math.min(30000, 2000 * Math.pow(2, entry.attempts));
+      var target = entry;
+      setTimeout(function () { if (!target.good) startPanel(target); }, stagger);
+      stagger += 300;
+    });
+  }
+
+  var probeDelay = 2000;
+  function probe() {
+    var controller = ("AbortController" in window) ? new AbortController() : null;
+    var timer = controller ? setTimeout(function () { controller.abort(); }, 4000) : null;
+    fetch(stateUrl, { cache: "no-store", signal: controller ? controller.signal : undefined })
+      .then(function (response) { return response.ok; })
+      .catch(function () { return false; })
+      .then(function (ok) {
+        if (timer) clearTimeout(timer);
+        var wasUp = apiUp;
+        apiUp = ok;
+        if (ok) {
+          probeDelay = 2000;
+          if (wasUp !== true) retrySuspects();
+          setTimeout(probe, 15000);
+        } else {
+          setTimeout(probe, probeDelay);
+          probeDelay = Math.min(30000, probeDelay * 2);
+        }
+      });
+  }
+
+  // Probe before first panel load so "loaded while API up" is meaningful;
+  // never block the scene on it for more than ~3.5s.
+  var started = false;
+  function startAll() {
+    if (started) return;
+    started = true;
+    panels.forEach(startPanel);
+  }
+  setTimeout(startAll, 3500);
+  var firstController = ("AbortController" in window) ? new AbortController() : null;
+  var firstTimer = firstController ? setTimeout(function () { firstController.abort(); }, 3000) : null;
+  fetch(stateUrl, { cache: "no-store", signal: firstController ? firstController.signal : undefined })
+    .then(function (response) { apiUp = response.ok; })
+    .catch(function () { apiUp = false; })
+    .then(function () {
+      if (firstTimer) clearTimeout(firstTimer);
+      startAll();
+      setTimeout(probe, apiUp ? 15000 : 2000);
+    });
+  setInterval(retrySuspects, 5000);
+})();
+</script></body></html>
