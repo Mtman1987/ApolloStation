@@ -5,7 +5,7 @@ import type { StreamWeaverTwitchGrantSourceV1, StreamWeaverTwitchGrantResultV1 }
 export const STREAMWEAVER_TWITCH_COMMAND_SCOPES:Readonly<Record<string,readonly string[]>>=Object.freeze({
   "events:read":[],"events:rewards":["channel:manage:redemptions"],"events:follow":["moderator:read:followers"],"events:subscriptions":["channel:read:subscriptions"],"events:cheer":["bits:read"],"rewards:manage":["channel:manage:redemptions"],"chatters:read":["moderator:read:chatters"],"clips:read":[],"rewards:read":["channel:read:redemptions"],
   "clips:write":["clips:edit"],"followers:read":["moderator:read:followers"],"streams:read":[],
-  "channel:manage":["channel:manage:broadcast"],"shoutouts:manage":["moderator:manage:shoutouts"],"users:read":[],
+  "channel:manage":["channel:manage:broadcast"],"ads:manage":["channel:manage:ads"],"shoutouts:manage":["moderator:manage:shoutouts"],"users:read":[],
 });
 export class SpmtStreamWeaverTwitchGrantSource implements StreamWeaverTwitchGrantSourceV1 {
   constructor(private readonly broker:Pick<SpmtClient,"issueProviderGrant">,private readonly broadcaster:(tenantId:string)=>string|undefined,private readonly allowWrites:boolean){}
