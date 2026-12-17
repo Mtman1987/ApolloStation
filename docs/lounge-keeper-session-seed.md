@@ -73,3 +73,19 @@ runner hits the same block, Go Live stays disabled and the keeper reports
 `studio=unknown`; that would need a residential-IP holder (MT device /
 always-on home browser) instead of a runner. The dry-run dispatch after
 seeding settles this.
+
+
+## One-step seeding (2026-12-17, autoclicker fix)
+
+`scripts/lounge/seed-restream-session.py` takes storageState JSON on **stdin
+only** (never argv/file/chat), keeps only `*.restream.io` cookies/origins,
+sealed-box encrypts, PUTs `RESTREAM_SESSION_STATE`, prints only count/expiry/
+presence. Preferred route needs **no MT export**: a Muse browser task in the
+already-signed-in cloud browser exports its Restream storageState and pipes it
+straight into that script, then dispatches `lounge-keeper.yml` dry_run and
+checks `session-seed present:true` + `studio=offline|live` (not
+`login_required` / `room_blocked` / `go_live_disabled` — keeper now reports
+those distinctly). Restream's public API has no Studio Go-Live endpoint
+(events API schedules/controls encoder events only), so the seeded Studio
+session + autoclicker remains the min-max route; MT fallback is pasting the
+base64 seed into the GitHub secret form himself.
