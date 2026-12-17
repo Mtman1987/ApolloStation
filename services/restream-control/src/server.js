@@ -38,7 +38,7 @@ function createRestreamService({ control, credential, automationEnabled = false 
       return res.json({
         configured: result.configured === true,
         automationEnabled: automationEnabled === true,
-        state: ['offline', 'live', 'login_required', 'unknown', 'ambiguous', 'error'].includes(result.state) ? result.state : 'unknown',
+        state: ['offline', 'live', 'login_required', 'prestudio', 'unknown', 'ambiguous', 'error'].includes(result.state) ? result.state : 'unknown',
         recognized: {
           start: Array.isArray(result.recognized?.start) ? result.recognized.start.slice(0, 4) : [],
           stop: Array.isArray(result.recognized?.stop) ? result.recognized.stop.slice(0, 4) : [],
