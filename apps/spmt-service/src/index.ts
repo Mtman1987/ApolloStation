@@ -16,6 +16,7 @@ import { SpmtAssistantApi } from "./assistant-api.js";
 import { StellarAssistantStore, StellarPrivateAssistant } from "@spmt/stellar-core";
 import { SpmtMediaApi } from "./media-api.js";
 import { streamWeaverWidgetManifests } from "@spmt/streamweaver/dist/overlay-widgets.js";
+import { ensureFirstPartyOverlayWidgets } from "./overlay-widget-registration.js";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { readFileSync } from "node:fs";
@@ -160,7 +161,7 @@ export function createSpmtService(options: SpmtServiceOptions) {
   if (options.hearMeOutWorkerCredential) ensureHearMeOutIdentity(auth, options.hearMeOutWorkerCredential);
   const communityAssistant = options.communityAssistant ?? new StellarCommunityAssistantRuntime(executionJobs, { enabled: Boolean(options.stellarChatEnabled), executionTarget: stellarExecutionTarget, resolveRoute: (input) => resolveStellarRoute(control, executionJobs, input.tenantId, input.routingPreference ?? "automatic", stellarExecutionTarget) });
   const stellarPrivacy = new StellarDataPrivacyService(executionJobs, data, {assistantStore});
-  const operations = new PlatformOperations(auth, authority, control, data, communityAssistant, options.coderRuntime, executionJobs, stellarPrivacy, stellarExecutionTarget);
+  const operations = new PlatformOperations(auth, authority, control, data, communityAssistant, options.coderRuntime, executionJobs, stellarPrivacy, stellarExecutionTarget, (tenantId) => { ensureFirstPartyOverlayWidgets(control, tenantId, publicBaseUrl); });
   const api = new PlatformApiAdapter(operations);
   const publicPersonas=new PublicPersonaApi({path:options.databasePath,auth,authority,control,runtime:communityAssistant,accessToken});
   const socialStreamStore=new CommlinkSocialStreamStore(options.databasePath);

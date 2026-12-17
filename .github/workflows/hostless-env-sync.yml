@@ -6,6 +6,29 @@ on:
         description: node1 or node2
         required: true
         default: node2
+      lounge_eventsub_enabled:
+        description: "Lounge EventSub lane (node1): keep, 1=on, 0=off — see docs/lounge-money-flips.md"
+        type: choice
+        options: [keep, "1", "0"]
+        default: keep
+      lounge_ads_enabled:
+        description: "Lounge commercial breaks (node1): keep, 1=on, 0=off — no-op until ads token lane lands"
+        type: choice
+        options: [keep, "1", "0"]
+        default: keep
+      lounge_streamelements_enabled:
+        description: "Lounge StreamElements tips (node1): keep, 1=on, 0=off — needs STREAMELEMENTS_* secrets"
+        type: choice
+        options: [keep, "1", "0"]
+        default: keep
+      lounge_ads_interval_minutes:
+        description: "Commercial interval minutes (blank = keep; code clamps 5-240)"
+        required: false
+        default: ""
+      lounge_ads_length_seconds:
+        description: "Commercial length seconds (blank = keep; code clamps 30-180)"
+        required: false
+        default: ""
 permissions:
   contents: read
 jobs:
@@ -62,7 +85,9 @@ jobs:
           # until MT OAuth/scopes. TWITCH_EVENTSUB_SECRET is the existing
           # Actions secret (name/status only); no new secret is created.
           APOLLO_RUNTIME_NODE1_TWITCH_EVENTSUB_SECRET: ${{ secrets.TWITCH_EVENTSUB_SECRET }}
-          APOLLO_RUNTIME_NODE1_LOUNGE_EVENTSUB_ENABLED: "0"
+          # One-click flip: keep = empty = ensure-node-app skips the var,
+          # so re-dispatching env sync never resets a lane MT flipped.
+          APOLLO_RUNTIME_NODE1_LOUNGE_EVENTSUB_ENABLED: ${{ inputs.lounge_eventsub_enabled == 'keep' && '' || inputs.lounge_eventsub_enabled }}
           # Lounge live-creator cards / ChatTag LIVE count: Twitch Helix
           # with an APP token (client_credentials) — public stream data,
           # NO user OAuth (OAuth stays chat/bot/ads). Existing Actions
@@ -73,8 +98,19 @@ jobs:
           # populate on Node 1 (trackedLogins was 0 at first verify):
           # MT's own channel; extend comma-separated as creators join.
           APOLLO_RUNTIME_NODE1_LOUNGE_CREATOR_LOGINS: "mtman1987,spacemountainlive,shadow10163,mothermayrien,aryaeragonskyblu,kyouya66,kyouya_66,mamafeisty,thunderdong420,daddy_gandy,madired29,nrdedan,kiwi_legend9151,mrsaltyman"
-          APOLLO_RUNTIME_NODE1_LOUNGE_ADS_ENABLED: "0"
-          APOLLO_RUNTIME_NODE1_LOUNGE_STREAMELEMENTS_ENABLED: "0"
+          APOLLO_RUNTIME_NODE1_LOUNGE_ADS_ENABLED: ${{ inputs.lounge_ads_enabled == 'keep' && '' || inputs.lounge_ads_enabled }}
+          APOLLO_RUNTIME_NODE1_LOUNGE_ADS_INTERVAL_MINUTES: ${{ inputs.lounge_ads_interval_minutes }}
+          APOLLO_RUNTIME_NODE1_LOUNGE_ADS_LENGTH_SECONDS: ${{ inputs.lounge_ads_length_seconds }}
+          # Ads scheduler token lane: synced only if MT provisions these
+          # secrets (static user token expires in hours — durable lane is
+          # the broadcaster OAuth credential; see docs/lounge-money-flips.md).
+          APOLLO_RUNTIME_NODE1_TWITCH_ACCESS_TOKEN: ${{ secrets.TWITCH_ACCESS_TOKEN }}
+          APOLLO_RUNTIME_NODE1_LOUNGE_TWITCH_BROADCASTER_ID: ${{ secrets.LOUNGE_TWITCH_BROADCASTER_ID }}
+          APOLLO_RUNTIME_NODE1_LOUNGE_STREAMELEMENTS_ENABLED: ${{ inputs.lounge_streamelements_enabled == 'keep' && '' || inputs.lounge_streamelements_enabled }}
+          # StreamElements tips: empty until MT adds these Actions secrets;
+          # empty values are skipped by ensure-node-app, never blanked.
+          APOLLO_RUNTIME_NODE1_STREAMELEMENTS_TOKEN: ${{ secrets.STREAMELEMENTS_TOKEN }}
+          APOLLO_RUNTIME_NODE1_STREAMELEMENTS_CHANNEL_ID: ${{ secrets.STREAMELEMENTS_CHANNEL_ID }}
         run: |
           set +e
           node scripts/hostless/ensure-node-app.mjs "${{ inputs.node }}" "${GITHUB_SHA}" > /tmp/sync.log 2>&1
