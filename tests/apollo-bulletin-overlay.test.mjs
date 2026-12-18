@@ -48,7 +48,7 @@ test("Personal Bulletin is created as a Personal Overlay Bay scene using reusabl
 
 test("Bulletin exposes embeddable task components and the task API without a separate dashboard", async () => {
   const directory = await mkdtemp(join(tmpdir(), "apollo-bulletin-test-"));
-  const app = createBulletinServer({ port: 0, statePath: join(directory, "state.json") });
+  const app = createBulletinServer({ port: 0, statePath: join(directory, "state.json"), store: false });
   try {
     const address = await app.listen();
     const origin = "http://127.0.0.1:" + address.port;
@@ -82,7 +82,7 @@ test("Bulletin exposes embeddable task components and the task API without a sep
 
 test("scheduler proof page and simulator destination re-arm interval delivery", async () => {
   const directory = await mkdtemp(join(tmpdir(), "apollo-bulletin-proof-"));
-  const app = createBulletinServer({ port: 0, statePath: join(directory, "state.json") });
+  const app = createBulletinServer({ port: 0, statePath: join(directory, "state.json"), store: false });
   try {
     const address = await app.listen(), origin = "http://127.0.0.1:" + address.port;
     const proof = await fetch(origin + "/widgets/proof");
