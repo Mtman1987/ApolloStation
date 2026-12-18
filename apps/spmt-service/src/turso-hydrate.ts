@@ -23,6 +23,7 @@ type AuthorityLike = {
   getWorkspace(id: string): { tenantId: string; revision: number } | undefined;
   putWorkspace(profile: Record<string, unknown>): void;
   appendXp?(event: { id: string; tenantId: string; userId: string; delta: number; sourceAppId: string; reason: string; idempotencyKey: string; createdAt: string; eventType?: string; metadata?: Record<string, unknown> }): void;
+  appendXpBatch?(events: Array<{ id: string; tenantId: string; userId: string; delta: number; sourceAppId: string; reason: string; idempotencyKey: string; createdAt: string; eventType?: string; metadata?: Record<string, unknown> }>): number;
   getTenant?(id: string): { id: string } | undefined;
   putTenant?(tenant: Record<string, unknown>): void;
   getProviderLink?(provider: string, providerUserId: string): unknown;
@@ -273,6 +274,20 @@ export async function hydrateSpmtFromTurso(options: { authority: AuthorityLike; 
     // guard's narrowing does not reach inside it. Bind it: the store method
     // reads this.db, so an unbound capture would throw on every event.
     const appendXp = options.authority.appendXp.bind(options.authority);
+    const appendXpBatch = options.authority.appendXpBatch?.bind(options.authority);
+    // Batch per page: per-row appendXp prepared 3 statements + journal +
+    // dirty trigger per row and heap-OOMed at ~30k rows under the 384MB
+    // cap every boot (2026-12-18). One prepared insert, one transaction.
+    const pending: Array<Parameters<typeof appendXp>[0]> = [];
+    const flushXp = () => {
+      if (!pending.length) return;
+      if (appendXpBatch) {
+        try { const inserted = appendXpBatch(pending.splice(0)); counters.inserted += inserted; }
+        catch { counters.skipped += pending.length; pending.length = 0; }
+      } else {
+        for (const event of pending.splice(0)) { try { appendXp(event); counters.inserted++; } catch { counters.skipped++; } }
+      }
+    };
     const xpSelect = hasBody ? `SELECT rowid, id, body FROM ${ident(table)}` : `SELECT rowid, id, tenant_id, user_id, delta, idempotency_key FROM ${ident(table)}`;
     const counters = { fetched: 0, inserted: 0, skipped: 0 };
     const onXpRow = (row: HydrateRow) => {
@@ -295,12 +310,14 @@ export async function hydrateSpmtFromTurso(options: { authority: AuthorityLike; 
         event = { id, tenantId: String(row[2] ?? ""), userId: String(row[3] ?? ""), delta: Number(row[4] ?? 0), sourceAppId: "spmt", reason: "imported", idempotencyKey: String(row[5] ?? id), createdAt: now() };
       }
       if (!event.tenantId || !event.userId) { counters.skipped++; return; }
-      try { appendXp(event); counters.inserted++; } catch { counters.skipped++; }
+      pending.push(event);
+      if (pending.length >= HYDRATE_PAGE_SIZE) flushXp();
     };
     // An explicit page size (tests pin the sequential helper's behavior)
     // keeps the plain inline sequential scan.
     if (options.pageSize !== undefined) {
       const remote = await forEachHydratePage(db, xpSelect, table, onXpRow, options.pageSize);
+      flushXp();
       report.tables[table] = { remote, inserted: counters.inserted, skipped: counters.skipped };
       break;
     }
@@ -326,6 +343,7 @@ export async function hydrateSpmtFromTurso(options: { authority: AuthorityLike; 
         entry.inserted = counters.inserted;
         entry.skipped = counters.skipped;
       }, HYDRATE_PAGE_SIZE);
+      flushXp();
       entry.remote = remote;
       entry.inserted = counters.inserted;
       entry.skipped = counters.skipped;
