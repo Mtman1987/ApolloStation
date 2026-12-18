@@ -39,7 +39,7 @@ jobs:
           const rows = Array.isArray(list) ? list : (list.items ?? list.deployments ?? list.data ?? []);
           console.log("deployments:", rows.slice(0, 10).map(x => `${x.id ?? x._id}:${x.status}:${x.createdAt ?? ""}`).join(" | "));
           for (const row of rows.slice(0, 10)) {
-            if (!cancelQueued || !/QUEUED|PENDING/i.test(String(row.status))) continue;
+            if (!cancelQueued || !/STARTED/i.test(String(row.status)) || Date.now() - Date.parse(row.createdAt ?? "") < 600000) continue;
             const id = row.id ?? row._id;
             await call("POST", `${base}/deployments/${id}/cancel`);
             await call("DELETE", `${base}/deployments/${id}`);
