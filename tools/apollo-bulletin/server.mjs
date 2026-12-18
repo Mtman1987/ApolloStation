@@ -154,7 +154,7 @@ export function createBulletinServer({ statePath = process.env.APOLLO_BULLETIN_S
         processed += 1;
         break; // One bounded task per Hostless cron tick.
       }
-    } finally { busy = false; if (source === "hostless-cron") { const completedAt = now(); log("hostless-cron-tick-completed", null, String(processed)); try { await save({ strict: true }); lastCronCompletionPersistedAt = completedAt; } catch (error) { persistenceDegraded = true; console.error("[apollo-bulletin] Cron completion could not be durably recorded:", String(error?.message || error).slice(0, 300)); } } }
+    } finally { if (source === "hostless-cron") { const completedAt = now(); log("hostless-cron-tick-completed", null, String(processed)); try { await save({ strict: true }); lastCronCompletionPersistedAt = completedAt; } catch (error) { persistenceDegraded = true; console.error("[apollo-bulletin] Cron completion could not be durably recorded:", String(error?.message || error).slice(0, 300)); } } busy = false; }
     return { processed, busy: false };
   }
   const server = createServer(async (req, res) => {
