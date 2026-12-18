@@ -247,7 +247,7 @@ if (process.env.HEARMEOUT_ENABLED !== "0") {
     ...(hearMeOutCredentialReady
       ? { HEARMEOUT_SINGLE_BROADCAST: process.env.HEARMEOUT_SINGLE_BROADCAST ?? "1" }
       : { HEARMEOUT_SINGLE_BROADCAST: "" }),
-  }]);
+  }, { restartOnExit: true, nodeArgs: ["--max-old-space-size=160"] }]);
   console.info("[hearmeout] Room and voice web runtime configured on Node 2.");
 } else {
   console.warn("[hearmeout] Web runtime disabled via HEARMEOUT_ENABLED=0.");
@@ -336,16 +336,16 @@ if (role === "node2") {
 }
 
 if (role === "node2" && process.env.HEARMEOUT_XTREAM_BASE_URL && process.env.HEARMEOUT_XTREAM_USERNAME && process.env.HEARMEOUT_XTREAM_PASSWORD) {
-  node2.push(["scripts/hostless/movie-night.mjs", { MOVIE_NIGHT_PORT: process.env.MOVIE_NIGHT_PORT ?? "3204" }]);
+  node2.push(["scripts/hostless/movie-night.mjs", { MOVIE_NIGHT_PORT: process.env.MOVIE_NIGHT_PORT ?? "3204" }, { restartOnExit: true, nodeArgs: ["--max-old-space-size=96"] }]);
   console.info("[movie-night] Movie Night search-and-play configured on Node 2.");
 } else if (role === "node2") {
   console.warn("[movie-night] Movie Night deferred: HEARMEOUT_XTREAM_* secrets are not provisioned.");
 }
 
 node2.push(
-  ["apps/chat-gateway/dist/service-start.js", {}],
-  ["apps/streamweaver/dist/web-server.js", { PORT: process.env.STREAMWEAVER_WEB_PORT ?? "3202", HOST: "127.0.0.1" }],
-  ["scripts/hostless/node2-ingress.mjs", { PORT: hostlessPort || "8000" }],
+  ["apps/chat-gateway/dist/service-start.js", {}, { restartOnExit: true, nodeArgs: ["--max-old-space-size=128"] }],
+  ["apps/streamweaver/dist/web-server.js", { PORT: process.env.STREAMWEAVER_WEB_PORT ?? "3202", HOST: "127.0.0.1" }, { restartOnExit: true, nodeArgs: ["--max-old-space-size=192"] }],
+  ["scripts/hostless/node2-ingress.mjs", { PORT: hostlessPort || "8000" }, { restartOnExit: true, nodeArgs: ["--max-old-space-size=64"] }],
 );
 
 // Derive the public Nebula game server from the same live Twitch connection
@@ -367,7 +367,7 @@ if (nebulaConfigForServer && process.env.NEBULA_ARCADE_PROVIDER_RUNTIME_ENABLED 
       NEBULA_ARCADE_CHANNEL_ID: target.channelId,
       NEBULA_ARCADE_PUBLIC_ORIGIN: process.env.NEBULA_ARCADE_PUBLIC_ORIGIN ?? "https://apollo-node-2.hostless.app",
       NEBULA_ARCADE_RUNTIME_CONFIG_PATH: nebulaConfigForServer.configPath,
-    }]);
+    }, { restartOnExit: true, nodeArgs: ["--max-old-space-size=160"] }]);
     console.info("[nebula-arcade] Public game server configured for " + target.tenantId + " / #" + target.channelId + ".");
   }
 }
@@ -385,7 +385,7 @@ if (role === "node2" && stellarCredential && hasHostedChatProvider) {
     STELLAR_EXECUTION_TARGET: "hosted",
     STELLAR_WORKER_ID: process.env.STELLAR_WORKER_ID ?? "stellar-hostless-node2",
     SPMT_ORIGIN: process.env.SPMT_ORIGIN ?? "https://apollo-node-1.hostless.app",
-  }]);
+  }, { restartOnExit: true, nodeArgs: ["--max-old-space-size=128"] }]);
   console.info("[stellar-core] Hosted worker configured: Venice-first with provider-chain fallback.");
   console.info("[stellar-core] Hosted AI worker enabled on Node 2; provider failover is active.");
 } else if (role === "node2") {
