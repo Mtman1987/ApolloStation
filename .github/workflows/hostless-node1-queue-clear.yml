@@ -1,0 +1,53 @@
+name: Clear stuck Hostless Node 1 deployment queue
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  clear:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+    steps:
+      - name: List deployments, cancel queued, report app state
+        env:
+          HOSTLESS_TOKEN: ${{ secrets.HOSTLESS_NODE1_TOKEN }}
+        run: |
+          node --input-type=module <<'NODE' | tee /tmp/queue-clear.txt
+          const base = "https://api.hostless.cloud/v1/apps/apollo-node-1";
+          const headers = { Authorization: process.env.HOSTLESS_TOKEN, Accept: "application/json" };
+          const call = async (method, url) => {
+            try {
+              const r = await fetch(url, { method, headers });
+              const text = (await r.text()).slice(0, 400);
+              console.log(method, url.replace(base, ""), r.status, text.replace(/\s+/g, " ").slice(0, 200));
+              return { status: r.status, text };
+            } catch (e) { console.log(method, url, "ERR", String(e).slice(0, 160)); return {}; }
+          };
+          const list = await (await fetch(base + "/deployments", { headers })).json().catch(() => ({}));
+          const rows = Array.isArray(list) ? list : (list.items ?? list.deployments ?? list.data ?? []);
+          console.log("deployments:", rows.slice(0, 10).map(x => `${x.id ?? x._id}:${x.status}:${x.createdAt ?? ""}`).join(" | "));
+          for (const row of rows.slice(0, 10)) {
+            if (!/QUEUED|PENDING|STARTED/i.test(String(row.status))) continue;
+            const id = row.id ?? row._id;
+            await call("POST", `${base}/deployments/${id}/cancel`);
+            await call("DELETE", `${base}/deployments/${id}`);
+          }
+          const app = await (await fetch(base, { headers })).json().catch(() => ({}));
+          const a = app.app ?? app;
+          console.log("app:", JSON.stringify({ status: a.status, pendingDeployment: a.pendingDeployment, autoDeployOnPush: a.autoDeployOnPush, webProcess: a.webProcess }));
+          const after = await (await fetch(base + "/deployments", { headers })).json().catch(() => ({}));
+          const rows2 = Array.isArray(after) ? after : (after.items ?? after.deployments ?? after.data ?? []);
+          console.log("after:", rows2.slice(0, 10).map(x => `${x.id ?? x._id}:${x.status}`).join(" | "));
+          NODE
+      - name: Publish to diagnostics inbox
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          { echo "## Node 1 queue clear — run ${{ github.run_id }}"; echo '```text'; cat /tmp/queue-clear.txt; echo '```'; } > /tmp/comment.md
+          gh issue comment 775 --repo "${{ github.repository }}" --body-file /tmp/comment.md || true
