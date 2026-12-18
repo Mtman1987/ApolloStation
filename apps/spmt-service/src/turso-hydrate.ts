@@ -64,7 +64,11 @@ const ident = (value: string) => '"' + value.replaceAll('"', '""') + '"';
 // A cursor page is an index range scan of one page, at any depth. Callers
 // pass a select whose first column is rowid; the helper consumes it as the
 // cursor and hands the full row through.
-const HYDRATE_PAGE_SIZE = 500; // lean: small pages + yield between them; spmt-service heap-OOM looped at 2000-row pages under its 384MB cap (2026-12-16)
+const HYDRATE_PAGE_SIZE = 250; // lean: small pages + yield between them; spmt-service heap-OOM looped at 2000-row pages under its 384MB cap (2026-12-16), and again at ~30k rows/boot 2026-12-18 even batched
+// Chunked fill: pause + GC every 5k rows so per-page allocations are
+// collected instead of accumulating to the heap limit mid-scan.
+const HYDRATE_CHUNK_PAGES = 20;
+const HYDRATE_CHUNK_PAUSE_MS = 5_000;
 // The XP ledger is the one huge scan (182,648 promoted rows), and it is no
 // longer a boot gate. Run inline, the scan kept losing to Hostless's
 // ~15-minute retirement of unready containers: per-request Turso latency
@@ -130,6 +134,11 @@ async function forEachHydratePage(db: TursoHttpAdapter, select: string, label: s
     // few pages and once at the end.
     if (pages % HYDRATE_PROGRESS_EVERY_PAGES === 0) {
       console.log(`[spmt] turso hydrate progress table=${label} pages=${pages} rows=${total} elapsedMs=${Date.now() - started}`);
+    }
+    if (pages % HYDRATE_CHUNK_PAGES === 0) {
+      (globalThis as { gc?: () => void }).gc?.();
+      await new Promise((resolve) => setTimeout(resolve, HYDRATE_CHUNK_PAUSE_MS));
+      (globalThis as { gc?: () => void }).gc?.();
     }
     if (page.rows.length < pageSize) break;
     if (range && lastRowid !== null && lastRowid >= range.through) break;
