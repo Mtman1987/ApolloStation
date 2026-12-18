@@ -148,6 +148,12 @@ test("Hostless cron endpoint is authenticated and wakes one due task per tick", 
   try {
     const address = await app.listen();
     const endpoint = "http://127.0.0.1:" + address.port + "/api/cron/tick";
+    const readinessUrl = "http://127.0.0.1:" + address.port + "/health/ready";
+    const beforeCompletion = await fetch(readinessUrl);
+    assert.equal(beforeCompletion.status, 503, "cron mode must not be ready before a persisted completion exists");
+    const beforeBody = await beforeCompletion.json();
+    assert.equal(beforeBody.cronRequired, true);
+    assert.equal(beforeBody.lastCronCompletionAt, null);
     const denied = await fetch(endpoint, { method: "POST", headers: { authorization: "Bearer wrong" } });
     assert.equal(denied.status, 401);
     await denied.text();
@@ -160,6 +166,10 @@ test("Hostless cron endpoint is authenticated and wakes one due task per tick", 
     const firstActivity = await (await fetch("http://127.0.0.1:" + address.port + "/api/tasks")).json();
     assert.ok(firstActivity.activity.some(item => item.event === "hostless-cron-tick-started"));
     assert.ok(firstActivity.activity.some(item => item.event === "hostless-cron-tick-completed"));
+    const afterCompletion = await fetch(readinessUrl);
+    assert.equal(afterCompletion.status, 200, "readiness becomes green only after completion is durably saved");
+    const afterBody = await afterCompletion.json();
+    assert.ok(Number.isFinite(afterBody.lastCronCompletionAt));
     let secondBody;
     for (let attempt = 0; attempt < 30; attempt++) {
       const second = await fetch(endpoint, { method: "POST", headers: { authorization: "Bearer cron-test-token" } });
