@@ -44,7 +44,7 @@ test('status is sanitized and omits browser URL, title and profile path', async 
   assert.equal(response.status, 200);
   assert.deepEqual(body, {
     configured: true, automationEnabled: false, state: 'login_required',
-    recognized: { start: [], stop: [] }, error: null,
+    recognized: { start: [], stop: [] }, optimization: null, error: null,
   });
   assert.equal(JSON.stringify(body).includes('/secret/profile'), false);
   assert.equal(JSON.stringify(body).includes('token=secret'), false);
@@ -157,4 +157,88 @@ test('browser controller launches a persistent Playwright context and stays on R
   assert.equal(typeof launch[2].headless, 'boolean'); // headed on Xvfb when present, headless on Hostless
   assert.deepEqual(launch[2].viewport, null);
   await control.close();
+});
+
+test('legacy idle-media cleanup only detaches proven-idle tracks', () => {
+  const { MEDIA_OBSERVER, IDLE_MEDIA_CLEANUP, OPTIMIZE_INTERVAL_MS } = require('../src/restream-control');
+  // Observer wraps, never replaces behavior: originals still run.
+  assert.match(MEDIA_OBSERVER, /__spmtControllerMedia/);
+  assert.match(MEDIA_OBSERVER, /getUserMedia/);
+  assert.match(MEDIA_OBSERVER, /RTCPeerConnection/);
+  assert.match(MEDIA_OBSERVER, /AudioContext/);
+  // Track replacement with the legacy safety guards intact: disconnected
+  // 1280x720 canvas, static + uniform grey proof, replaceTrack(null)
+  // before stop; receivers/contexts quieted only with no outgoing audio.
+  assert.match(IDLE_MEDIA_CLEANUP, /replaceTrack\(null\)/);
+  assert.match(IDLE_MEDIA_CLEANUP, /canvas\.isConnected/);
+  assert.match(IDLE_MEDIA_CLEANUP, /settings\.width !== 1280/);
+  assert.match(IDLE_MEDIA_CLEANUP, /uniform \/ \(last\.length \/ 4\) < 0\.9/);
+  assert.match(IDLE_MEDIA_CLEANUP, /activeOutgoingAudio === 0/);
+  assert.match(IDLE_MEDIA_CLEANUP, /fake\|dummy/);
+  assert.equal(OPTIMIZE_INTERVAL_MS, 60000);
+});
+
+test('verified-live start installs the observer and shrinks the hold', async t => {
+  const { createRestreamControl } = require('../src/restream-control');
+  const { mkdtemp, rm } = require('node:fs/promises');
+  const { tmpdir } = require('node:os');
+  const { join } = require('node:path');
+  const profileDir = await mkdtemp(join(tmpdir(), 'apollo-restream-hold-'));
+  t.after(() => rm(profileDir, { recursive: true, force: true }));
+  const previous = process.env.RESTREAM_AUTOMATION_ENABLED;
+  process.env.RESTREAM_AUTOMATION_ENABLED = 'true';
+  t.after(() => { if (previous === undefined) delete process.env.RESTREAM_AUTOMATION_ENABLED; else process.env.RESTREAM_AUTOMATION_ENABLED = previous; });
+  const calls = [];
+  let currentUrl = 'about:blank';
+  const page = {
+    isClosed: () => false,
+    url: () => currentUrl,
+    goto: async url => { currentUrl = url; },
+    setViewportSize: async size => calls.push(['viewport', size]),
+    frames: () => [{ evaluate: async () => [{ index: 0, label: 'End Stream' }] }],
+    evaluate: async source => {
+      calls.push(['evaluate', String(source).includes('replaceTrack(null)')]);
+      return { observerActive: true, cameraDisabled: true, microphoneMuted: true, fakeTracksStopped: 2, greyCanvasesStopped: 1, detachedEndedAudioSenders: 1, localAudioReceiversDisabled: 1, suspendedAudioContexts: 1, activeOutgoingAudio: 0, outgoingLiveVideoTracks: 0 };
+    },
+    title: async () => 'Restream Studio',
+  };
+  const context = {
+    pages: () => [page],
+    newPage: async () => page,
+    addInitScript: async script => calls.push(['initScript', script.content.includes('__spmtControllerMedia')]),
+    on: () => {},
+    close: async () => {},
+  };
+  const chromium = { launchPersistentContext: async () => context };
+  const { EventEmitter } = require('node:events');
+  const spawnImpl = () => {
+    const display = new EventEmitter();
+    display.pid = 123; display.exitCode = null; display.signalCode = null;
+    display.stdio = [null, null, new EventEmitter(), new EventEmitter()];
+    display.kill = () => { display.exitCode = 0; display.emit('close'); };
+    setImmediate(() => display.stdio[3].emit('data', Buffer.from('99\n')));
+    return display;
+  };
+  const control = createRestreamControl({ chromiumPath: process.execPath, chromium, profileDir, spawnImpl });
+  const result = await control.controlledStart();
+  assert.equal(result.ok, true);
+  assert.equal(result.alreadyLive, true);
+  assert.equal(result.optimization.idleMediaCleanup.greyCanvasesStopped, 1);
+  assert.deepEqual(calls.filter(call => call[0] === 'initScript'), [['initScript', true]]);
+  assert.deepEqual(calls.filter(call => call[0] === 'evaluate'), [['evaluate', true]]);
+  assert.ok(calls.some(call => call[0] === 'viewport' && call[1].width === 320 && call[1].height === 180));
+  const status = await control.status();
+  assert.equal(status.optimization.idleMediaCleanup.fakeTracksStopped, 2);
+  await control.close();
+});
+
+test('Node 2 arming is monitor by default and active only when explicit', async () => {
+  const { readFile } = require('node:fs/promises');
+  const { join } = require('node:path');
+  const root = join(__dirname, '..', '..', '..');
+  const startNode = await readFile(join(root, 'scripts/hostless/start-node.mjs'), 'utf8');
+  assert.match(startNode, /RESTREAM_WATCHDOG_MODE === "active" && process\.env\.RESTREAM_AUTOMATION_ENABLED === "true"/);
+  assert.doesNotMatch(startNode, /RESTREAM_AUTOMATION_ENABLED !== "false"/);
+  const envSync = await readFile(join(root, '.github/workflows/hostless-env-sync.yml'), 'utf8');
+  assert.match(envSync, /restream_watchdog_mode:[\s\S]*?default: monitor/);
 });
