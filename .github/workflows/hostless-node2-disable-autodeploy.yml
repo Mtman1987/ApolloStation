@@ -1,4 +1,4 @@
-name: Disable Hostless automatic Node 2 deployments
+name: Disable Hostless automatic deployments; pin Node 1+2 resources 0.49/896
 
 on:
   push:
@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     environment: production
     steps:
-      - name: Disable automatic Git push deployments for Node 1 without redeploying it
+      - name: Disable Node 1 auto-deploy and pin 0.49 vCPU / 896 MB (mirror Node 2 fix #774)
         env:
           HOSTLESS_TOKEN: ${{ secrets.HOSTLESS_NODE1_TOKEN }}
         run: |
@@ -30,7 +30,7 @@ jobs:
             -H "Authorization: $HOSTLESS_TOKEN" \
             -H "Accept: application/json" \
             -H "Content-Type: application/json" \
-            --data '{"autoDeployOnPush":false}' \
+            --data '{"autoDeployOnPush":false,"webProcess":{"command":"node scripts/hostless/start-node.mjs","minCpu":0.01,"maxCpu":0.49,"minMemory":128,"maxMemory":896,"minReplicas":1,"maxReplicas":1}}' \
             -o /tmp/hostless-node1-update.json
           curl -fsS "$API" \
             -H "Authorization: $HOSTLESS_TOKEN" \
@@ -40,12 +40,12 @@ jobs:
           import fs from "node:fs";
           const d = JSON.parse(fs.readFileSync("/tmp/hostless-node1-app.json", "utf8"));
           const a = d.app ?? d;
-          if (a.autoDeployOnPush !== false) {
-            console.error("Node 1 auto-deploy disable or running-state verification failed.");
-            console.error(JSON.stringify({ status: a.status, autoDeployOnPush: a.autoDeployOnPush }));
+          console.log(JSON.stringify({ status: a.status, autoDeployOnPush: a.autoDeployOnPush, webProcess: a.webProcess }));
+          if (a.autoDeployOnPush !== false || a.webProcess?.command !== "node scripts/hostless/start-node.mjs" || a.webProcess?.maxCpu !== 0.49 || a.webProcess?.maxMemory !== 896) {
+            console.error("Node 1 auto-deploy/resource verification failed.");
             process.exit(1);
           }
-          console.log(`Verified: Node 1 autoDeployOnPush=false (status=${a.status}); no redeploy requested.`);
+          console.log(`Verified: Node 1 autoDeployOnPush=false maxCpu=${a.webProcess.maxCpu} maxMemory=${a.webProcess.maxMemory} (status=${a.status}).`);
           NODE
 
       - name: Disable automatic Git push deployments for Node 2

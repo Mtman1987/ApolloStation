@@ -1,21 +1,17 @@
 name: Apollo recovery deploy — Node 1 (owner access)
 
 on:
-  # Node 1-only recovery deploy. This path-scoped push trigger redeploys only
-  # Node 1 when this workflow is corrected; Node 2 remains independent.
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/apollo-recovery-node1.yml'
-      - 'scripts/hostless/**'
+  # Manual-only recovery. The push trigger raced the gated folder deploy
+  # (two Node 1 deploys of the same SHA, 2026-12-18) and flapped SPMT;
+  # production pushes deploy via the two-node release folder deploy only.
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: apollo-recovery-node1
-  cancel-in-progress: true
+  group: apollo-hostless-folder-deploy
+  cancel-in-progress: false
 
 jobs:
   deploy-node1:
