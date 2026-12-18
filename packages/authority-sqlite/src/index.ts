@@ -156,7 +156,7 @@ export class SqliteAuthorityStore implements AuthorityStore, AuthStore, ControlS
       CREATE TABLE IF NOT EXISTS usage_events(tenant_id TEXT NOT NULL, user_id TEXT NOT NULL, idempotency_key TEXT NOT NULL, period TEXT NOT NULL, resource TEXT NOT NULL, execution_target TEXT NOT NULL, delta INTEGER NOT NULL, occurred_at TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(tenant_id, idempotency_key)) STRICT;
       CREATE TABLE IF NOT EXISTS authority_journal(sequence INTEGER PRIMARY KEY AUTOINCREMENT, epoch INTEGER NOT NULL, kind TEXT NOT NULL, tenant_id TEXT, record_id TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL) STRICT;
       CREATE INDEX IF NOT EXISTS xp_events_tenant_user ON xp_events(tenant_id, user_id);
-      CREATE INDEX IF NOT EXISTS platform_events_tenant ON platform_events(tenant_id, rowid);
+      CREATE INDEX IF NOT EXISTS platform_events_tenant ON platform_events(tenant_id);
     `);
     const usageColumns = this.db.prepare("PRAGMA table_info(usage_events)").all() as Array<{ name?: string }>;
     if (!usageColumns.some((column) => column.name === "user_id")) this.db.exec("ALTER TABLE usage_events ADD COLUMN user_id TEXT NOT NULL DEFAULT 'legacy-tenant'");
