@@ -21,7 +21,7 @@ test("hosted browser accepts only an exact live ChatGPT conversation URL", () =>
 
 test("Bulletin requires the exact conversation URL for real ChatGPT tasks", async () => {
   const directory = await mkdtemp(join(tmpdir(), "apollo-bulletin-hosted-"));
-  const app = createBulletinServer({ statePath: join(directory, "state.json"), port: 0 });
+  const app = createBulletinServer({ statePath: join(directory, "state.json"), port: 0, store: false });
   try {
     const address = await app.listen();
     const origin = "http://127.0.0.1:" + address.port;
@@ -51,7 +51,7 @@ test("ChatGPT work continuation is bounded and persisted before the next schedul
   const directory = await mkdtemp(join(tmpdir(), "apollo-bulletin-continuation-"));
   const statePath = join(directory, "state.json");
   const app = createBulletinServer({
-    statePath, port: 0,
+    statePath, port: 0, store: false,
     dispatch: async () => ({ submitted: true, receipt: { reply: "Partial progress. I updated the checkpoint." }, reason: "test response" }),
   });
   try {
@@ -273,7 +273,7 @@ test("Bulletin Stop is terminal and Hostless mode rejects sub-minute task schedu
   const priorCron = process.env.APOLLO_BULLETIN_USE_HOSTLESS_CRON;
   process.env.APOLLO_BULLETIN_USE_HOSTLESS_CRON = "1";
   const directory = await mkdtemp(join(tmpdir(), "apollo-bulletin-stop-"));
-  const app = createBulletinServer({ statePath: join(directory, "state.json"), port: 0 });
+  const app = createBulletinServer({ statePath: join(directory, "state.json"), port: 0, store: false });
   try {
     const address = await app.listen();
     const origin = "http://127.0.0.1:" + address.port;
