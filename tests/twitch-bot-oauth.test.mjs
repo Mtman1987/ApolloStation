@@ -70,7 +70,7 @@ test('pinned bot deployment roles validate identities and uniqueness',()=>{
 test('broadcaster consent provides command grants without replacing its chat bot',async()=>fixture(async f=>{
  const {STREAMWEAVER_TWITCH_COMMAND_SCOPES}=await import('../apps/streamweaver/dist/index.js');
  assert.equal(result(await f.callback(await f.begin())).get('botConnected'),'1');
- const p=await f.begin('owner',{role:'broadcaster',login:''});assert.ok(p.target.searchParams.get('scope').includes('channel:manage:redemptions'));
+ const p=await f.begin('owner',{role:'broadcaster',login:''});for(const scope of ['channel:manage:redemptions','channel:manage:ads','channel:read:ads','bits:read','channel:read:subscriptions','moderator:read:followers'])assert.ok(p.target.searchParams.get('scope').split(' ').includes(scope),scope);
  f.setIdentity({user_id:'100',login:'broadcaster',scopes:[...new Set(Object.values(STREAMWEAVER_TWITCH_COMMAND_SCOPES).flat())]});assert.equal(result(await f.callback(p)).get('botConnected'),'1');
  const stored=f.service.providerCredentials.get('a','twitch','100');assert.ok(stored.allowedCapabilities.includes('rewards:manage'));assert.ok(!stored.allowedCapabilities.includes('provider-chat'));
  const {SpmtClient}=await import('../packages/sdk/dist/index.js');const token=f.service.auth.issueServiceAccess('chat-gateway',f.gatewayCredential).accessToken,client=new SpmtClient({baseUrl:f.base,appId:'chat-gateway',getAccessToken:()=>token});
