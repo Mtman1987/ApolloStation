@@ -354,7 +354,7 @@ test("Pause during an in-flight ChatGPT cycle resumes with a continuation, not t
   let releaseFirst;
   const prompts = [];
   const app = createBulletinServer({
-    statePath, port: 0,
+    statePath, port: 0, store: false,
     dispatch: async task => {
       prompts.push(task.prompt);
       if (prompts.length === 1) return new Promise(resolve => { releaseFirst = () => resolve({ submitted: true, receipt: { reply: "Partial work; checkpoint updated." }, reason: "first cycle" }); });
@@ -422,7 +422,7 @@ test("completed ChatGPT recurring occurrences re-arm the schedule with a fresh c
   const directory = await mkdtemp(join(tmpdir(), "apollo-bulletin-recurrence-"));
   const statePath = join(directory, "state.json");
   const app = createBulletinServer({
-    statePath, port: 0,
+    statePath, port: 0, store: false,
     dispatch: async task => ({ submitted: true, receipt: { reply: "Occurrence complete.\n" + task.completionMarker }, reason: "completion" }),
   });
   try {
@@ -448,7 +448,7 @@ test("completed ChatGPT recurring occurrences re-arm the schedule with a fresh c
 
 test("task API sanitizes internal prompt and review tokens and rejects oversized JSON bodies", async () => {
   const directory = await mkdtemp(join(tmpdir(), "apollo-bulletin-api-guard-"));
-  const app = createBulletinServer({ statePath: join(directory,"state.json"), port:0 });
+  const app = createBulletinServer({ statePath: join(directory,"state.json"), port:0, store:false });
   try {
     const address=await app.listen(),origin="http://127.0.0.1:"+address.port;
     const created=await fetch(origin+"/api/tasks",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({name:"Sanitize",prompt:"Private prompt",destination:"test-simulator",scheduleType:"manual"})});
