@@ -69,7 +69,7 @@ export function shellRedirectAppId(path, searchParams, accept) {
   return match[1];
 }
 
-export function createNode2Ingress({ streamweaverPort = 3202, nebulaPort = 3100, hearMeOutPort = 3203, movieNightPort = 3204, spmtOrigin = process.env.SPMT_ORIGIN || 'https://apollo-node-1.hostless.app', shellOrigin = process.env.APOLLO_SHELL_ORIGIN || 'https://apollo-node-1.hostless.app' } = {}) {
+export function createNode2Ingress({ streamweaverPort = 3202, nebulaPort = 3100, hearMeOutPort = 3203, movieNightPort = 3204, healthUpstreamTimeoutMs = 10000, spmtOrigin = process.env.SPMT_ORIGIN || 'https://apollo-node-1.hostless.app', shellOrigin = process.env.APOLLO_SHELL_ORIGIN || 'https://apollo-node-1.hostless.app' } = {}) {
   const server = createServer((req, res) => {
     const url = new URL(req.url || '/', 'http://localhost');
     const shellAppId = (req.method === 'GET' || req.method === 'HEAD') ? shellRedirectAppId(url.pathname, url.searchParams, req.headers.accept) : null;
@@ -111,12 +111,22 @@ export function createNode2Ingress({ streamweaverPort = 3202, nebulaPort = 3100,
       res.writeHead(reply.statusCode || 502, reply.headers);
       reply.pipe(res);
     });
+    const appId = hearMeOut ? 'hearmeout' : movieNight ? 'movie-night' : nebula ? 'nebula-arcade' : 'streamweaver';
     upstream.on('error', () => {
       if (!res.headersSent) {
         res.writeHead(503, { 'content-type': 'application/json', 'cache-control': 'no-store' });
-        res.end(JSON.stringify({ error: 'app_unavailable', appId: hearMeOut ? 'hearmeout' : movieNight ? 'movie-night' : nebula ? 'nebula-arcade' : 'streamweaver' }));
+        res.end(JSON.stringify({ error: 'app_unavailable', appId }));
       } else res.destroy();
     });
+    if (url.pathname.startsWith('/health/')) {
+      upstream.setTimeout(healthUpstreamTimeoutMs, () => {
+        upstream.destroy();
+        if (!res.headersSent) {
+          res.writeHead(503, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+          res.end(JSON.stringify({ error: 'app_unavailable', appId, detail: 'health upstream timeout' }));
+        } else res.destroy();
+      });
+    }
     req.on('aborted', () => upstream.destroy());
     req.pipe(upstream);
   });
