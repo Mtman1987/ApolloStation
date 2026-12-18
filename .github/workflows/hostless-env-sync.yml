@@ -10,7 +10,7 @@ on:
         description: "Lounge autoclicker watchdog (node2): active or monitor"
         type: choice
         options: [active, monitor]
-        default: active
+        default: monitor
       lounge_eventsub_enabled:
         description: "Lounge EventSub lane (node1): keep, 1=on, 0=off — see docs/lounge-money-flips.md"
         type: choice
