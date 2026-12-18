@@ -273,17 +273,23 @@ if (role === "node2") {
   const armMonitorFallback = (reason) => {
     // Only arm the always-on monitor on a provisioned node (control
     // credential present); unprovisioned boots just record the deferral.
-    if (process.env.RESTREAM_WATCHDOG_MODE === "active" || !process.env.RESTREAM_CONTROL_CREDENTIAL?.trim()) {
-      writeWatchdogStatus({ mode: "active", state: "deferred", reason, checkedAt: new Date().toISOString() });
+    // An explicitly armed active mode that cannot run records a deferral
+    // instead of silently downgrading to monitor.
+    if (restreamArmed || !process.env.RESTREAM_CONTROL_CREDENTIAL?.trim()) {
+      writeWatchdogStatus({ mode: restreamArmed ? "active" : "monitor", state: "deferred", reason, checkedAt: new Date().toISOString() });
       return;
     }
     console.warn("[restream-control] arming browser-free watchdog monitor instead: " + reason);
     node2.push(["scripts/hostless/lounge-watchdog-monitor.mjs", { LOUNGE_WATCHDOG_MONITOR: "1" }, { restartOnExit: true, nodeArgs: ["--max-old-space-size=64"] }]);
   };
-  const restreamArmed = process.env.RESTREAM_AUTOMATION_ENABLED !== "false" && process.env.RESTREAM_WATCHDOG_MODE !== "monitor";
-  const restreamControlCredential = restreamArmed ? process.env.RESTREAM_CONTROL_CREDENTIAL?.trim() : "";
+  // Monitor is the default until the shrunk live hold is proven on Node 2:
+  // the browser service processes exist ONLY when active mode and
+  // automation are both explicitly set. Unset/partial env = browser-free
+  // monitor, never an armed-by-default Chromium on the tiny node.
+  const restreamArmed = process.env.RESTREAM_WATCHDOG_MODE === "active" && process.env.RESTREAM_AUTOMATION_ENABLED === "true";
+  const restreamControlCredential = process.env.RESTREAM_CONTROL_CREDENTIAL?.trim() || "";
   const restreamLoginConfigured = Boolean(process.env.RESTREAM_EMAIL?.trim() && process.env.RESTREAM_PASSWORD);
-  if (restreamControlCredential && restreamControlCredential.length >= 32 && restreamLoginConfigured) {
+  if (restreamArmed && restreamControlCredential.length >= 32 && restreamLoginConfigured) {
     const restreamServiceDir = resolve(root, "services/restream-control");
     let restreamDepsReady = existsSync(resolve(restreamServiceDir, "node_modules/express")) || existsSync(resolve(root, "node_modules/express"));
     if (!restreamDepsReady) {
@@ -303,10 +309,9 @@ if (role === "node2") {
     // the watchdog retries anyway. Empty path = provision on demand.
     if (restreamDepsReady) {
       const restreamPort = process.env.RESTREAM_CONTROL_PORT ?? "3018";
-      // Old-way arming (MT, 2026-12-17): the legacy Fly worker ran with
-      // RESTREAM_AUTOMATION_ENABLED=true and the Helix watcher always on.
-      // Provisioned credentials = armed; explicit env still opts out.
-      const automationEnabled = process.env.RESTREAM_AUTOMATION_ENABLED !== "false";
+      // Reached only on explicit arming (both env switches above): the
+      // legacy Fly worker's always-on shape, opt-in until proven here.
+      const automationEnabled = true;
       node2.push(["services/restream-control/src/server.js", {
         PORT: restreamPort,
         HOST: "127.0.0.1",
@@ -315,7 +320,7 @@ if (role === "node2") {
         PLAYWRIGHT_EXECUTABLE_PATH: restreamChromiumPath,
         RESTREAM_AUTOMATION_ENABLED: automationEnabled ? "true" : "false",
       }, { restartOnExit: true, nodeArgs: ["--max-old-space-size=256"] }]);
-      const watchdogMode = process.env.RESTREAM_WATCHDOG_MODE === "monitor" || !automationEnabled ? "monitor" : "active";
+      const watchdogMode = "active";
       node2.push(["services/restream-control/src/watchdog-start.js", {
         RESTREAM_CONTROL_ORIGIN: "http://127.0.0.1:" + restreamPort,
         RESTREAM_WATCHDOG_MODE: watchdogMode,
@@ -327,7 +332,8 @@ if (role === "node2") {
       armMonitorFallback(reason);
     }
   } else {
-    const reason = !restreamControlCredential ? "RESTREAM_CONTROL_CREDENTIAL not provisioned on Node 2"
+    const reason = !restreamArmed ? "monitor mode (default; active requires RESTREAM_WATCHDOG_MODE=active and RESTREAM_AUTOMATION_ENABLED=true)"
+      : !restreamControlCredential ? "RESTREAM_CONTROL_CREDENTIAL not provisioned on Node 2"
       : restreamControlCredential.length < 32 ? "RESTREAM_CONTROL_CREDENTIAL shorter than 32 characters"
       : "RESTREAM_EMAIL/RESTREAM_PASSWORD not provisioned on Node 2";
     console.warn("[restream-control] Lounge broadcast controller deferred: " + reason + ".");

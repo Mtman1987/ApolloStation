@@ -16,6 +16,29 @@ function secretsMatch(actual, expected) {
   return left.length === right.length && timingSafeEqual(left, right);
 }
 
+function sanitizeOptimization(value) {
+  if (!value || typeof value !== 'object') return null;
+  const cleanup = value.idleMediaCleanup && typeof value.idleMediaCleanup === 'object' ? value.idleMediaCleanup : {};
+  const count = key => {
+    const n = Number(cleanup[key]);
+    return Number.isFinite(n) ? Math.max(0, Math.min(64, Math.trunc(n))) : 0;
+  };
+  return {
+    applied: value.applied === true,
+    at: typeof value.at === 'string' ? value.at.slice(0, 32) : null,
+    observerActive: cleanup.observerActive === true,
+    cameraDisabled: cleanup.cameraDisabled === true,
+    microphoneMuted: cleanup.microphoneMuted === true,
+    fakeTracksStopped: count('fakeTracksStopped'),
+    greyCanvasesStopped: count('greyCanvasesStopped'),
+    detachedEndedAudioSenders: count('detachedEndedAudioSenders'),
+    localAudioReceiversDisabled: count('localAudioReceiversDisabled'),
+    suspendedAudioContexts: count('suspendedAudioContexts'),
+    activeOutgoingAudio: count('activeOutgoingAudio'),
+    outgoingLiveVideoTracks: count('outgoingLiveVideoTracks'),
+  };
+}
+
 function createRestreamService({ control, credential, automationEnabled = false }) {
   if (typeof credential !== 'string' || credential.length < 32) {
     throw new Error('RESTREAM_CONTROL_CREDENTIAL must contain at least 32 characters');
@@ -48,6 +71,9 @@ function createRestreamService({ control, credential, automationEnabled = false 
           start: Array.isArray(result.recognized?.start) ? result.recognized.start.slice(0, 4) : [],
           stop: Array.isArray(result.recognized?.stop) ? result.recognized.stop.slice(0, 4) : [],
         },
+        // Bounded counts only: proof the live hold detached its idle
+        // media, with no page content, labels, or profile data.
+        optimization: sanitizeOptimization(result.optimization),
         error: result.error ? 'Restream browser status is unavailable' : null,
       });
     } catch {
