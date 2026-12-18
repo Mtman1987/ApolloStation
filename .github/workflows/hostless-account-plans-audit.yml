@@ -130,7 +130,7 @@ jobs:
           out += ['[Issue comment excerpts are bounded; the complete sanitized collection is in the workflow artifact.]']
           pathlib.Path('agent-summary.md').write_text('\n'.join(out))
           PY
-          gh issue comment 517 --repo "$REPOSITORY" --body-file agent-summary.md
+          gh issue comment 775 --repo "$REPOSITORY" --body-file agent-summary.md
 
       - name: Upload audit logs
         if: ${{ always() && steps.sanitize.outcome == 'success' }}
