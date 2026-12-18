@@ -280,7 +280,8 @@ if (role === "node2") {
     console.warn("[restream-control] arming browser-free watchdog monitor instead: " + reason);
     node2.push(["scripts/hostless/lounge-watchdog-monitor.mjs", { LOUNGE_WATCHDOG_MONITOR: "1" }, { restartOnExit: true, nodeArgs: ["--max-old-space-size=64"] }]);
   };
-  const restreamControlCredential = process.env.RESTREAM_CONTROL_CREDENTIAL?.trim();
+  const restreamArmed = process.env.RESTREAM_AUTOMATION_ENABLED !== "false" && process.env.RESTREAM_WATCHDOG_MODE !== "monitor";
+  const restreamControlCredential = restreamArmed ? process.env.RESTREAM_CONTROL_CREDENTIAL?.trim() : "";
   const restreamLoginConfigured = Boolean(process.env.RESTREAM_EMAIL?.trim() && process.env.RESTREAM_PASSWORD);
   if (restreamControlCredential && restreamControlCredential.length >= 32 && restreamLoginConfigured) {
     const restreamServiceDir = resolve(root, "services/restream-control");
