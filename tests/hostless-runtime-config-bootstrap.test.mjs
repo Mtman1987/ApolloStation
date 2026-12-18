@@ -1,21 +1,23 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { resolveNebulaServerTarget } from "../scripts/hostless/nebula-runtime-config.mjs";
 import { optionalWorkerEnabled } from "../scripts/hostless/worker-flags.mjs";
 
 const entry = new URL("../scripts/hostless/start-node.mjs", import.meta.url);
 
-test("Hostless bootstrap starts Nebula with an empty connection registry before OAuth provisioning", () => {
+test("Hostless bootstrap starts Nebula with an empty connection registry before OAuth provisioning", async () => {
   const directory = mkdtempSync(join(tmpdir(), "apollo-runtime-config-"));
   try {
     const dshPath = join(directory, "dsh", "runtime.json");
     const nebulaPath = join(directory, "nebula", "runtime.json");
-    const result = spawnSync(process.execPath, [entry.pathname], {
-      encoding: "utf8",
+    // The supervisor is long-running by design: every Node 2 service restarts
+    // on exit instead of stopping the node, so this test must terminate it
+    // explicitly once the bootstrap config files are written.
+    const child = spawn(process.execPath, [entry.pathname], {
       env: {
         ...process.env,
         APOLLO_NODE_ROLE: "node2",
@@ -24,9 +26,25 @@ test("Hostless bootstrap starts Nebula with an empty connection registry before 
         NEBULA_ARCADE_RUNTIME_CONFIG_PATH: nebulaPath,
         NEBULA_ARCADE_PROVIDER_RUNTIME_ENABLED: "1",
       },
+      stdio: ["ignore", "pipe", "pipe"],
     });
-
-    assert.equal(result.status, 0, result.stderr || result.stdout);
+    let output = "";
+    child.stdout.on("data", chunk => { output += chunk; });
+    child.stderr.on("data", chunk => { output += chunk; });
+    try {
+      const deadline = Date.now() + 15000;
+      while (!existsSync(nebulaPath) || !existsSync(dshPath)) {
+        if (child.exitCode !== null) throw new Error("bootstrap exited early: " + output);
+        if (Date.now() > deadline) throw new Error("bootstrap config not written in time: " + output);
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+    } finally {
+      child.kill("SIGTERM");
+      await Promise.race([
+        new Promise(resolve => child.once("exit", resolve)),
+        new Promise(resolve => setTimeout(() => { child.kill("SIGKILL"); resolve(); }, 10000)),
+      ]);
+    }
     assert.deepEqual(JSON.parse(readFileSync(nebulaPath, "utf8")), {
       schemaVersion: 1,
       revision: "hostless-chat-gateway-connection-registry-v3",
@@ -272,3 +290,4 @@ test("canonical Hostless release wrapper forces both nodes and keeps validation 
   assert.ok(trigger.includes('detect_changes: "false"'));
   assert.ok(trigger.includes('skip_validation: "false"'));
 });
+
