@@ -38,12 +38,14 @@ test('status is sanitized and omits browser URL, title and profile path', async 
     url: 'https://app.restream.io/channel?token=secret', title: 'private tab',
     recognized: { start: [], stop: [] }, error: null,
   }) };
-  const { origin, auth } = await withServer(t, control);
+  // Automation enabled: monitor/disabled status never inspects the
+  // browser (#769), so sanitization is exercised on the armed path.
+  const { origin, auth } = await withServer(t, control, true);
   const response = await fetch(origin + '/restream/status', { headers: auth });
   const body = await response.json();
   assert.equal(response.status, 200);
   assert.deepEqual(body, {
-    configured: true, automationEnabled: false, state: 'login_required',
+    configured: true, automationEnabled: true, state: 'login_required',
     recognized: { start: [], stop: [] }, optimization: null, error: null,
   });
   assert.equal(JSON.stringify(body).includes('/secret/profile'), false);
