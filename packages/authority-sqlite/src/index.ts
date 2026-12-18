@@ -68,6 +68,8 @@ export class SqliteAuthorityStore implements AuthorityStore, AuthStore, ControlS
       return inserted;
     });
   }
+  getAuthorityMeta(key: string) { const row = this.db.prepare("SELECT value FROM authority_meta WHERE key = ?").get(key) as { value?: string } | undefined; return row?.value; }
+  setAuthorityMeta(key: string, value: string) { this.db.prepare("INSERT INTO authority_meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(key, value); }
   xpTotals(tenantId?: string) {
     const rows = this.db.prepare(`SELECT tenant_id AS tenantId, user_id AS userId, COALESCE(SUM(delta),0) AS spendableXp, COALESCE(SUM(CASE WHEN delta > 0 AND COALESCE(json_extract(body,'$.metadata.lifetimeEligible'),1) != 0 THEN delta ELSE 0 END),0) AS lifetimeXp FROM xp_events ${tenantId === undefined ? "" : "WHERE tenant_id = ?"} GROUP BY tenant_id, user_id`).all(...(tenantId === undefined ? [] : [tenantId])) as Array<{ tenantId: string; userId: string; spendableXp: number; lifetimeXp: number }>;
     return rows.map((row) => ({ tenantId: String(row.tenantId), userId: String(row.userId), spendableXp: Number(row.spendableXp), lifetimeXp: Number(row.lifetimeXp) }));
