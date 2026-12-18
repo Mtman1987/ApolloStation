@@ -24,6 +24,8 @@ type AuthorityLike = {
   putWorkspace(profile: Record<string, unknown>): void;
   appendXp?(event: { id: string; tenantId: string; userId: string; delta: number; sourceAppId: string; reason: string; idempotencyKey: string; createdAt: string; eventType?: string; metadata?: Record<string, unknown> }): void;
   appendXpBatch?(events: Array<{ id: string; tenantId: string; userId: string; delta: number; sourceAppId: string; reason: string; idempotencyKey: string; createdAt: string; eventType?: string; metadata?: Record<string, unknown> }>): number;
+  getAuthorityMeta?(key: string): string | undefined;
+  setAuthorityMeta?(key: string, value: string): void;
   getTenant?(id: string): { id: string } | undefined;
   putTenant?(tenant: Record<string, unknown>): void;
   getProviderLink?(provider: string, providerUserId: string): unknown;
@@ -92,7 +94,7 @@ const HYDRATE_XP_FILL_RETRY_DELAY_MS = 60_000;
 const HYDRATE_PAGE_ATTEMPTS = 3;
 const HYDRATE_PROGRESS_EVERY_PAGES = 5;
 type HydrateRow = Awaited<ReturnType<TursoHttpAdapter["execute"]>>["rows"][number];
-async function forEachHydratePage(db: TursoHttpAdapter, select: string, label: string, onRow: (row: HydrateRow) => void, pageSize: number = HYDRATE_PAGE_SIZE, range?: { after: number; through: number }): Promise<number> {
+async function forEachHydratePage(db: TursoHttpAdapter, select: string, label: string, onRow: (row: HydrateRow) => void, pageSize: number = HYDRATE_PAGE_SIZE, range?: { after: number; through: number }, onChunk?: (lastRowid: number, total: number) => boolean): Promise<number> {
   let total = 0, pages = 0, lastRowid: number | null = range ? range.after : null;
   const started = Date.now();
   for (;;) {
@@ -139,6 +141,16 @@ async function forEachHydratePage(db: TursoHttpAdapter, select: string, label: s
       (globalThis as { gc?: () => void }).gc?.();
       await new Promise((resolve) => setTimeout(resolve, HYDRATE_CHUNK_PAUSE_MS));
       (globalThis as { gc?: () => void }).gc?.();
+      // Heap guard: fill must never OOM-kill SPMT again (2026-12-18 loop).
+      // Stop this boot's scan, persist cursor, node keeps serving; next
+      // boot resumes where this one stopped.
+      const heapMb = Math.round(process.memoryUsage().heapUsed / 1048576);
+      if (heapMb > 280) {
+        console.warn(`[spmt] turso hydrate heap guard stop table=${label} rows=${total} heapMb=${heapMb} lastRowid=${lastRowid ?? 0}`);
+        if (onChunk && lastRowid !== null) onChunk(lastRowid, total);
+        break;
+      }
+      if (onChunk && lastRowid !== null && onChunk(lastRowid, total) === false) break;
     }
     if (page.rows.length < pageSize) break;
     if (range && lastRowid !== null && lastRowid >= range.through) break;
@@ -345,15 +357,20 @@ export async function hydrateSpmtFromTurso(options: { authority: AuthorityLike; 
     const entry: TursoHydrateReport["tables"][string] = { remote: probedTotal, inserted: 0, skipped: 0, deferred: true };
     report.tables[table] = entry;
     const fillStarted = Date.now();
+    const cursorKey = `xp-fill-cursor:${table}`;
+    const startAfter = Number(options.authority.getAuthorityMeta?.(cursorKey) ?? 0) || 0;
     const runFill = async () => {
       const remote = await forEachHydratePage(db, xpSelect, table, (row) => {
         onXpRow(row);
         entry.remote = Math.max(entry.remote, counters.fetched);
         entry.inserted = counters.inserted;
         entry.skipped = counters.skipped;
-      }, HYDRATE_PAGE_SIZE);
+      }, HYDRATE_PAGE_SIZE, startAfter > 0 ? { after: startAfter, through: Number.MAX_SAFE_INTEGER } : undefined, (lastRowid) => {
+        try { options.authority.setAuthorityMeta?.(cursorKey, String(lastRowid)); } catch {}
+        return true;
+      });
       flushXp();
-      entry.remote = remote;
+      entry.remote = Math.max(probedTotal, remote);
       entry.inserted = counters.inserted;
       entry.skipped = counters.skipped;
       entry.deferred = false;
