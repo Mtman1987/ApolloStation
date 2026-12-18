@@ -78,8 +78,8 @@ exist yet, and flipping `lounge_ads_enabled=1` alone is a no-op
 token lane lands; the flip itself is then one env-sync dispatch.
 
 MT clicks that unblock it: the same broadcaster OAuth in step 1 above
-(scope `channel:manage:ads` was added to the authorize request in
-PR #745, before MT authorizes — no re-auth needed later).
+(scopes `channel:manage:ads` + `channel:read:ads` are in the authorize
+request before MT authorizes — no re-auth needed later).
 
 Note: `channel.ad_break.begin` EventSub cards (Lane 1) already show a
 break card for ads Twitch runs itself (affiliate/partner ad schedule),
