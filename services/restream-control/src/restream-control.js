@@ -32,6 +32,107 @@ const START_CONFIRM_LABELS = [
 // shows "Enter Studio" before the Go Live control exists.
 const ENTER_LABELS = [/^enter studio$/i];
 
+// Legacy idle-media cleanup (spmt-live xbox-worker.cjs
+// RESTREAM_MEDIA_OBSERVER + optimizeRestreamController, the mechanism that
+// held Studio for weeks on Fly): observe every getUserMedia track,
+// RTCPeerConnection and AudioContext from before Studio's own scripts run,
+// so the live hold can later detach only proven-idle media instead of
+// encoding a 1280x720 placeholder canvas + fake camera/mic on Node 2's
+// 0.5 vCPU / 896MB. Observation only: originals are always called and
+// their results returned untouched.
+const MEDIA_OBSERVER = `(() => {
+  if (window.__spmtControllerMedia) return;
+  const state = window.__spmtControllerMedia = { tracks: [], peers: [], audioContexts: [] };
+  const media = navigator.mediaDevices;
+  if (media?.getUserMedia) {
+    const original = media.getUserMedia.bind(media);
+    media.getUserMedia = async function (constraints) {
+      const stream = await original(constraints);
+      for (const track of stream.getTracks()) { state.tracks.push(track); if (state.tracks.length > 32) state.tracks.shift(); }
+      return stream;
+    };
+  }
+  const OriginalAudioContext = window.AudioContext;
+  if (OriginalAudioContext) window.AudioContext = class extends OriginalAudioContext {
+    constructor(...args) { super(...args); state.audioContexts = state.audioContexts.filter(c => c.state !== 'closed').slice(-7); state.audioContexts.push(this); }
+  };
+  const Original = window.RTCPeerConnection;
+  if (Original) window.RTCPeerConnection = class extends Original {
+    constructor(...args) { super(...args); state.peers = state.peers.filter(peer => peer.connectionState !== 'closed').slice(-15); state.peers.push(this); }
+  };
+})()`;
+
+// Legacy idle cleanup, run only once Studio is verified live. Safety
+// guards are the legacy ones, unchanged: a video sender is detached with
+// replaceTrack(null) ONLY when its track is a disconnected 1280x720 canvas
+// proven static and >90% uniform grey across two samples 2s apart (the
+// idle placeholder, never the changing browser-source picture); ended
+// fake/dummy audio senders are detached; local audio receivers and
+// AudioContexts are only quieted when NO live outgoing audio remains, so
+// real program audio is never touched.
+const IDLE_MEDIA_CLEANUP = `(async () => {
+  const all = () => [...document.querySelectorAll('button,[role="button"]')].filter(el => !el.disabled && el.getBoundingClientRect().width > 0);
+  const label = el => (el.getAttribute('aria-label') || el.getAttribute('title') || el.textContent || '').trim().toLowerCase();
+  const clickOne = pattern => { const matches = all().filter(el => pattern.test(label(el))); if (matches.length === 1) { matches[0].click(); return true; } return false; };
+  const cameraDisabled = clickOne(/^(turn off camera|stop camera|disable camera)(?:\\s*\\([^)]*\\))?$/);
+  const microphoneMuted = clickOne(/^(mute|mute microphone|turn off microphone)(?:\\s*\\([^)]*\\))?$/);
+  const media = window.__spmtControllerMedia;
+  const peers = (media?.peers || []).filter(peer => peer.connectionState !== 'closed');
+  const output = window.__spmtPersistentIdleCleanup || (window.__spmtPersistentIdleCleanup = { canvases: [], captureTracksStopped: 0, detachedAudioSenders: 0 });
+  let fakeTracksStopped = 0;
+  for (const track of media?.tracks || []) {
+    if (track.readyState === 'live' && /fake|dummy/i.test(track.label || '')) { track.stop(); fakeTracksStopped++; }
+  }
+  const videoSenders = peers.flatMap(peer => peer.getSenders()).filter(sender => sender.track?.kind === 'video' && sender.track.readyState === 'live');
+  let greyCanvasesStopped = 0;
+  for (const sender of videoSenders.slice(0, 2)) {
+    const track = sender.track, settings = track.getSettings(), canvas = track.canvas;
+    if (!canvas || canvas.isConnected || settings.width !== 1280 || settings.height !== 720) continue;
+    const small = document.createElement('canvas'); small.width = 64; small.height = 36;
+    const ctx2d = small.getContext('2d', { willReadFrequently: true });
+    const read = () => { ctx2d.drawImage(canvas, 0, 0, 64, 36); return ctx2d.getImageData(0, 0, 64, 36).data; };
+    let first, last;
+    try { first = read(); await new Promise(resolve => setTimeout(resolve, 2000)); last = read(); } catch { continue; }
+    let changed = 0, uniform = 0;
+    for (let i = 0; i < last.length; i += 4) {
+      if (Math.abs(last[i] - first[i]) + Math.abs(last[i + 1] - first[i + 1]) + Math.abs(last[i + 2] - first[i + 2]) > 12) changed++;
+      if (last[i] === last[0] && last[i + 1] === last[1] && last[i + 2] === last[2]) uniform++;
+    }
+    if (changed || uniform / (last.length / 4) < 0.9 || Math.max(last[0], last[1], last[2]) - Math.min(last[0], last[1], last[2]) > 2) continue;
+    const canvasCtx = canvas.getContext('2d');
+    if (!canvasCtx) continue;
+    await sender.replaceTrack(null);
+    if (!output.canvases.includes(canvas)) { canvasCtx.drawImage = function () {}; output.canvases.push(canvas); }
+    track.stop(); output.captureTracksStopped++; greyCanvasesStopped++;
+  }
+  for (const sender of peers.flatMap(peer => peer.getSenders())) {
+    const track = sender.track;
+    if (track?.kind === 'audio' && track.readyState === 'ended' && /fake|dummy/i.test(track.label || '')) { await sender.replaceTrack(null); output.detachedAudioSenders++; }
+  }
+  const activeOutgoingAudio = peers.flatMap(peer => peer.getSenders()).filter(sender => sender.track?.kind === 'audio' && sender.track.readyState === 'live').length;
+  let localAudioReceiversDisabled = 0, suspendedAudioContexts = 0;
+  if (activeOutgoingAudio === 0) {
+    for (const peer of peers) for (const receiver of peer.getReceivers()) {
+      if (receiver.track?.kind === 'audio' && receiver.track.readyState === 'live') { receiver.track.enabled = false; localAudioReceiversDisabled++; }
+    }
+    for (const ctx of media?.audioContexts || []) if (ctx.state === 'running') { await ctx.suspend(); suspendedAudioContexts++; }
+  }
+  return {
+    observerActive: Boolean(media), cameraDisabled, microphoneMuted, fakeTracksStopped,
+    greyCanvasesStopped, captureTracksStopped: output.captureTracksStopped,
+    greyDrawingSuppressed: output.canvases.length,
+    detachedEndedAudioSenders: output.detachedAudioSenders,
+    localAudioReceiversDisabled, suspendedAudioContexts, activeOutgoingAudio,
+    outgoingLiveVideoTracks: peers.flatMap(peer => peer.getSenders()).filter(sender => sender.track?.kind === 'video' && sender.track.readyState === 'live').length,
+  };
+})()`;
+
+// Legacy maintenance ran every 30s; 60s halves the wakeups on the tiny
+// node and still catches a placeholder canvas Studio recreates. The first
+// cleanup runs immediately when live is verified, so the steady-state
+// hold is the detached one either way.
+const OPTIMIZE_INTERVAL_MS = 60000;
+
 function normalizeLabel(value) {
   return String(value || '').replace(/\s+/g, ' ').trim();
 }
@@ -60,6 +161,9 @@ function createRestreamControl({ chromiumPath: configuredChromiumPath, chromium,
   let startTask;
   let resetTask;
   let loginTask;
+  let optimizeTask;
+  let maintenanceTimer;
+  let lastOptimization = null;
   let lastError = '';
 
   async function stopProcess(proc) {
@@ -173,11 +277,20 @@ function createRestreamControl({ chromiumPath: configuredChromiumPath, chromium,
           if (cookies.length) await context.addCookies(cookies);
         } catch { lastError = 'Restream session seed could not be restored'; }
       }
+      // Legacy Page.addScriptToEvaluateOnNewDocument: install the media
+      // observer before Studio scripts create peers/tracks on any
+      // navigation or popup in this context.
+      try { await context.addInitScript({ content: MEDIA_OBSERVER }); } catch {}
       context.on('close', () => {
         lastError ||= 'Restream control browser disconnected';
         page = undefined;
+        stopMaintenance();
       });
       page = context.pages()[0] || await context.newPage();
+      // A profile-restored page may already be in Studio, past the init
+      // script's reach for this document; legacy also evaluated the
+      // observer immediately on the existing document.
+      if (allowedRestreamHost(page.url())) await page.evaluate(MEDIA_OBSERVER).catch(() => {});
       await page.setViewportSize({ width: 800, height: 450 });
       if (!allowedRestreamHost(page.url())) {
         await page.goto(controlUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
@@ -242,6 +355,7 @@ function createRestreamControl({ chromiumPath: configuredChromiumPath, chromium,
           start: classified.start.map(row => row.label),
           stop: classified.stop.map(row => row.label),
         },
+        optimization: lastOptimization,
         error: lastError || null,
       };
     } catch (error) {
@@ -304,6 +418,61 @@ function createRestreamControl({ chromiumPath: configuredChromiumPath, chromium,
     return true;
   }
 
+
+  // Shrink the verified-live hold (legacy optimizeRestreamController):
+  // 320x180 viewport (leaner than the legacy 640x360) plus the idle-media
+  // track replacement above. Bounded by the legacy 8s evaluate budget; a
+  // failed cleanup never fails the broadcast action that triggered it.
+  async function optimizeLiveHold() {
+    if (optimizeTask) return optimizeTask;
+    optimizeTask = (async () => {
+      const targetPage = await ensureBrowser();
+      await targetPage.setViewportSize({ width: 320, height: 180 }).catch(() => {});
+      let cleanup;
+      try {
+        cleanup = await Promise.race([
+          targetPage.evaluate(IDLE_MEDIA_CLEANUP),
+          delay(8000).then(() => { throw Error('Restream idle-media cleanup timed out'); }),
+        ]);
+      } catch {
+        cleanup = { observerActive: false, verified: false };
+      }
+      lastOptimization = {
+        applied: true,
+        viewport: { width: 320, height: 180 },
+        idleMediaCleanup: cleanup,
+        at: new Date().toISOString(),
+      };
+      return lastOptimization;
+    })().catch(() => ({ applied: false })).finally(() => { optimizeTask = undefined; });
+    return optimizeTask;
+  }
+
+  function stopMaintenance() {
+    if (maintenanceTimer) clearInterval(maintenanceTimer);
+    maintenanceTimer = undefined;
+  }
+
+  // Legacy controllerMaintenance, leaner: only while a verified-live hold
+  // exists, never overlapping a start/reset/login, and it stops itself the
+  // first tick Studio is no longer live (the next controlled start
+  // re-arms it). It never launches a browser: a closed page is a no-op,
+  // so monitor/disabled compositions stay browser-free.
+  async function maintainLiveHold() {
+    if (!page || page.isClosed() || startTask || resetTask || loginTask) return;
+    try {
+      const classified = classifyButtons(await visibleButtons(page), page.url());
+      if (classified.state !== 'live') { stopMaintenance(); return; }
+      await optimizeLiveHold();
+    } catch { /* legacy catch: next tick retries */ }
+  }
+
+  function armMaintenance() {
+    if (maintenanceTimer) return;
+    maintenanceTimer = setInterval(() => { void maintainLiveHold(); }, OPTIMIZE_INTERVAL_MS);
+    maintenanceTimer.unref?.();
+  }
+
   async function controlledStart() {
     if (process.env.RESTREAM_AUTOMATION_ENABLED !== 'true') throw Error('Restream automation is disabled');
     if (resetTask) throw Error('Restream reset is already in progress');
@@ -325,15 +494,14 @@ function createRestreamControl({ chromiumPath: configuredChromiumPath, chromium,
       while (Date.now() < deadline) {
         current = await status();
         if (current.state === 'live') {
-          // Legacy optimizeRestreamController, streamlined: shrink the held
-          // Studio viewport and turn local camera/mic off once live.
-          // Restream renders the browser source server-side; the local
-          // preview is pure cost on the tiny node.
-          await page?.setViewportSize({ width: 320, height: 180 }).catch(() => {});
-          for (const pattern of [/^turn off camera/i, /^stop camera/i, /^mute( microphone)?$/i]) {
-            await maybeConfirm([pattern]).catch(() => {});
-          }
-          return { ok: true, action: 'controlled-start', alreadyLive: !startClicked, enteredWith, startedWith, before, after: current };
+          // Legacy optimizeRestreamController: shrink the held Studio to
+          // 320x180 and detach proven-idle media tracks once live, then
+          // keep it shrunk with the maintenance tick. Restream renders
+          // the browser source server-side; the local preview/placeholder
+          // encode is pure cost on the tiny node.
+          const optimization = await optimizeLiveHold();
+          armMaintenance();
+          return { ok: true, action: 'controlled-start', alreadyLive: !startClicked, enteredWith, startedWith, optimization, before, after: current };
         }
         if (current.state === 'login_required') {
           if (!loginConfig || loginAttempted) throw Error('Restream persistent browser requires login');
@@ -398,9 +566,12 @@ function createRestreamControl({ chromiumPath: configuredChromiumPath, chromium,
       }
       if (started.state !== 'live') throw Error('Restream did not return to a recognized live state after ' + startLabel);
 
+      const optimization = await optimizeLiveHold();
+      armMaintenance();
       return {
         ok: true,
         action: 'controlled-reset',
+        optimization,
         stoppedWith: stopLabel,
         startedWith: startLabel,
         holdMs: Math.max(5000, Math.min(Number(holdMs) || 15000, 30000)),
@@ -443,6 +614,7 @@ function createRestreamControl({ chromiumPath: configuredChromiumPath, chromium,
   }
 
   async function close() {
+    stopMaintenance();
     await context?.close().catch(() => {});
     context = undefined;
     page = undefined;
@@ -453,4 +625,4 @@ function createRestreamControl({ chromiumPath: configuredChromiumPath, chromium,
   return { status, controlledStart, controlledReset, login, close };
 }
 
-module.exports = { createRestreamControl, allowedRestreamHost };
+module.exports = { createRestreamControl, allowedRestreamHost, MEDIA_OBSERVER, IDLE_MEDIA_CLEANUP, OPTIMIZE_INTERVAL_MS };
