@@ -102,7 +102,7 @@ jobs:
         if: inputs.node == 'both' || inputs.node == matrix.node
         run: |
           for i in $(seq 1 45); do
-            code=$(curl -s -o /dev/null -w '%{http_code}' -H 'User-Agent: Mozilla/5.0' https://${{ matrix.app }}.hostless.app/health/ready || true)
+            code=$(curl -s -m 15 -o /dev/null -w '%{http_code}' -H 'User-Agent: Mozilla/5.0' https://${{ matrix.app }}.hostless.app/health/ready || true)
             echo "try $i: $code"
             [ "$code" = "200" ] && exit 0
             sleep 20
