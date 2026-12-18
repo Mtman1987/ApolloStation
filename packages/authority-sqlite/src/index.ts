@@ -50,6 +50,13 @@ export class SqliteAuthorityStore implements AuthorityStore, AuthStore, ControlS
   putIdempotent<T>(namespace: string, tenantId: string, key: string, value: T) { this.db.prepare("INSERT INTO idempotency(namespace, tenant_id, idem_key, body) VALUES(?, ?, ?, ?) ON CONFLICT(namespace, tenant_id, idem_key) DO NOTHING").run(namespace, tenantId, key, json(value)); }
   appendXp(event: XpEventV1) { this.db.prepare("INSERT INTO xp_events(id, tenant_id, user_id, idempotency_key, delta, body) VALUES(?, ?, ?, ?, ?, ?)").run(event.id, event.tenantId, event.userId, event.idempotencyKey, event.delta, json(event)); this.journal("xp", event.id, event, event.tenantId); }
   listXp(tenantId: string, userId: string) { return this.allJson<XpEventV1>("SELECT body FROM xp_events WHERE tenant_id = ? AND user_id = ? ORDER BY rowid", tenantId, userId); }
+  xpTotals(tenantId?: string) {
+    const rows = this.db.prepare(`SELECT tenant_id AS tenantId, user_id AS userId, COALESCE(SUM(delta),0) AS spendableXp, COALESCE(SUM(CASE WHEN delta > 0 AND COALESCE(json_extract(body,'$.metadata.lifetimeEligible'),1) != 0 THEN delta ELSE 0 END),0) AS lifetimeXp FROM xp_events ${tenantId === undefined ? "" : "WHERE tenant_id = ?"} GROUP BY tenant_id, user_id`).all(...(tenantId === undefined ? [] : [tenantId])) as Array<{ tenantId: string; userId: string; spendableXp: number; lifetimeXp: number }>;
+    return rows.map((row) => ({ tenantId: String(row.tenantId), userId: String(row.userId), spendableXp: Number(row.spendableXp), lifetimeXp: Number(row.lifetimeXp) }));
+  }
+  listEventsRecent(tenantId: string, options: { type?: string; sourceAppId?: string; limit: number }) {
+    return this.allJson<PlatformEventV1>("SELECT body FROM platform_events WHERE tenant_id = ? AND (? = '' OR json_extract(body,'$.type') = ?) AND (? = '' OR json_extract(body,'$.sourceAppId') = ?) ORDER BY rowid DESC LIMIT ?", tenantId, options.type ?? "", options.type ?? "", options.sourceAppId ?? "", options.sourceAppId ?? "", options.limit);
+  }
   appendEvent(event: PlatformEventV1) { this.db.prepare("INSERT INTO platform_events(id, tenant_id, idempotency_key, body) VALUES(?, ?, ?, ?)").run(event.id, event.tenantId, event.idempotencyKey, json(event)); this.journal("event", event.id, event, event.tenantId); }
   listEvents(tenantId: string) { return this.allJson<PlatformEventV1>("SELECT body FROM platform_events WHERE tenant_id = ? ORDER BY rowid", tenantId); }
   listEventsAfter(tenantId:string,afterId:string,options:{type?:string;sourceAppId?:string;limit:number}){
@@ -128,6 +135,8 @@ export class SqliteAuthorityStore implements AuthorityStore, AuthStore, ControlS
       CREATE TABLE IF NOT EXISTS runtime_projections(tenant_id TEXT NOT NULL, app_id TEXT NOT NULL, state TEXT NOT NULL, updated_at TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(tenant_id, app_id)) STRICT;
       CREATE TABLE IF NOT EXISTS usage_events(tenant_id TEXT NOT NULL, user_id TEXT NOT NULL, idempotency_key TEXT NOT NULL, period TEXT NOT NULL, resource TEXT NOT NULL, execution_target TEXT NOT NULL, delta INTEGER NOT NULL, occurred_at TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(tenant_id, idempotency_key)) STRICT;
       CREATE TABLE IF NOT EXISTS authority_journal(sequence INTEGER PRIMARY KEY AUTOINCREMENT, epoch INTEGER NOT NULL, kind TEXT NOT NULL, tenant_id TEXT, record_id TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL) STRICT;
+      CREATE INDEX IF NOT EXISTS xp_events_tenant_user ON xp_events(tenant_id, user_id);
+      CREATE INDEX IF NOT EXISTS platform_events_tenant ON platform_events(tenant_id, rowid);
     `);
     const usageColumns = this.db.prepare("PRAGMA table_info(usage_events)").all() as Array<{ name?: string }>;
     if (!usageColumns.some((column) => column.name === "user_id")) this.db.exec("ALTER TABLE usage_events ADD COLUMN user_id TEXT NOT NULL DEFAULT 'legacy-tenant'");
