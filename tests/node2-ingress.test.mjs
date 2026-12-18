@@ -79,3 +79,22 @@ test('Node 2 sends bare browser app navigations into the Apollo shell and proxie
     await Promise.all([new Promise(r => ingress.close(r)), new Promise(r => spmt.close(r)), new Promise(r => stream.close(r))]);
   }
 });
+
+test('Node 2 health probe fails fast when the upstream is wedged', async () => {
+  const wedged = createServer(() => { /* never replies */ });
+  await new Promise(r => wedged.listen(0, '127.0.0.1', r));
+  const ingress = createNode2Ingress({ streamweaverPort: wedged.address().port, healthUpstreamTimeoutMs: 50 });
+  await new Promise(r => ingress.listen(0, '127.0.0.1', r));
+  try {
+    const started = Date.now();
+    const result = await fetch(`http://127.0.0.1:${ingress.address().port}/health/ready`);
+    assert.equal(result.status, 503);
+    assert.equal((await result.json()).error, 'app_unavailable');
+    assert.ok(Date.now() - started < 5000, 'health probe must not hang on a wedged upstream');
+  } finally {
+    ingress.closeAllConnections?.();
+    await new Promise(r => ingress.close(r));
+    wedged.closeAllConnections?.();
+    await new Promise(r => wedged.close(r));
+  }
+});

@@ -80,7 +80,7 @@ jobs:
           APP: ${{ matrix.app }}
         run: |
           { echo "## $APP matched log lines — run ${{ github.run_id }}"; echo '```text'; tail -c 10000 "logs/$APP-auth-lines.log" 2>/dev/null || echo none; echo '```'; } > comment.md
-          gh issue comment 517 --repo "${{ github.repository }}" --body-file comment.md || true
+          gh issue comment 775 --repo "${{ github.repository }}" --body-file comment.md || true
 
       - name: Upload logs
         if: ${{ always() && steps.sanitize.outcome == 'success' }}
