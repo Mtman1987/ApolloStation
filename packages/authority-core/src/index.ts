@@ -136,6 +136,12 @@ export interface AuthorityStore {
   putIdempotent<T>(namespace: string, tenantId: string, key: string, value: T): void;
   appendXp(event: XpEventV1): void;
   listXp(tenantId: string, userId: string): XpEventV1[];
+  // Lean aggregate seam (2026-12-18 Node 1 heap-OOM loop): wallet /
+  // leaderboard / supply must not load the whole journal (182k XP rows
+  // hydrated + journaled) into heap on every poll. Durable stores answer
+  // per-user totals in SQL; the journal scan remains the fallback.
+  xpTotals?(tenantId?: string): Array<{ tenantId: string; userId: string; spendableXp: number; lifetimeXp: number }>;
+  listEventsRecent?(tenantId: string, options: { type?: string; sourceAppId?: string; limit: number }): PlatformEventV1[];
   appendEvent(event: PlatformEventV1): void;
   listEvents(tenantId: string): PlatformEventV1[];
   listEventsAfter?(tenantId:string,afterId:string,options:{type?:string;sourceAppId?:string;limit:number}):PlatformEventV1[];
@@ -302,11 +308,18 @@ export class AuthorityService {
   }
 
   getXpBalance(tenantId: string, userId: string) {
+    if (this.store.xpTotals) return this.store.xpTotals(tenantId).find((item) => item.userId === userId)?.spendableXp ?? 0;
     return this.store.listXp(tenantId, userId).reduce((total, item) => total + item.delta, 0);
   }
 
   /** Outstanding spendable units, never lifetime earnings. Only the aggregate leaves authority. */
   getXpSupply() {
+    if (this.store.xpTotals) {
+      let total = 0n;
+      for (const item of this.store.xpTotals()) if (item.spendableXp > 0) total += BigInt(item.spendableXp);
+      if (total > BigInt(Number.MAX_SAFE_INTEGER)) throw new AuthorityValidationError("XP supply exceeds the supported range");
+      return { spendableSupply: Number(total), measuredAt: this.now() };
+    }
     const balances = new Map<string, bigint>();
     for (const entry of this.store.listJournal()) {
       if (entry.kind !== "xp") continue;
@@ -329,10 +342,11 @@ export class AuthorityService {
 
   getXpWallet(tenantId: string, userId: string): XpWalletV1 {
     requireId(tenantId, "tenantId"); requireId(userId, "userId");
-    const events = this.store.listXp(tenantId, userId);
-    const spendableXp = Math.max(0, events.reduce((total, item) => total + item.delta, 0));
-    const lifetimeXp = Math.max(0, events.reduce((total, item) => total + (item.delta > 0 && item.metadata?.lifetimeEligible !== false ? item.delta : 0), 0));
-    const rank = 1 + this.xpLifetimeTotals(tenantId).filter((item) => item.lifetimeXp > lifetimeXp).length;
+    const totals = this.xpLifetimeTotals(tenantId);
+    const mine = totals.find((item) => item.userId === userId);
+    const spendableXp = mine?.spendableXp ?? 0;
+    const lifetimeXp = mine?.lifetimeXp ?? 0;
+    const rank = 1 + totals.filter((item) => item.lifetimeXp > lifetimeXp).length;
     return { tenantId, userId, spendableXp, currentXp: spendableXp, lifetimeXp, totalXp: lifetimeXp, rank, level: Math.floor(Math.sqrt(lifetimeXp / 100)) + 1 };
   }
 
@@ -438,6 +452,7 @@ export class AuthorityService {
       if(options.afterId&&position<0)throw new AuthorityValidationError("Event cursor does not belong to this tenant");
       return all.slice(position+1).filter(e=>(options.type===undefined||e.type===options.type)&&(options.sourceAppId===undefined||e.sourceAppId===options.sourceAppId)).slice(0,limit);
     }
+    if (this.store.listEventsRecent) return this.store.listEventsRecent(tenantId, { ...options, limit });
     return this.store.listEvents(tenantId)
       .filter((event) => options.type === undefined || event.type === options.type)
       .filter((event) => options.sourceAppId === undefined || event.sourceAppId === options.sourceAppId)
@@ -554,6 +569,9 @@ export class AuthorityService {
   }
 
   private xpLifetimeTotals(tenantId: string) {
+    if (this.store.xpTotals) return this.store.xpTotals(tenantId)
+      .map((item) => ({ userId: item.userId, spendableXp: Math.max(0, item.spendableXp), lifetimeXp: Math.max(0, item.lifetimeXp) }))
+      .sort((a, b) => b.lifetimeXp - a.lifetimeXp || a.userId.localeCompare(b.userId));
     const totals = new Map<string, { userId: string; spendableXp: number; lifetimeXp: number }>();
     for (const entry of this.store.listJournal()) {
       if (entry.kind !== "xp" || entry.tenantId !== tenantId) continue;
