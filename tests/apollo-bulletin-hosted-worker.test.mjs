@@ -242,14 +242,21 @@ test("Hostless cron proxy uses a bearer secret and does not need an interactive 
   );
   assert.equal(denied.authorized, false);
   assert.equal(denied.status, 401);
-  const previewAllowed = await authorizeBulletinRequest(
-    { headers: { authorization: "Bearer preview-only-token" } },
-    "/bulletin/api/cron/tick",
-    "http://127.0.0.1:3000",
-    async () => { throw new Error("cron auth must not call SPMT session check"); },
+  for (const environment of [
+    { APOLLO_BROWSER_CONTROL_PASSWORD: "browser-only-token" },
     { APOLLO_PREVIEW_PASSWORD: "preview-only-token" },
-  );
-  assert.equal(previewAllowed.authorized, true);
+  ]) {
+    const fallbackToken = Object.values(environment)[0];
+    const fallbackDenied = await authorizeBulletinRequest(
+      { headers: { authorization: "Bearer " + fallbackToken } },
+      "/bulletin/api/cron/tick",
+      "http://127.0.0.1:3000",
+      async () => { throw new Error("cron auth must not call SPMT session check"); },
+      environment,
+    );
+    assert.equal(fallbackDenied.authorized, false);
+    assert.equal(fallbackDenied.status, 503, "without the dedicated cron credential, cron auth fails closed");
+  }
 });
 
 test("Node 1 disables its private polling loop when Hostless cron owns scheduling", async () => {
@@ -400,11 +407,11 @@ test("Pause during an in-flight ChatGPT cycle resumes with a continuation, not t
 });
 
 
-test("Hostless cron dispatcher uses the same token fallback order as gateway auth", async () => {
+test("Hostless cron dispatcher requires its dedicated machine credential", async () => {
   const { resolveCronToken } = await import("../tools/apollo-bulletin/cron-auth.mjs");
-  assert.equal(resolveCronToken({ APOLLO_BULLETIN_CRON_TOKEN: "cron", APOLLO_BROWSER_CONTROL_PASSWORD: "browser", APOLLO_PREVIEW_PASSWORD: "preview" }), "cron");
-  assert.equal(resolveCronToken({ APOLLO_BROWSER_CONTROL_PASSWORD: "browser", APOLLO_PREVIEW_PASSWORD: "preview" }), "browser");
-  assert.equal(resolveCronToken({ APOLLO_PREVIEW_PASSWORD: "preview" }), "preview");
+  assert.equal(resolveCronToken({ APOLLO_BULLETIN_CRON_TOKEN: " cron " }), "cron");
+  assert.equal(resolveCronToken({ APOLLO_BROWSER_CONTROL_PASSWORD: "browser", APOLLO_PREVIEW_PASSWORD: "preview" }), "");
+  assert.equal(resolveCronToken({ APOLLO_PREVIEW_PASSWORD: "preview" }), "");
   assert.equal(resolveCronToken({}), "");
 });
 
