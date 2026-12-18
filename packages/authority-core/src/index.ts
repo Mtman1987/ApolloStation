@@ -144,6 +144,8 @@ export interface AuthorityStore {
   // Batched hydrate insert: prepared once, one transaction, no journal
   // duplicate for rows that already live in Turso. Returns inserted count.
   appendXpBatch?(events: XpEventV1[]): number;
+  getAuthorityMeta?(key: string): string | undefined;
+  setAuthorityMeta?(key: string, value: string): void;
   listEventsRecent?(tenantId: string, options: { type?: string; sourceAppId?: string; limit: number }): PlatformEventV1[];
   appendEvent(event: PlatformEventV1): void;
   listEvents(tenantId: string): PlatformEventV1[];
