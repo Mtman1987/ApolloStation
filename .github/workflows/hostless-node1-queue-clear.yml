@@ -2,6 +2,11 @@ name: Clear stuck Hostless Node 1 deployment queue
 
 on:
   workflow_dispatch:
+    inputs:
+      cancel_queued:
+        description: Cancel queued deployments (default read-only report)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -20,6 +25,8 @@ jobs:
           node --input-type=module <<'NODE' | tee /tmp/queue-clear.txt
           const base = "https://api.hostless.cloud/v1/apps/apollo-node-1";
           const headers = { Authorization: process.env.HOSTLESS_TOKEN, Accept: "application/json" };
+          const cancelQueued = "${{ inputs.cancel_queued }}" === "true";
+          console.log("cancelQueued:", cancelQueued);
           const call = async (method, url) => {
             try {
               const r = await fetch(url, { method, headers });
@@ -32,7 +39,7 @@ jobs:
           const rows = Array.isArray(list) ? list : (list.items ?? list.deployments ?? list.data ?? []);
           console.log("deployments:", rows.slice(0, 10).map(x => `${x.id ?? x._id}:${x.status}:${x.createdAt ?? ""}`).join(" | "));
           for (const row of rows.slice(0, 10)) {
-            if (!/QUEUED|PENDING|STARTED/i.test(String(row.status))) continue;
+            if (!cancelQueued || !/QUEUED|PENDING/i.test(String(row.status))) continue;
             const id = row.id ?? row._id;
             await call("POST", `${base}/deployments/${id}/cancel`);
             await call("DELETE", `${base}/deployments/${id}`);
