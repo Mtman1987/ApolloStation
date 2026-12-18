@@ -92,6 +92,7 @@ test('Node 2 health probe fails fast when the upstream is wedged', async () => {
     assert.equal((await result.json()).error, 'app_unavailable');
     assert.ok(Date.now() - started < 5000, 'health probe must not hang on a wedged upstream');
   } finally {
+    ingress.closeAllConnections?.();
     await new Promise(r => ingress.close(r));
     wedged.closeAllConnections?.();
     await new Promise(r => wedged.close(r));
