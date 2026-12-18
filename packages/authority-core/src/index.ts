@@ -141,6 +141,9 @@ export interface AuthorityStore {
   // hydrated + journaled) into heap on every poll. Durable stores answer
   // per-user totals in SQL; the journal scan remains the fallback.
   xpTotals?(tenantId?: string): Array<{ tenantId: string; userId: string; spendableXp: number; lifetimeXp: number }>;
+  // Batched hydrate insert: prepared once, one transaction, no journal
+  // duplicate for rows that already live in Turso. Returns inserted count.
+  appendXpBatch?(events: XpEventV1[]): number;
   listEventsRecent?(tenantId: string, options: { type?: string; sourceAppId?: string; limit: number }): PlatformEventV1[];
   appendEvent(event: PlatformEventV1): void;
   listEvents(tenantId: string): PlatformEventV1[];

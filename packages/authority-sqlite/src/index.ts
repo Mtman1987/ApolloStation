@@ -50,6 +50,24 @@ export class SqliteAuthorityStore implements AuthorityStore, AuthStore, ControlS
   putIdempotent<T>(namespace: string, tenantId: string, key: string, value: T) { this.db.prepare("INSERT INTO idempotency(namespace, tenant_id, idem_key, body) VALUES(?, ?, ?, ?) ON CONFLICT(namespace, tenant_id, idem_key) DO NOTHING").run(namespace, tenantId, key, json(value)); }
   appendXp(event: XpEventV1) { this.db.prepare("INSERT INTO xp_events(id, tenant_id, user_id, idempotency_key, delta, body) VALUES(?, ?, ?, ?, ?, ?)").run(event.id, event.tenantId, event.userId, event.idempotencyKey, event.delta, json(event)); this.journal("xp", event.id, event, event.tenantId); }
   listXp(tenantId: string, userId: string) { return this.allJson<XpEventV1>("SELECT body FROM xp_events WHERE tenant_id = ? AND user_id = ? ORDER BY rowid", tenantId, userId); }
+  appendXpBatch(events: XpEventV1[]) {
+    if (!events.length) return 0;
+    return this.transaction(() => {
+      const insert = this.db.prepare("INSERT INTO xp_events(id, tenant_id, user_id, idempotency_key, delta, body) VALUES(?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING");
+      const hasDirty = Boolean(this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='spmt_turso_sync_dirty'").get());
+      const clearDirty = hasDirty ? this.db.prepare("DELETE FROM spmt_turso_sync_dirty WHERE table_name='spmt_xp_ledger' AND row_key=?") : undefined;
+      let inserted = 0;
+      for (const event of events) {
+        // Hydrated rows already live in Turso: no journal duplicate and no
+        // dirty marker, or sync re-compares the whole 182k ledger forever.
+        if (Number(insert.run(event.id, event.tenantId, event.userId, event.idempotencyKey, event.delta, json(event)).changes) > 0) {
+          inserted++;
+          clearDirty?.run(JSON.stringify([event.id]));
+        }
+      }
+      return inserted;
+    });
+  }
   xpTotals(tenantId?: string) {
     const rows = this.db.prepare(`SELECT tenant_id AS tenantId, user_id AS userId, COALESCE(SUM(delta),0) AS spendableXp, COALESCE(SUM(CASE WHEN delta > 0 AND COALESCE(json_extract(body,'$.metadata.lifetimeEligible'),1) != 0 THEN delta ELSE 0 END),0) AS lifetimeXp FROM xp_events ${tenantId === undefined ? "" : "WHERE tenant_id = ?"} GROUP BY tenant_id, user_id`).all(...(tenantId === undefined ? [] : [tenantId])) as Array<{ tenantId: string; userId: string; spendableXp: number; lifetimeXp: number }>;
     return rows.map((row) => ({ tenantId: String(row.tenantId), userId: String(row.userId), spendableXp: Number(row.spendableXp), lifetimeXp: Number(row.lifetimeXp) }));
