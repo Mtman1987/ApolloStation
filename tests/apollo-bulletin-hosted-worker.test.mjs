@@ -21,7 +21,7 @@ test("hosted browser accepts only an exact live ChatGPT conversation URL", () =>
 
 test("Bulletin requires the exact conversation URL for real ChatGPT tasks", async () => {
   const directory = await mkdtemp(join(tmpdir(), "apollo-bulletin-hosted-"));
-  const app = createBulletinServer({ statePath: join(directory, "state.json"), port: 0 });
+  const app = createBulletinServer({ statePath: join(directory, "state.json"), port: 0, store: false });
   try {
     const address = await app.listen();
     const origin = "http://127.0.0.1:" + address.port;
@@ -51,7 +51,7 @@ test("ChatGPT work continuation is bounded and persisted before the next schedul
   const directory = await mkdtemp(join(tmpdir(), "apollo-bulletin-continuation-"));
   const statePath = join(directory, "state.json");
   const app = createBulletinServer({
-    statePath, port: 0,
+    statePath, port: 0, store: false,
     dispatch: async () => ({ submitted: true, receipt: { reply: "Partial progress. I updated the checkpoint." }, reason: "test response" }),
   });
   try {
@@ -148,6 +148,12 @@ test("Hostless cron endpoint is authenticated and wakes one due task per tick", 
   try {
     const address = await app.listen();
     const endpoint = "http://127.0.0.1:" + address.port + "/api/cron/tick";
+    const readinessUrl = "http://127.0.0.1:" + address.port + "/health/ready";
+    const beforeCompletion = await fetch(readinessUrl);
+    assert.equal(beforeCompletion.status, 503, "cron mode must not be ready before a persisted completion exists");
+    const beforeBody = await beforeCompletion.json();
+    assert.equal(beforeBody.cronRequired, true);
+    assert.equal(beforeBody.lastCronCompletionAt, null);
     const denied = await fetch(endpoint, { method: "POST", headers: { authorization: "Bearer wrong" } });
     assert.equal(denied.status, 401);
     await denied.text();
@@ -160,6 +166,10 @@ test("Hostless cron endpoint is authenticated and wakes one due task per tick", 
     const firstActivity = await (await fetch("http://127.0.0.1:" + address.port + "/api/tasks")).json();
     assert.ok(firstActivity.activity.some(item => item.event === "hostless-cron-tick-started"));
     assert.ok(firstActivity.activity.some(item => item.event === "hostless-cron-tick-completed"));
+    const afterCompletion = await fetch(readinessUrl);
+    assert.equal(afterCompletion.status, 200, "readiness becomes green only after completion is durably saved");
+    const afterBody = await afterCompletion.json();
+    assert.ok(Number.isFinite(afterBody.lastCronCompletionAt));
     let secondBody;
     for (let attempt = 0; attempt < 30; attempt++) {
       const second = await fetch(endpoint, { method: "POST", headers: { authorization: "Bearer cron-test-token" } });
@@ -263,7 +273,7 @@ test("Bulletin Stop is terminal and Hostless mode rejects sub-minute task schedu
   const priorCron = process.env.APOLLO_BULLETIN_USE_HOSTLESS_CRON;
   process.env.APOLLO_BULLETIN_USE_HOSTLESS_CRON = "1";
   const directory = await mkdtemp(join(tmpdir(), "apollo-bulletin-stop-"));
-  const app = createBulletinServer({ statePath: join(directory, "state.json"), port: 0 });
+  const app = createBulletinServer({ statePath: join(directory, "state.json"), port: 0, store: false });
   try {
     const address = await app.listen();
     const origin = "http://127.0.0.1:" + address.port;
@@ -344,7 +354,7 @@ test("Pause during an in-flight ChatGPT cycle resumes with a continuation, not t
   let releaseFirst;
   const prompts = [];
   const app = createBulletinServer({
-    statePath, port: 0,
+    statePath, port: 0, store: false,
     dispatch: async task => {
       prompts.push(task.prompt);
       if (prompts.length === 1) return new Promise(resolve => { releaseFirst = () => resolve({ submitted: true, receipt: { reply: "Partial work; checkpoint updated." }, reason: "first cycle" }); });
@@ -412,7 +422,7 @@ test("completed ChatGPT recurring occurrences re-arm the schedule with a fresh c
   const directory = await mkdtemp(join(tmpdir(), "apollo-bulletin-recurrence-"));
   const statePath = join(directory, "state.json");
   const app = createBulletinServer({
-    statePath, port: 0,
+    statePath, port: 0, store: false,
     dispatch: async task => ({ submitted: true, receipt: { reply: "Occurrence complete.\n" + task.completionMarker }, reason: "completion" }),
   });
   try {
@@ -438,7 +448,7 @@ test("completed ChatGPT recurring occurrences re-arm the schedule with a fresh c
 
 test("task API sanitizes internal prompt and review tokens and rejects oversized JSON bodies", async () => {
   const directory = await mkdtemp(join(tmpdir(), "apollo-bulletin-api-guard-"));
-  const app = createBulletinServer({ statePath: join(directory,"state.json"), port:0 });
+  const app = createBulletinServer({ statePath: join(directory,"state.json"), port:0, store:false });
   try {
     const address=await app.listen(),origin="http://127.0.0.1:"+address.port;
     const created=await fetch(origin+"/api/tasks",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({name:"Sanitize",prompt:"Private prompt",destination:"test-simulator",scheduleType:"manual"})});

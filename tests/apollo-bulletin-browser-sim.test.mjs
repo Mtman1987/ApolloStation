@@ -11,7 +11,7 @@ test("Apollo browser proof is owner-gated and records an inspectable simulated a
   const password = "test-only-browser-control-password";
   process.env.APOLLO_BROWSER_CONTROL_PASSWORD = password;
   const authorization = "Basic " + Buffer.from("owner:" + password).toString("base64");
-  const app = createBulletinServer({ statePath: join(directory, "state.json"), port: 0 });
+  const app = createBulletinServer({ statePath: join(directory, "state.json"), port: 0, store: false });
   try {
     const address = await app.listen();
     const base = "http://127.0.0.1:" + address.port;

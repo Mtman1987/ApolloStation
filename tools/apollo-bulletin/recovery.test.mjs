@@ -51,7 +51,7 @@ test("restart converts persisted dispatching tasks to uncertain and never auto-r
 test("concurrent local queue writes do not collide on a shared temporary filename", async () => {
   const directory=await (await import("node:fs/promises")).mkdtemp(join((await import("node:os")).tmpdir(),"apollo-bulletin-save-race-"));
   const statePath=join(directory,"state.json");
-  const app=createBulletinServer({statePath,port:0});
+  const app=createBulletinServer({statePath,port:0,store:false});
   try {
     const address=await app.listen(),origin="http://127.0.0.1:"+address.port;
     const make=label=>fetch(origin+"/api/tasks",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({name:label,prompt:"prompt",destination:"test-simulator",scheduleType:"manual"})});
