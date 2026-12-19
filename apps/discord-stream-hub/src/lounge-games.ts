@@ -31,17 +31,25 @@ import {
  * pollinations provider. If Node 2 is unreachable the request is still
  * recorded here and the reply says so — the lane degrades, never dies.
  * State persists in sqlite and mirrors to the Discord dev-store sandbox
- * (MT only) like the media lanes.
+ * (MT only) like the media lanes. An active game idle for 4 h (no action
+ * for that game) expires on both the view and command paths.
  */
 
 export interface LoungeActiveGameV1 {
   id: string;
   name: string;
   since: string;
+  /** Last recorded action for this game; drives idle expiry. Absent on
+   * rows stored before expiry existed (falls back to actions/since). */
+  lastActionAt?: string;
   setBy: string;
   via: string;
   embedUrl: string;
 }
+
+/** An active game with no action for this long leaves the screen, so a
+ * stale test game cannot own main/now (or block spotlight) for days. */
+export const LOUNGE_ACTIVE_GAME_IDLE_EXPIRY_MS = 4 * 60 * 60 * 1_000;
 
 export interface LoungeGamePlayerV1 {
   userId: string;
@@ -193,13 +201,19 @@ export class DshLoungeGames {
 
   view(tenantId: string): LoungeGamesStateV1 {
     const stored = this.load(tenantId);
+    // Expiry on the read path too: the overlay polls view/state, so a
+    // game idle past the window clears (and persists) without needing a
+    // command. Recent actions are likewise only the fresh window, so
+    // stale game actions never render in the chat rail.
+    if (this.expireIdleGame(stored)) this.save(tenantId, stored);
+    const freshAfter = Date.parse(this.now()) - LOUNGE_ACTIVE_GAME_IDLE_EXPIRY_MS;
     return {
       schemaVersion: 1,
       tenantId,
       updatedAt: stored.updatedAt,
       activeGame: stored.activeGame,
       players: stored.players,
-      recentActions: stored.recentActions,
+      recentActions: stored.recentActions.filter((action) => Date.parse(action.at) > freshAfter),
       mosaic: {
         ...stored.mosaic,
         generation: "pollinations-free",
@@ -215,9 +229,33 @@ export class DshLoungeGames {
     };
   }
 
+  /** Clears the active game (and its roster) once it has had no action
+   * for LOUNGE_ACTIVE_GAME_IDLE_EXPIRY_MS. Returns true when it cleared;
+   * callers persist. Legacy rows without lastActionAt fall back to their
+   * newest recorded action for the game, then to `since`; if none of
+   * those parse, freshness cannot be proved, so it expires. */
+  private expireIdleGame(stored: StoredGames): boolean {
+    const active = stored.activeGame;
+    if (!active) return false;
+    const actionTimes = stored.recentActions
+      .filter((action) => action.gameId === active.id)
+      .map((action) => Date.parse(action.at))
+      .filter(Number.isFinite);
+    const lastActionMs = Date.parse(active.lastActionAt ?? "")
+      || (actionTimes.length ? Math.max(...actionTimes) : Date.parse(active.since));
+    if (Number.isFinite(lastActionMs) && Date.parse(this.now()) - lastActionMs < LOUNGE_ACTIVE_GAME_IDLE_EXPIRY_MS) return false;
+    stored.activeGame = null;
+    stored.players = stored.players.filter((player) => player.gameId !== active.id);
+    return true;
+  }
+
   async handleCommand(command: LoungeChatCommandV1): Promise<LoungeGamesCommandResultV1> {
     const tenantId = cleanTenant(command.tenantId);
     const stored = this.load(tenantId);
+    // Command path expiry: a stale game must not block a viewer's join
+    // or a non-mod switch, or be reported as on screen. Persistence is
+    // covered by done() -> view() even when this command is unhandled.
+    this.expireIdleGame(stored);
     const text = String(command.text ?? "").trim();
     const userId = String(command.userId ?? "").trim().slice(0, 120);
     const displayName = String(command.displayName ?? userId).trim().slice(0, 80) || userId;
@@ -229,14 +267,19 @@ export class DshLoungeGames {
     if (!userId || !text) return done(false, false, null);
 
     const record = (gameId: string, action: string, args: string[]) => {
+      const at = this.now();
       stored.recentActions = [
-        { at: this.now(), userId, displayName, gameId, command: action, args: args.slice(0, 8) },
+        { at, userId, displayName, gameId, command: action, args: args.slice(0, 8) },
         ...stored.recentActions,
       ].slice(0, ACTIONS_MAX);
+      // Only actions for the game on screen refresh its idle clock;
+      // playing a different game does not keep a stale screen alive.
+      if (stored.activeGame?.id === gameId) stored.activeGame.lastActionAt = at;
     };
     const activate = (gameId: string, name: string, via: string) => {
+      const at = this.now();
       stored.activeGame = {
-        id: gameId, name, since: this.now(), setBy: displayName, via,
+        id: gameId, name, since: at, lastActionAt: at, setBy: displayName, via,
         embedUrl: this.gameEmbedUrl(gameId),
       };
     };
@@ -422,7 +465,7 @@ function sanitizeStored(value: unknown, now: string, origin: string): StoredGame
   const empty = emptyStored(now, origin);
   return {
     activeGame: raw.activeGame && typeof raw.activeGame.id === "string" && typeof raw.activeGame.embedUrl === "string"
-      ? raw.activeGame : null,
+      ? { ...raw.activeGame, ...(typeof raw.activeGame.lastActionAt === "string" ? {} : { lastActionAt: undefined }) } : null,
     players: Array.isArray(raw.players) ? raw.players.filter((player) => player && typeof player.userId === "string").slice(-PLAYERS_MAX) : [],
     recentActions: Array.isArray(raw.recentActions) ? raw.recentActions.filter((action) => action && typeof action.gameId === "string").slice(0, ACTIONS_MAX) : [],
     mosaic: { ...empty.mosaic, ...(raw.mosaic && typeof raw.mosaic === "object" ? raw.mosaic : {}) },
