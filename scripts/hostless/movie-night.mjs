@@ -213,6 +213,37 @@ async function handleApi(req, res, url) {
     episodes.sort((a, b) => a.season - b.season || a.episode - b.episode);
     return json(res, 200, { episodes });
   }
+  if (path === "/api/movie-night/resolve") {
+    // Athena command path: resolve a spoken title/episode to a deep link
+    // WITHOUT pulling the stream (provider allows one connection).
+    const q = (url.searchParams.get("title") || url.searchParams.get("q") || "").trim().toLowerCase();
+    const season = Number(url.searchParams.get("season") || url.searchParams.get("s") || 0);
+    const episode = Number(url.searchParams.get("episode") || url.searchParams.get("e") || 0);
+    if (q.length < 2) return json(res, 400, { error: "title required" });
+    const cat = await loadCatalog();
+    const norm = (t) => t.toLowerCase().replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
+    const score = (item) => { const t = norm(item.title), nq = norm(q);
+      if (t === nq) return 100; if (t.startsWith(nq)) return 80;
+      return nq.split(" ").filter((w) => t.includes(w)).length * 10 - Math.abs(t.length - nq.length) / 100; };
+    const series = cat.series.filter((i) => score(i) > 0).sort((a, b) => score(b) - score(a));
+    const movies = cat.movies.filter((i) => score(i) > 0).sort((a, b) => score(b) - score(a));
+    const wantSeries = season > 0 || episode > 0 || url.searchParams.get("kind") === "series";
+    const pick = wantSeries ? series[0] : (movies[0] && (!series[0] || score(movies[0]) >= score(series[0])) ? movies[0] : series[0]);
+    if (!pick) return json(res, 404, { error: "not in catalog", title: q });
+    let ep = null;
+    if (pick.kind === "series" && (season || episode)) {
+      const info = await playerApi("get_series_info", { series_id: pick.id });
+      for (const [sn, list] of Object.entries(info?.episodes || {}))
+        for (const e of Array.isArray(list) ? list : [])
+          if (Number(e.season ?? sn) === (season || 1) && Number(e.episode_num ?? 0) === (episode || 1))
+            ep = { id: String(e.id), season: Number(e.season ?? sn), episode: Number(e.episode_num ?? 0), title: String(e.title || ""), ext: String(e.container_extension || "mp4").toLowerCase() };
+      if (!ep) return json(res, 404, { error: "episode not in catalog", title: pick.title, season, episode });
+    }
+    const link = "/movie-night?title=" + encodeURIComponent(pick.title) +
+      (ep ? "&season=" + ep.season + "&episode=" + ep.episode : "") + "&autoplay=1&cast=1";
+    return json(res, 200, { title: pick.title, kind: pick.kind, id: pick.id, episode: ep, deepLink: link,
+      alternatives: [...series.slice(0, 3), ...movies.slice(0, 3)].map((i) => i.title) });
+  }
   if (path === "/api/movie-night/progress" && req.method === "POST") {
     const body = await readBody(req);
     if (body.key && body.remove) {
@@ -385,7 +416,7 @@ async function api(path,opts){const r=await fetch(path,opts);const d=await r.jso
 if(r.status===401&&!path.endsWith("/login")){$("app").classList.add("hidden");$("login").classList.remove("hidden");
 $("loginError").textContent="Session expired (the server restarted) — sign in again, same name and password."}
 if(!r.ok)throw new Error(d.error||r.status);return d}
-function showApp(name){$("login").classList.add("hidden");$("app").classList.remove("hidden");$("hello").textContent="Hi "+name+" — what are we watching?";renderContinue()}
+function showApp(name){$("login").classList.add("hidden");$("app").classList.remove("hidden");$("hello").textContent="Hi "+name+" — what are we watching?";renderContinue();deepLink()}
 $("loginBtn").onclick=async()=>{try{const d=await api("/api/movie-night/login",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({name:$("name").value,password:$("password").value})});progress=d.progress||{};showApp(d.name)}catch(e){$("loginError").textContent=e.message}};
 api("/api/movie-night/me").then(d=>{progress=d.progress||{};showApp(d.name)}).catch(()=>{});
 function renderContinue(){const items=Object.values(progress).sort((a,b)=>String(b.at).localeCompare(String(a.at))).slice(0,8);
@@ -431,7 +462,7 @@ const b=document.createElement("button");b.className="ep";
 b.textContent=(saved&&saved.episodeId===ep.id?"▶ Resume ":"")+label+(ep.title?" — "+ep.title:"")+(ep.ext?" · "+ep.ext.toUpperCase():"");
 b.onclick=()=>play({kind:"series",id:ep.id,ext:ep.ext,label,key:"series:"+show.id,episodeId:ep.id});
 $("episodes").appendChild(b)}
-$("episodes").scrollIntoView({behavior:"smooth"})}
+$("episodes").scrollIntoView({behavior:"smooth"});return d.episodes}
 let current=null;
 window.__onGCastApiAvailable=(ok)=>{if(ok&&window.cast){cast.framework.CastContext.getInstance().setOptions({receiverApplicationId:chrome.cast.media.DEFAULT_MEDIA_RECEIVER_APP_ID,autoJoinPolicy:chrome.cast.AutoJoinPolicy.ORIGIN_SCOPED})}};
 $("castBtn").onclick=async()=>{if(!current)return;
@@ -445,6 +476,28 @@ info.metadata=new chrome.cast.media.MovieMediaMetadata();info.metadata.title=cur
 await session.loadMedia(new chrome.cast.media.LoadRequest(info));
 $("castStatus").textContent="Casting to "+(session.getCastDevice()?.friendlyName||"TV");
 $("player").pause()}catch(e){$("castStatus").textContent="Cast failed: "+(e.message||e)}};
+async function startCast(){if(!current)return false;
+try{const d=await api("/api/movie-night/cast-url?kind="+current.kind+"&id="+current.id+"&ext="+encodeURIComponent(current.ext||"mp4"));
+const mediaUrl=new URL(d.url,location.origin).href;const ctx=cast.framework.CastContext.getInstance();
+let session=ctx.getCurrentSession();if(!session){await ctx.requestSession();session=ctx.getCurrentSession()}
+const info=new chrome.cast.media.MediaInfo(mediaUrl,(current.ext||"mp4")==="mkv"?"video/x-matroska":"video/mp4");
+info.metadata=new chrome.cast.media.MovieMediaMetadata();info.metadata.title=current.label||"Movie Night";
+await session.loadMedia(new chrome.cast.media.LoadRequest(info));
+$("castStatus").textContent="Casting to "+(session.getCastDevice()?.friendlyName||"TV");$("player").pause();return true}
+catch(e){$("castStatus").textContent="Tap Cast to TV to send it to the living room ("+(e.message||e)+")";return false}}
+let deepLinkDone=false;
+async function deepLink(){if(deepLinkDone)return;const p=new URLSearchParams(location.search);
+const title=p.get("title")||p.get("q");if(!title)return;deepLinkDone=true;
+const season=Number(p.get("season")||p.get("s")||0),episode=Number(p.get("episode")||p.get("e")||0);
+try{const r=await api("/api/movie-night/resolve?title="+encodeURIComponent(title)+(season?"&season="+season:"")+(episode?"&episode="+episode:""));
+$("search").value=r.title;
+if(p.get("autoplay")==="0"){$("results").textContent="Ready: "+r.title;return}
+if(r.kind==="movie"){await play({kind:"movie",id:r.id,ext:"mp4",label:r.title,key:"movie:"+r.id})}
+else{const eps=await openSeries({id:r.id,title:r.title});
+const ep=r.episode?eps.find(e=>e.id===r.episode.id):eps[0];
+if(ep)await play({kind:"series",id:ep.id,ext:ep.ext,label:r.title+" S"+String(ep.season).padStart(2,"0")+"E"+String(ep.episode).padStart(2,"0"),key:"series:"+r.id,episodeId:ep.id})}
+if(p.get("cast")==="1")await startCast();
+}catch(e){$("results").textContent="Deep link: "+e.message}}
 async function play(it){current=it;const v=$("player");v.classList.remove("hidden");$("castBar").classList.remove("hidden");
 v.src="/api/movie-night/stream?kind="+it.kind+"&id="+it.id+"&ext="+encodeURIComponent(it.ext||"mp4");
 progress[it.key]={...it,at:new Date().toISOString()};renderContinue();
