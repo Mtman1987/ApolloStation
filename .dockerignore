@@ -1,3 +1,10 @@
+# Keep in sync with the tar excludes in
+# .github/workflows/hostless-folder-deploy.yml (lean Tier 2, 2026-12-18):
+# ship only runtime. scripts/ keeps hostless/ (start/build),
+# build-rtc-browser.mjs (build-node) and setup-local-browser.mjs
+# (runtime import of tools/apollo-bulletin/browser-worker.mjs and
+# services/restream-control); tools/ keeps only apollo-bulletin/
+# (Node 1 service + Hostless cron in hostless.yaml).
 .git
 .github
 tests
@@ -6,9 +13,24 @@ archive
 mt-delete-me-archive
 sandbox
 deploy
+infra
+recovery-input
 coverage
 playwright-report
 test-results
 **/__pycache__
 *.log
 *.tmp
+.env
+.env.*
+/*.png
+apps/streamweaver/assets/*.glb.part-*
+apps/nebula-arcade/assets/legacy-games
+scripts/*
+!scripts/hostless
+!scripts/hostless/**
+!scripts/build-rtc-browser.mjs
+!scripts/setup-local-browser.mjs
+tools/*
+!tools/apollo-bulletin
+!tools/apollo-bulletin/**

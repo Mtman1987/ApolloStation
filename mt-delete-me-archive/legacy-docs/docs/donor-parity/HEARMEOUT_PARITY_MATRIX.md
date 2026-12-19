@@ -45,7 +45,7 @@ Status key: EQUIV = Apollo already covers it (cite evidence); VERIFY = Apollo ha
 
 ## HMO-011 API contracts
 
-Donor has about 106 `route.ts` files. Apollo's HearMeOut API is about 30 endpoints dispatched in `web-server-v3.ts`, `web-server-v2.ts`, and `discord-http.ts`. Per-route contract tests have not been written. This matrix does not yet cover request validation, origin checks, size limits or error shapes per route. That is the next step once the DECIDE items are resolved.
+Donor has about 106 `route.ts` files. Apollo's HearMeOut API is about 30 endpoints dispatched in `web-server-v3.ts` and `discord-http.ts`. Per-route contract tests have not been written. This matrix does not yet cover request validation, origin checks, size limits or error shapes per route. That is the next step once the DECIDE items are resolved.
 
 ## Open decisions for the owner
 

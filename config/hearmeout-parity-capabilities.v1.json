@@ -361,7 +361,6 @@
       ],
       "apollo": [
         "apps/hearmeout/src/web-server-v3.ts",
-        "apps/hearmeout/src/web-server-v2.ts",
         "apps/hearmeout/src/discord-http.ts"
       ],
       "tests": [

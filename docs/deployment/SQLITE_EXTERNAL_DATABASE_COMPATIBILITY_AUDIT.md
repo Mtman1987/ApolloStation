@@ -80,7 +80,6 @@ A repository-wide GitHub code search for `DatabaseSync` returned at least 100 ma
 - `apps/hearmeout/src/room-persona-speech.ts`
 - `apps/hearmeout/src/voice-bridge.ts`
 - `apps/hearmeout/src/broadcast-program.ts`
-- `apps/hearmeout/src/web-server-v2.ts`
 - `apps/hearmeout/src/room-media-core.ts`
 - `apps/hearmeout/src/web-server-v3.ts`
 
