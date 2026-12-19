@@ -36,7 +36,7 @@ SPMT owns canonical identity, tenant membership, shared events/jobs, provider gr
 | src/room-persona-routing.ts and room-persona-speech.ts | Persona routing and speech publication |
 | src/suite-action-worker.ts and suite-action-executor.ts | Durable typed bot/room actions |
 
-The current web host is web-server-v3.ts. Earlier web-server.ts and web-server-v2.ts are historical versions; do not route production back to them without an explicit regression/rollback reason.
+The current web host is web-server-v3.ts. Earlier web-server.ts is a historical version; do not route production back to it without an explicit regression/rollback reason.
 
 ## 3. Media and playback flow
 

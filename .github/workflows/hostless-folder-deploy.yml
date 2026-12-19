@@ -78,12 +78,57 @@ jobs:
         run: |
           sed -i 's|^  command:.*|  command: "true"|' hostless.yaml
           grep 'command:' hostless.yaml
-          tar -czf /tmp/deploy.tar.gz \
+          # Lean Tier 2 (2026-12-18): ship only runtime; keep in sync with
+          # .dockerignore. scripts/ ships only hostless/ (start/build),
+          # build-rtc-browser.mjs (invoked by build-node) and
+          # setup-local-browser.mjs (imported at runtime by
+          # tools/apollo-bulletin/browser-worker.mjs and referenced by
+          # services/restream-control); tools/ ships only apollo-bulletin/
+          # (Node 1 service + Hostless cron). The rest of scripts/ and
+          # tools/ is Actions/local-only and stays in git. Root *.png are
+          # avatar reference views read from git by the keentools workflow;
+          # the GLB part files and legacy-games have no runtime references.
+          # A future runtime script/tool must be added to the keepers here
+          # and in .dockerignore, or it will not ship.
+          excludes=()
+          for entry in scripts/* tools/*; do
+            case "$entry" in
+              scripts/hostless|scripts/build-rtc-browser.mjs|scripts/setup-local-browser.mjs|tools/apollo-bulletin) ;;
+              *) excludes+=("--exclude=$entry") ;;
+            esac
+          done
+          tar --no-wildcards-match-slash -czf /tmp/deploy.tar.gz \
             --exclude='.git' --exclude='.github' --exclude='tests' \
             --exclude='docs' --exclude='archive' --exclude='mt-delete-me-archive' \
-            --exclude='sandbox' --exclude='deploy' --exclude='.env' --exclude='.env.*' \
+            --exclude='sandbox' --exclude='deploy' --exclude='infra' \
+            --exclude='recovery-input' --exclude='coverage' \
+            --exclude='playwright-report' --exclude='test-results' \
+            --exclude='__pycache__' --exclude='./*.log' --exclude='./*.tmp' \
+            --exclude='.env' --exclude='.env.*' --exclude='./*.png' \
+            --exclude='apps/streamweaver/assets/*.glb.part-*' \
+            --exclude='apps/nebula-arcade/assets/legacy-games' \
+            "${excludes[@]}" \
             .
           ls -lh /tmp/deploy.tar.gz
+          # Fail before upload if a runtime keeper was excluded by mistake
+          # or a lean-excluded path leaked into the tar.
+          tar -tzf /tmp/deploy.tar.gz > /tmp/deploy-contents.txt
+          for keeper in ./scripts/hostless/start-node.mjs ./scripts/hostless/build-node.mjs ./scripts/build-rtc-browser.mjs ./scripts/setup-local-browser.mjs ./tools/apollo-bulletin/server.mjs ./tools/apollo-bulletin/cron-tick.mjs ./hostless.yaml ./package.json; do
+            grep -qx "$keeper" /tmp/deploy-contents.txt || { echo "::error::runtime keeper missing from deploy tar: $keeper"; exit 1; }
+          done
+          if grep -qE '^\./[^/]+\.png$|\.glb\.part-|legacy-games/|^\./(infra|recovery-input)/' /tmp/deploy-contents.txt; then
+            echo "::error::lean-excluded path leaked into deploy tar:"
+            grep -E '^\./[^/]+\.png$|\.glb\.part-|legacy-games/|^\./(infra|recovery-input)/' /tmp/deploy-contents.txt
+            exit 1
+          fi
+          if grep -E '^\./scripts/' /tmp/deploy-contents.txt | grep -vE '^\./scripts/($|hostless/|build-rtc-browser\.mjs$|setup-local-browser\.mjs$)' | grep -q .; then
+            echo "::error::non-keeper scripts/ path leaked into deploy tar"
+            exit 1
+          fi
+          if grep -E '^\./tools/' /tmp/deploy-contents.txt | grep -vE '^\./tools/($|apollo-bulletin/)' | grep -q .; then
+            echo "::error::non-keeper tools/ path leaked into deploy tar"
+            exit 1
+          fi
       - name: Upload to Hostless
         if: inputs.node == 'both' || inputs.node == matrix.node
         env:
