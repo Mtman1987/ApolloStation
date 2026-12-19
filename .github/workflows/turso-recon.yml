@@ -2,10 +2,22 @@ name: Turso read-only recon
 
 # Read-only diagnostics for the Apollo persistence recovery. The recon
 # script refuses to send anything but SELECT / PRAGMA statements to Turso.
-# Dispatch manually; there are no inputs and no free-text SQL.
+# Dispatch manually; no free-text SQL. The `script` input selects which
+# read-only script runs: turso-recon (default) or turso-classify (the
+# staged-document classification). Branch dispatches are allowed so an
+# unmerged script can run from its PR branch; checkout follows the ref.
 
 on:
   workflow_dispatch:
+    inputs:
+      script:
+        description: Read-only script to run
+        type: choice
+        options:
+          - turso-recon
+          - turso-classify
+        default: turso-recon
+        required: true
 
 permissions:
   contents: read
@@ -18,7 +30,6 @@ concurrency:
 jobs:
   recon:
     name: Read-only Turso recon (SELECT/PRAGMA only)
-    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -26,10 +37,10 @@ jobs:
       NODE1_TURSO_AUTH_TOKEN: ${{ secrets.NODE1_TURSO_AUTH_TOKEN }}
       NODE2_TURSO_AUTH_TOKEN: ${{ secrets.NODE2_TURSO_AUTH_TOKEN }}
     steps:
-      - name: Check out main
+      - name: Check out dispatched ref
         uses: actions/checkout@v4
         with:
-          ref: main
+          ref: ${{ github.ref }}
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -39,21 +50,23 @@ jobs:
           test -n "$TURSO_DATABASE_URL" || { echo "::error::Turso database URL is not configured"; exit 1; }
           test -n "$NODE1_TURSO_AUTH_TOKEN" || { echo "::error::NODE1_TURSO_AUTH_TOKEN missing"; exit 1; }
           test -n "$NODE2_TURSO_AUTH_TOKEN" || { echo "::error::NODE2_TURSO_AUTH_TOKEN missing"; exit 1; }
-          node --check scripts/turso-recon.mjs
-      - name: Run read-only recon
-        run: node scripts/turso-recon.mjs
+          node --check scripts/${{ inputs.script }}.mjs
+      - name: Run read-only script
+        run: node scripts/${{ inputs.script }}.mjs
       - name: Upload recon report artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: turso-recon-report
+          name: ${{ inputs.script }}-report
           path: |
             turso-recon-report.json
             turso-recon-digest.md
+            turso-classify-report.json
+            turso-classify-digest.md
           if-no-files-found: warn
           retention-days: 30
       - name: Publish recon digest to Apollo diagnostics issue
-        if: always()
+        if: always() && inputs.script == 'turso-recon'
         uses: actions/github-script@v7
         with:
           script: |
@@ -77,4 +90,39 @@ jobs:
               await github.rest.issues.createComment({ owner, repo, issue_number: existing.number, body });
             } else {
               await github.rest.issues.create({ owner, repo, title, body });
+            }
+
+      - name: Publish classify digest to Apollo diagnostics issue
+        if: always() && inputs.script == 'turso-classify'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const { owner, repo } = context.repo;
+            const title = 'Turso read-only recon diagnostics';
+            let digest = 'Classify digest file was not produced; see the run log.';
+            try { digest = fs.readFileSync('turso-classify-digest.md', 'utf8'); } catch {}
+            const header = [
+              'Read-only staged-document classification executed (SELECT/PRAGMA only).',
+              '',
+              '- Run: ' + context.serverUrl + '/' + owner + '/' + repo + '/actions/runs/' + context.runId,
+              '- Commit: ' + context.sha,
+              '',
+              ''
+            ].join('\n');
+            let rest = header + digest;
+            const chunks = [];
+            while (rest.length > 55000) {
+              let cut = rest.lastIndexOf('\n', 55000);
+              if (cut < 1000) cut = 55000;
+              chunks.push(rest.slice(0, cut));
+              rest = rest.slice(cut + 1);
+            }
+            chunks.push(rest);
+            const found = await github.rest.issues.listForRepo({ owner, repo, state: 'open', per_page: 100 });
+            const existing = found.data.find(issue => issue.title === title);
+            const issueNumber = existing ? existing.number : (await github.rest.issues.create({ owner, repo, title, body: 'Turso read-only recon diagnostics' })).data.number;
+            for (let i = 0; i < chunks.length; i++) {
+              const body = (chunks.length > 1 ? ('**Staged classification digest part ' + (i + 1) + ' of ' + chunks.length + '**\n\n') : '') + chunks[i];
+              await github.rest.issues.createComment({ owner, repo, issue_number: issueNumber, body });
             }
