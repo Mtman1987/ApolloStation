@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
 import test from 'node:test';
-import { DshLoungeGames, parseLoungePaint } from '../apps/discord-stream-hub/dist/lounge-games.js';
+import { DatabaseSync } from 'node:sqlite';
+import { DshLoungeGames, parseLoungePaint, LOUNGE_ACTIVE_GAME_IDLE_EXPIRY_MS } from '../apps/discord-stream-hub/dist/lounge-games.js';
 import { DshLoungeMediaLanes, normalizeDiscordCommand } from '../apps/discord-stream-hub/dist/lounge-media-lanes.js';
 import { DshLoungeOverlayWeb } from '../apps/discord-stream-hub/dist/lounge-overlay.js';
 
@@ -126,4 +127,77 @@ test('media lanes still handle their own commands with a delegate attached', asy
   t.after(() => { lanes.close(); games.close(); rmSync(dir, { recursive: true, force: true }); });
   assert.equal(lanes.handleCommand(discord('!votebump creatorone')).ok, true);
   assert.equal(lanes.handleCommand(discord('spmt bingo join')).handled, false, 'sync media path leaves spmt for the delegate');
+});
+
+test('active game expires after 4h without action on the view path, stale actions filtered', async t => {
+  assert.equal(LOUNGE_ACTIVE_GAME_IDLE_EXPIRY_MS, 4 * 60 * 60 * 1000);
+  let now = '2026-12-16T19:30:00.000Z';
+  const games = fixture(t, { now: () => now });
+  const at = (iso) => { now = iso; };
+  await games.handleCommand(discord('spmt bingo join'));
+  assert.equal(games.view('spacemountainlive').activeGame.lastActionAt, '2026-12-16T19:30:00.000Z');
+  at('2026-12-16T23:29:59.000Z');
+  assert.equal(games.view('spacemountainlive').activeGame.id, 'bingo', 'still on screen just inside 4h');
+  at('2026-12-16T23:30:00.000Z');
+  const expired = games.view('spacemountainlive');
+  assert.equal(expired.activeGame, null, 'expired at 4h idle');
+  assert.equal(expired.players.filter(p => p.gameId === 'bingo').length, 0, 'stale roster pruned');
+  assert.deepEqual(expired.recentActions, [], 'stale actions do not reach the chat rail');
+  at('2026-12-16T20:00:00.000Z');
+  assert.equal(games.view('spacemountainlive').activeGame, null, 'expiry persisted, not just filtered');
+});
+
+test('actions for the active game refresh expiry; other games do not', async t => {
+  let now = '2026-12-16T19:30:00.000Z';
+  const games = fixture(t, { now: () => now });
+  await games.handleCommand(discord('spmt bingo join'));
+  now = '2026-12-16T22:30:00.000Z';
+  await games.handleCommand(discord('spmt bingo join', { id: '222', username: 'two' }));
+  now = '2026-12-17T02:29:00.000Z';
+  assert.equal(games.view('spacemountainlive').activeGame.id, 'bingo', 'refreshed action keeps it alive');
+  now = '2026-12-17T02:30:00.000Z';
+  assert.equal(games.view('spacemountainlive').activeGame, null);
+
+  now = '2026-12-17T03:00:00.000Z';
+  await games.handleCommand(discord('spmt bingo join'));
+  now = '2026-12-17T06:00:00.000Z';
+  const other = await games.handleCommand(discord('spmt wordstorm join', { id: '222', username: 'two' }));
+  assert.equal(other.games.activeGame.id, 'bingo', 'viewer game does not yank the screen');
+  now = '2026-12-17T07:00:01.000Z';
+  const view = games.view('spacemountainlive');
+  assert.equal(view.activeGame, null, 'other-game activity does not refresh the screen game');
+  assert.deepEqual(view.recentActions.map(a => a.gameId), ['wordstorm'], 'only fresh actions remain');
+});
+
+test('command path expires a stale game before acting on it', async t => {
+  let now = '2026-12-16T19:30:00.000Z';
+  const games = fixture(t, { now: () => now });
+  await games.handleCommand(discord('spmt bingo join'));
+  now = '2026-12-17T00:30:00.000Z';
+  const listed = await games.handleCommand(discord('!games'));
+  assert.doesNotMatch(listed.reply, /On screen now/, 'stale game is not reported on screen');
+  assert.equal(listed.games.activeGame, null);
+  const switched = await games.handleCommand(discord('!game wordstorm', { id: '222', username: 'two' }));
+  assert.equal(switched.ok, true, 'non-mod can start a game once the stale one expired');
+  assert.equal(switched.games.activeGame.id, 'wordstorm');
+});
+
+test('legacy active game without lastActionAt expires from its last recorded action', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-lounge-games-legacy-'));
+  const dbPath = join(dir, 'games.sqlite');
+  const games = new DshLoungeGames({ databasePath: dbPath, now: () => '2026-12-18T12:00:00.000Z', devStore: false, fetchImpl: async () => { throw new Error('offline'); } });
+  t.after(() => { games.close(); rmSync(dir, { recursive: true, force: true }); });
+  await games.handleCommand(discord('spmt bingo join'));
+  const db = new DatabaseSync(dbPath);
+  const rewrite = (mutate) => {
+    const row = db.prepare('SELECT body FROM dsh_lounge_games WHERE tenant_id=?').get('spacemountainlive');
+    const body = JSON.parse(row.body); mutate(body);
+    db.prepare('UPDATE dsh_lounge_games SET body=? WHERE tenant_id=?').run(JSON.stringify(body), 'spacemountainlive');
+  };
+  // Dec 16 verify-game shape: old `since`, no lastActionAt, fresh action.
+  rewrite(body => { delete body.activeGame.lastActionAt; body.activeGame.since = '2026-12-16T19:40:00.000Z'; body.recentActions[0].at = '2026-12-18T11:00:00.000Z'; });
+  assert.equal(games.view('spacemountainlive').activeGame.id, 'bingo', 'fresh recorded action keeps legacy game');
+  rewrite(body => { body.recentActions[0].at = '2026-12-16T19:40:00.000Z'; });
+  assert.equal(games.view('spacemountainlive').activeGame, null, 'legacy game idle since Dec 16 expires');
+  db.close();
 });
