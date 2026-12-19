@@ -23,13 +23,19 @@ test("readiness fails when configured Turso exists but writes are degraded", () 
   assert.deepEqual(readinessStatus({ persistenceRequired: true, persistenceAvailable: true, persistenceDegraded: true }), { ready: false, statusCode: 503 });
 });
 test("readiness requires a recent persisted cron completion when Hostless cron is enabled", () => {
-  assert.deepEqual(readinessStatus({ cronRequired: true, now: 300_000, lastCronCompletionAt: 200_000 }), { ready: true, statusCode: 200 });
-  assert.deepEqual(readinessStatus({ cronRequired: true, now: 400_001, lastCronCompletionAt: 200_000 }), { ready: false, statusCode: 503 });
+  assert.deepEqual(readinessStatus({ cronRequired: true, cronAuthConfigured: true, now: 300_000, lastCronCompletionAt: 200_000 }), { ready: true, statusCode: 200 });
+  assert.deepEqual(readinessStatus({ cronRequired: true, cronAuthConfigured: true, now: 400_001, lastCronCompletionAt: 200_000 }), { ready: false, statusCode: 503 });
 });
 test("readiness fails when cron has never completed or its timestamp is in the future", () => {
-  assert.deepEqual(readinessStatus({ cronRequired: true, now: 300_000 }), { ready: false, statusCode: 503 });
-  assert.deepEqual(readinessStatus({ cronRequired: true, now: 300_000, lastCronCompletionAt: 300_001 }), { ready: false, statusCode: 503 });
+  assert.deepEqual(readinessStatus({ cronRequired: true, cronAuthConfigured: true, now: 300_000 }), { ready: false, statusCode: 503 });
+  assert.deepEqual(readinessStatus({ cronRequired: true, cronAuthConfigured: true, now: 300_000, lastCronCompletionAt: 300_001 }), { ready: false, statusCode: 503 });
+});
+test("readiness fails closed when cron auth is missing even if completion proof is fresh", () => {
+  assert.deepEqual(readinessStatus({ cronRequired: true, cronAuthConfigured: false, cronExecutionConfirmed: true }), { ready: false, statusCode: 503 });
+});
+test("readiness requires explicit cron execution proof when no persisted timestamp is supplied", () => {
+  assert.deepEqual(readinessStatus({ cronRequired: true, cronAuthConfigured: true, cronExecutionConfirmed: false }), { ready: false, statusCode: 503 });
 });
 test("readiness passes when every required dependency is healthy", () => {
-  assert.deepEqual(readinessStatus({ browserRequired: true, browserStarted: true, browserStatus: authenticatedBrowser, persistenceRequired: true, persistenceAvailable: true, cronRequired: true, lastCronCompletionAt: 290_000, now: 300_000 }), { ready: true, statusCode: 200 });
+  assert.deepEqual(readinessStatus({ browserRequired: true, browserStarted: true, browserStatus: authenticatedBrowser, persistenceRequired: true, persistenceAvailable: true, cronRequired: true, cronAuthConfigured: true, lastCronCompletionAt: 290_000, now: 300_000 }), { ready: true, statusCode: 200 });
 });
