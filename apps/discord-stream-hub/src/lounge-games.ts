@@ -465,7 +465,7 @@ function sanitizeStored(value: unknown, now: string, origin: string): StoredGame
   const empty = emptyStored(now, origin);
   return {
     activeGame: raw.activeGame && typeof raw.activeGame.id === "string" && typeof raw.activeGame.embedUrl === "string"
-      ? { ...raw.activeGame, ...(typeof raw.activeGame.lastActionAt === "string" ? {} : { lastActionAt: undefined }) } : null,
+      ? { ...raw.activeGame, embedUrl: raw.activeGame.embedUrl, ...(typeof raw.activeGame.lastActionAt === "string" ? {} : { lastActionAt: undefined }) } as LoungeActiveGameV1 : null,
     players: Array.isArray(raw.players) ? raw.players.filter((player) => player && typeof player.userId === "string").slice(-PLAYERS_MAX) : [],
     recentActions: Array.isArray(raw.recentActions) ? raw.recentActions.filter((action) => action && typeof action.gameId === "string").slice(0, ACTIONS_MAX) : [],
     mosaic: { ...empty.mosaic, ...(raw.mosaic && typeof raw.mosaic === "object" ? raw.mosaic : {}) },
