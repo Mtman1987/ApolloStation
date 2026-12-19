@@ -187,7 +187,7 @@ export interface DshLoungeCommandResultV1 {
   state: DshLoungeStateV1;
 }
 
-/** Check-ins + shoutout requests, in the shared DSH sqlite database. */
+/** Check-ins, shoutout requests + chat ring, in the shared DSH sqlite database. */
 export class DshLoungePresenceStore {
   private readonly db: DatabaseSync;
   constructor(path: string, private readonly now: () => string = () => new Date().toISOString()) {
@@ -199,7 +199,11 @@ export class DshLoungePresenceStore {
         checked_in_at TEXT NOT NULL,PRIMARY KEY(tenant_id,user_id,day)) STRICT;
       CREATE TABLE IF NOT EXISTS dsh_lounge_shoutouts(
         tenant_id TEXT NOT NULL,twitch_login TEXT NOT NULL,requested_by TEXT NOT NULL,
-        created_at TEXT NOT NULL,PRIMARY KEY(tenant_id,twitch_login)) STRICT;`);
+        created_at TEXT NOT NULL,PRIMARY KEY(tenant_id,twitch_login)) STRICT;
+      CREATE TABLE IF NOT EXISTS dsh_lounge_chat(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,tenant_id TEXT NOT NULL,
+        display_name TEXT NOT NULL,text TEXT NOT NULL,source TEXT NOT NULL,
+        at TEXT NOT NULL) STRICT;`);
   }
   close() { this.db.close(); }
 
@@ -240,6 +244,32 @@ export class DshLoungePresenceStore {
     this.db.prepare("INSERT INTO dsh_lounge_shoutouts(tenant_id,twitch_login,requested_by,created_at) VALUES(?,?,?,?) ON CONFLICT(tenant_id,twitch_login) DO UPDATE SET requested_by=excluded.requested_by,created_at=excluded.created_at")
       .run(tenantId, login, cleanText(requestedBy, 100) || "community", createdAt);
     return { tenantId, twitchLogin: login, requestedBy, createdAt };
+  }
+
+  /** Persist one chat-ring message; prune >24h and beyond the newest 30
+   * per tenant so the table can never grow past the ring it backs. */
+  recordChat(tenantId: string, message: DshLoungeChatMessageV1): void {
+    const since = new Date(Date.parse(message.at) - 24 * 3_600_000).toISOString();
+    this.db.prepare("INSERT INTO dsh_lounge_chat(tenant_id,display_name,text,source,at) VALUES(?,?,?,?,?)")
+      .run(tenantId, message.displayName, message.text, message.source, message.at);
+    this.db.prepare("DELETE FROM dsh_lounge_chat WHERE at<?").run(since);
+    this.db.prepare(`DELETE FROM dsh_lounge_chat WHERE tenant_id=? AND id NOT IN
+      (SELECT id FROM dsh_lounge_chat WHERE tenant_id=? ORDER BY id DESC LIMIT 30)`)
+      .run(tenantId, tenantId);
+  }
+
+  /** Newest <=30 messages within the window, oldest first (feed order).
+   * Prunes expired rows on load so a restart also cleans up. */
+  recentChat(tenantId: string, sinceIso: string, limit = 30): DshLoungeChatMessageV1[] {
+    this.db.prepare("DELETE FROM dsh_lounge_chat WHERE at<?").run(sinceIso);
+    const rows = this.db.prepare("SELECT display_name AS displayName,text,source,at FROM dsh_lounge_chat WHERE tenant_id=? AND at>=? ORDER BY id DESC LIMIT ?")
+      .all(tenantId, sinceIso, Math.min(30, Math.max(1, limit))) as Array<Record<string, unknown>>;
+    return rows.reverse().map((row) => ({
+      displayName: String(row.displayName),
+      text: String(row.text),
+      at: String(row.at),
+      source: row.source === "twitch" ? "twitch" as const : "discord" as const,
+    }));
   }
 
   recentShoutouts(tenantId: string, sinceIso: string, limit = 20): DshLoungeShoutoutRequestV1[] {
@@ -498,8 +528,13 @@ export interface DshLoungePresenceServiceOptionsV1 {
   xpTenantId?: string;
   /** Injected XP leaderboard reader (tests / alternate wiring). */
   xpLeaderboard?: (tenantId: string, limit: number) => Promise<DshLoungeXpLeaderboardRowV1[]>;
-  /** Injected ChatTag/Nebula tag-state reader; absent = honest null IT. */
+  /** Injected ChatTag/Nebula tag-state reader (tests / alternate wiring);
+   * takes precedence over the Nebula poll below when it returns a value. */
   tagState?: () => DshLoungeTagStateV1 | undefined;
+  /** Nebula origin on Node 2 for GET /v1/nebula-arcade/tag/state.
+   * Defaults like lounge-games: NEBULA_ARCADE_ORIGIN /
+   * APOLLO_NODE2_ORIGIN / the Node 2 Hostless app. "" disables polling. */
+  nebulaOrigin?: string;
   syncIntervalMs?: number;
   fetchImpl?: typeof fetch;
   now?: () => string;
@@ -540,6 +575,13 @@ export class DshLoungePresenceService {
   private xpToken: { value: string; expiresAtMs: number } | undefined;
   private xpTenantResolved: string | undefined;
   private xpRowCount = 0;
+  private xpStep: string | undefined;
+  private xpErrorStep: string | undefined;
+  private tagCache: DshLoungeTagStateV1 | undefined;
+  private tagCheckedAt: string | undefined;
+  private tagFetchedAt: string | undefined;
+  private tagError: string | undefined;
+  private tagInFlight: Promise<void> | undefined;
   private appToken: { value: string; expiresAtMs: number } | undefined;
   private readonly avatarCache = new Map<string, { url: string; expiresAtMs: number }>();
   private readonly fetchImpl: typeof fetch;
@@ -568,6 +610,11 @@ export class DshLoungePresenceService {
     this.raidTrain = new DshRaidTrainStore(options.databasePath, this.now);
     this.store = new DshLoungePresenceStore(options.databasePath, this.now);
     this.directoryDb = new DatabaseSync(options.databasePath, { timeout: 5_000 });
+    // Chat ring survives restarts/deploys: reload <=30 from the last 24h.
+    try {
+      const since = new Date(Date.parse(this.now()) - 24 * 3_600_000).toISOString();
+      this.chatRing.push(...this.store.recentChat(this.tenantId, since, 30));
+    } catch { /* chat persistence degrades to the in-memory ring */ }
   }
 
   start(): void {
@@ -667,6 +714,7 @@ export class DshLoungePresenceService {
     await Promise.all([
       this.refreshTwitchLive().catch(() => undefined),
       this.refreshXpTop5().catch(() => undefined),
+      this.refreshTagState().catch(() => undefined),
     ]);
     if (this.options.writerEnabled === false) return { state: this.lounge.view(this.tenantId), changed: false };
     try {
@@ -694,14 +742,54 @@ export class DshLoungePresenceService {
     const duplicate = this.chatRing.some((entry) => entry.displayName === name && entry.text === clean
       && Math.abs(nowMs - Date.parse(entry.at)) < 15_000);
     if (duplicate) return;
-    this.chatRing.push({ displayName: name, text: clean, at: this.now(), source });
+    const message: DshLoungeChatMessageV1 = { displayName: name, text: clean, at: this.now(), source };
+    this.chatRing.push(message);
     if (this.chatRing.length > 30) this.chatRing.splice(0, this.chatRing.length - 30);
+    try { this.store.recordChat(this.tenantId, message); } catch { /* ring still serves from memory */ }
   }
 
-  /** Honest ChatTag stats from the tag-state provider when wired. */
+  private nebulaOrigin(): string {
+    return String(this.options.nebulaOrigin
+      ?? process.env.NEBULA_ARCADE_ORIGIN
+      ?? process.env.APOLLO_NODE2_ORIGIN
+      ?? "https://apollo-node-2.hostless.app").trim().replace(/\/$/, "");
+  }
+
+  /**
+   * Real ChatTag state from Nebula on Node 2
+   * (GET /v1/nebula-arcade/tag/state -> state.currentItUserId/players/
+   * lastTagAt). 5s timeout, 60s cache window; any failure keeps the
+   * last good state so a Node 2 blip never blanks IT/PLAYERS back to
+   * the Discord-online relabel. Never fabricated.
+   */
+  async refreshTagState(force = false): Promise<DshLoungeTagStateV1 | undefined> {
+    const origin = this.nebulaOrigin();
+    if (!origin) return this.tagCache;
+    if (!force && this.tagCheckedAt && Date.parse(this.now()) - Date.parse(this.tagCheckedAt) < 60_000) return this.tagCache;
+    if (this.tagInFlight) { await this.tagInFlight.catch(() => undefined); return this.tagCache; }
+    this.tagInFlight = (async () => {
+      const response = await this.fetchImpl(`${origin}/v1/nebula-arcade/tag/state`, {
+        headers: { accept: "application/json" },
+        signal: AbortSignal.timeout(5_000),
+      });
+      if (!response.ok) throw new Error(`Nebula tag state ${response.status}`);
+      this.tagCache = parseNebulaTagState(await response.json().catch(() => undefined));
+      this.tagFetchedAt = this.now();
+      this.tagError = undefined;
+    })().catch((error) => {
+      this.tagError = errorCause(error).slice(0, 200);
+      this.logger.warn(`[lounge-presence] Nebula tag state degraded (last good kept): ${this.tagError}`);
+    }).finally(() => { this.tagCheckedAt = this.now(); this.tagInFlight = undefined; });
+    await this.tagInFlight;
+    return this.tagCache;
+  }
+
+  /** Honest ChatTag stats: injected provider first, else the last good
+   * Nebula poll, else null IT + Discord-online players (labeled). */
   private tagStats(live: number, online: number): DshLoungeTagStatsV1 {
     let tag: DshLoungeTagStateV1 | undefined;
     try { tag = this.options.tagState?.(); } catch { tag = undefined; }
+    tag ??= this.tagCache;
     const itName = tag?.itName ? cleanText(tag.itName, 100) || null : null;
     const itSince = itName && tag?.itSince && Number.isFinite(Date.parse(tag.itSince)) ? tag.itSince : null;
     const players = tag && Number.isSafeInteger(tag.players) && Number(tag.players) >= 0 ? Number(tag.players) : undefined;
@@ -731,6 +819,7 @@ export class DshLoungePresenceService {
     if (!force && this.xpCheckedAt && Date.parse(this.now()) - Date.parse(this.xpCheckedAt) < 60_000) return this.xpTop5;
     if (this.xpInFlight) { await this.xpInFlight.catch(() => undefined); return this.xpTop5; }
     this.xpInFlight = (async () => {
+      this.xpStep = reader ? "reader" : "service-token";
       const rows = reader ? await reader(this.xpTenant(), 5) : await this.fetchXpLeaderboard(origin, credential);
       this.xpRowCount = rows.length;
       const top = rows
@@ -746,8 +835,10 @@ export class DshLoungePresenceService {
         }));
       if (top.length) this.xpTop5 = top;
       this.xpError = undefined;
+      this.xpErrorStep = undefined;
     })().catch((error) => {
-      this.xpError = (error instanceof Error ? error.message : String(error)).slice(0, 200);
+      this.xpErrorStep = this.xpStep;
+      this.xpError = `${this.xpStep ?? "xp"}: ${errorCause(error)}`.slice(0, 200);
       this.logger.warn(`[lounge-presence] XP leaderboard degraded: ${this.xpError}`);
     }).finally(() => { this.xpCheckedAt = this.now(); this.xpInFlight = undefined; });
     await this.xpInFlight;
@@ -781,11 +872,14 @@ export class DshLoungePresenceService {
     if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) throw new Error("XP origin must be HTTPS or loopback");
     const nowMs = Date.parse(this.now());
     if (!this.xpToken || this.xpToken.expiresAtMs < nowMs + 60_000) {
+      this.xpStep = "service-token";
       const response = await this.fetchImpl(`${origin}/v1/auth/service-token`, {
         method: "POST",
         headers: { accept: "application/json", "content-type": "application/json" },
         body: JSON.stringify({ serviceId: "discord-stream-hub", credential }),
-        signal: AbortSignal.timeout(8_000),
+        // 20s: the authority journal scan on the tiny node outran 8s;
+        // the incremental XP cache (authority-core) is the real fix.
+        signal: AbortSignal.timeout(20_000),
       });
       if (!response.ok) throw new Error(`XP service token ${response.status}`);
       const payload = asRecord(await response.json().catch(() => undefined));
@@ -794,6 +888,7 @@ export class DshLoungePresenceService {
       const expiresAt = Date.parse(String(payload?.accessExpiresAt ?? ""));
       this.xpToken = { value, expiresAtMs: Number.isFinite(expiresAt) ? expiresAt : nowMs + 10 * 60_000 };
     }
+    this.xpStep = "leaderboard";
     const response = await this.fetchImpl(`${origin}/v1/xp/leaderboard?limit=5`, {
       headers: {
         accept: "application/json",
@@ -801,7 +896,7 @@ export class DshLoungePresenceService {
         "x-spmt-app": "discord-stream-hub",
         "x-spmt-tenant": this.xpTenant(),
       },
-      signal: AbortSignal.timeout(8_000),
+      signal: AbortSignal.timeout(20_000),
     });
     if (response.status === 401 || response.status === 403) this.xpToken = undefined;
     if (!response.ok) throw new Error(`XP leaderboard ${response.status}`);
@@ -1064,25 +1159,38 @@ export class DshLoungePresenceService {
   summary() {
     const snapshot = this.snapshot();
     const state = this.lounge.view(this.tenantId);
+    const tagStats = snapshot.tagStats ?? this.tagStats(snapshot.liveCreators.length, snapshot.discordOnline.length);
     return {
       gatewayReady: this.gatewayReady,
       reducedIntents: this.reducedIntents,
       lastSyncAt: this.lastSyncAt ?? null,
       lastError: this.lastError ?? null,
-      discordOnline: snapshot.discordOnline.slice(0, 50),
+      // No discordOnline array in the state view: 50 unused entries were
+      // ~half the payload polled every 2s x 8 panels. Count only; the
+      // snapshot/feature builder still uses the full list internally.
       discordOnlineCount: snapshot.discordOnline.length,
       liveCreators: snapshot.liveCreators,
       creators: snapshot.liveCreators,
       chatFeed: snapshot.chatFeed ?? [],
-      tagStats: snapshot.tagStats ?? this.tagStats(snapshot.liveCreators.length, snapshot.discordOnline.length),
+      tagStats,
       top5: snapshot.top5 ?? [],
       top5Source: this.xpTop5.length ? "spmt-xp" : "live-viewers",
       xpLeaderboard: {
         configured: Boolean(this.options.xpLeaderboard || ((this.options.xpOrigin ?? process.env.SPMT_ORIGIN) && (this.options.xpCredential ?? process.env.DSH_WORKER_CREDENTIAL))),
         checkedAt: this.xpCheckedAt ?? null,
         error: this.xpError ?? null,
+        step: this.xpErrorStep ?? null,
+        timeoutMs: 20_000,
         tenantId: this.xpTenant(),
         rows: this.xpRowCount,
+      },
+      tag: {
+        configured: Boolean(this.options.tagState || this.nebulaOrigin()),
+        checkedAt: this.tagCheckedAt ?? null,
+        fetchedAt: this.tagFetchedAt ?? null,
+        error: this.tagError ?? null,
+        playersSource: tagStats.playersSource,
+        itSource: tagStats.itSource,
       },
       twitchHelix: {
         configured: Boolean(this.options.twitchClientId && this.options.twitchClientSecret),
@@ -1290,6 +1398,38 @@ export class DshLoungePresenceService {
       signal: AbortSignal.timeout(10_000),
     }).catch(() => undefined);
   }
+}
+
+/** Error name + message, so a timeout reads as a timeout in diagnostics
+ * (AbortSignal.timeout rejects with a bare DOMException message). */
+function errorCause(error: unknown): string {
+  if (error instanceof Error) return error.name && error.name !== "Error" ? `${error.name}: ${error.message}` : error.message;
+  return String(error);
+}
+
+/** Nebula tag/state payload -> tag-state view. Defensive over shape
+ * drift: state may nest under `state`, players may be a roster array
+ * or a count, IT may carry only a user id (resolved via the roster). */
+function parseNebulaTagState(payload: unknown): DshLoungeTagStateV1 {
+  const root = asRecord(payload);
+  const state = asRecord(root?.state) ?? root ?? {};
+  const roster = asArray(state.players).map((raw) => asRecord(raw)).filter(Boolean) as Array<Record<string, unknown>>;
+  const players = Array.isArray(state.players) ? roster.length
+    : Number.isSafeInteger(state.players) && Number(state.players) >= 0 ? Number(state.players)
+    : Number.isSafeInteger(state.playerCount) && Number(state.playerCount) >= 0 ? Number(state.playerCount)
+    : undefined;
+  const itId = cleanText(String(state.currentItUserId ?? state.itUserId ?? ""), 100);
+  const itRow = itId ? roster.find((row) => String(row.userId ?? row.id ?? "") === itId) : undefined;
+  const itName = cleanText(String(
+    state.currentItDisplayName ?? state.itDisplayName ?? state.itName
+    ?? itRow?.displayName ?? itRow?.username ?? itRow?.name ?? itId,
+  ), 100) || null;
+  const itSinceRaw = String(state.lastTagAt ?? state.itSince ?? state.currentItSince ?? "");
+  return {
+    itName,
+    itSince: itName && Number.isFinite(Date.parse(itSinceRaw)) ? itSinceRaw : null,
+    ...(players !== undefined ? { players } : {}),
+  };
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {

@@ -95,7 +95,7 @@ test('feature builder feeds creator/partner/event/community cards and excludes t
 test('writer + command lane: check-in, shoutout, raid pile join/next/leave land in lounge state', async (t) => {
   const path = tempDb(t);
   let now = '2026-12-16T18:00:00.000Z';
-  const service = new DshLoungePresenceService({ databasePath: path, tenantId: 'spacemountainlive', now: () => now });
+  const service = new DshLoungePresenceService({ databasePath: path, tenantId: 'spacemountainlive', now: () => now, nebulaOrigin: '' });
   t.after(() => service.close());
 
   const checkin = service.handleCommand({ userId: 'discord:222', displayName: 'Partner Pam', twitchLogin: 'partnerpam' }, '!partner');
@@ -208,7 +208,7 @@ test('Twitch Helix app-token poll populates liveCreators/creators/avatar/tagStat
   };
   const service = new DshLoungePresenceService({
     databasePath: path, tenantId: 'spacemountainlive', now: () => now, fetchImpl,
-    twitchClientId: 'test-client-id', twitchClientSecret: 'test-client-secret',
+    twitchClientId: 'test-client-id', twitchClientSecret: 'test-client-secret', nebulaOrigin: '',
     creatorLogins: ['CreatorOne', 'quietcreator', 'spacemountainlive'],
   });
   t.after(() => service.close());
@@ -226,6 +226,10 @@ test('Twitch Helix app-token poll populates liveCreators/creators/avatar/tagStat
   assert.equal(summary.twitchHelix.configured, true);
   assert.equal(summary.twitchHelix.trackedLogins, 2);
   assert.equal(summary.twitchHelix.error, null);
+  assert.equal(summary.discordOnline, undefined, 'state view ships no discordOnline array');
+  assert.equal(summary.discordOnlineCount, 0);
+  assert.equal(summary.tag.configured, false);
+  assert.equal(summary.xpLeaderboard.timeoutMs, 20000);
   assert.ok(summary.features.some((f) => f.id === 'live:creatorone'));
   const streamCalls = calls.filter((c) => c.includes('/helix/streams')).length;
   now = '2026-12-16T20:40:30.000Z';
@@ -237,7 +241,7 @@ test('Twitch Helix failure degrades to empty liveCreators, never throws', async 
   const path = tempDb(t);
   const service = new DshLoungePresenceService({
     databasePath: path, tenantId: 'spacemountainlive', now: () => '2026-12-16T20:40:00.000Z',
-    fetchImpl: async () => { throw new Error('network down'); },
+    fetchImpl: async () => { throw new Error('network down'); }, nebulaOrigin: '',
     twitchClientId: 'test-client-id', twitchClientSecret: 'test-client-secret',
     creatorLogins: ['creatorone'],
   });
@@ -315,7 +319,7 @@ test('Top5 = real SPMT XP leaderboard when reachable; honest live-viewers fallba
 
 test('ChatTag stats honest: null IT without tag provider, real IT with one', async (t) => {
   const path = tempDb(t);
-  const bare = new DshLoungePresenceService({ databasePath: path, tenantId: 'spacemountainlive', now: () => '2026-12-17T15:00:00.000Z' });
+  const bare = new DshLoungePresenceService({ databasePath: path, tenantId: 'spacemountainlive', now: () => '2026-12-17T15:00:00.000Z', nebulaOrigin: '' });
   t.after(() => bare.close());
   assert.deepEqual(bare.summary().tagStats, {
     live: 0, online: 0, players: 0, playersSource: 'discord-online',
@@ -348,4 +352,103 @@ test('chat feed ingress is transport-agnostic (Twitch-ready) and dedupes double 
     ['TwitchFan', 'twitch'],
     ['DiscordFan', 'discord'],
   ]);
+});
+
+test('chat ring persists in sqlite across restart, capped at 30 and pruned after 24h', async (t) => {
+  const path = tempDb(t);
+  let now = '2026-12-17T15:00:00.000Z';
+  const first = new DshLoungePresenceService({ databasePath: path, tenantId: 'spacemountainlive', now: () => now, nebulaOrigin: '' });
+  for (let i = 0; i < 35; i++) first.recordChatMessage('Ada', `message ${i}`, 'discord');
+  assert.equal(first.summary().chatFeed.length, 30);
+  first.close();
+
+  now = '2026-12-17T16:00:00.000Z';
+  const reopened = new DshLoungePresenceService({ databasePath: path, tenantId: 'spacemountainlive', now: () => now, nebulaOrigin: '' });
+  const feed = reopened.summary().chatFeed;
+  assert.equal(feed.length, 30, 'newest 30 reload after restart');
+  assert.equal(feed[0].text, 'message 5');
+  assert.equal(feed[29].text, 'message 34');
+  reopened.close();
+
+  now = '2026-12-18T15:00:01.000Z';
+  const stale = new DshLoungePresenceService({ databasePath: path, tenantId: 'spacemountainlive', now: () => now, nebulaOrigin: '' });
+  t.after(() => stale.close());
+  assert.deepEqual(stale.summary().chatFeed, [], 'messages older than 24h are pruned on load');
+});
+
+test('Nebula tag/state poll feeds tagStats and keeps last good on failure', async (t) => {
+  const path = tempDb(t);
+  let fail = false;
+  const calls = [];
+  const fetchImpl = async (url, init = {}) => {
+    calls.push(String(url));
+    assert.ok(init.signal instanceof AbortSignal, 'tag poll carries the 5s timeout signal');
+    if (fail) throw new Error('node 2 unreachable');
+    return { ok: true, status: 200, json: async () => ({ state: {
+      currentItUserId: 'u2',
+      players: [{ userId: 'u1', displayName: 'Ada' }, { userId: 'u2', displayName: 'Ben' }],
+      lastTagAt: '2026-12-17T14:42:00.000Z',
+    } }) };
+  };
+  const service = new DshLoungePresenceService({
+    databasePath: path, tenantId: 'spacemountainlive', now: () => '2026-12-17T15:00:00.000Z',
+    fetchImpl, nebulaOrigin: 'https://apollo-node-2.hostless.app',
+  });
+  t.after(() => service.close());
+  await service.refreshTagState();
+  assert.deepEqual(calls, ['https://apollo-node-2.hostless.app/v1/nebula-arcade/tag/state']);
+  let summary = service.summary();
+  assert.equal(summary.tagStats.itName, 'Ben', 'IT resolved from roster by currentItUserId');
+  assert.equal(summary.tagStats.itMinutes, 18);
+  assert.equal(summary.tagStats.players, 2);
+  assert.equal(summary.tagStats.playersSource, 'nebula-tag');
+  assert.equal(summary.tagStats.itSource, 'nebula-tag');
+  assert.deepEqual(
+    [summary.tag.configured, summary.tag.fetchedAt, summary.tag.error, summary.tag.playersSource],
+    [true, '2026-12-17T15:00:00.000Z', null, 'nebula-tag'],
+  );
+  await service.refreshTagState();
+  assert.equal(calls.length, 1, '60s cache window: no re-poll');
+
+  fail = true;
+  await service.refreshTagState(true);
+  summary = service.summary();
+  assert.equal(summary.tagStats.itName, 'Ben', 'last good tag state survives a Node 2 failure');
+  assert.equal(summary.tagStats.players, 2);
+  assert.match(summary.tag.error, /node 2 unreachable/);
+});
+
+test('XP fetch failure diagnostics name the step and cause (20s timeout)', async (t) => {
+  const path = tempDb(t);
+  const timeout = new Error('The operation was aborted due to timeout');
+  timeout.name = 'TimeoutError';
+  const service = new DshLoungePresenceService({
+    databasePath: path, tenantId: 'spacemountainlive', now: () => '2026-12-17T15:00:00.000Z',
+    xpOrigin: 'https://spmt.example', xpCredential: 'test-credential', nebulaOrigin: '',
+    fetchImpl: async (url, init = {}) => {
+      assert.ok(init.signal instanceof AbortSignal);
+      if (String(url).endsWith('/v1/auth/service-token')) {
+        return { ok: true, status: 200, json: async () => ({ accessToken: 'xp-token-test' }) };
+      }
+      throw timeout;
+    },
+  });
+  t.after(() => service.close());
+  await service.refreshXpTop5(true);
+  const summary = service.summary();
+  assert.equal(summary.top5Source, 'live-viewers', 'honest fallback while XP is down');
+  assert.equal(summary.xpLeaderboard.step, 'leaderboard');
+  assert.match(summary.xpLeaderboard.error, /^leaderboard: TimeoutError:/);
+  assert.equal(summary.xpLeaderboard.timeoutMs, 20000);
+
+  const path2 = tempDb(t);
+  const tokenDown = new DshLoungePresenceService({
+    databasePath: path2, tenantId: 'spacemountainlive', now: () => '2026-12-17T15:00:00.000Z',
+    xpOrigin: 'https://spmt.example', xpCredential: 'test-credential', nebulaOrigin: '',
+    fetchImpl: async () => { throw new Error('connect refused'); },
+  });
+  t.after(() => tokenDown.close());
+  await tokenDown.refreshXpTop5(true);
+  assert.equal(tokenDown.summary().xpLeaderboard.step, 'service-token');
+  assert.match(tokenDown.summary().xpLeaderboard.error, /^service-token: connect refused/);
 });
