@@ -78,7 +78,7 @@ export interface XpWalletV1 {
   tenantId: string; userId: string; spendableXp: number; currentXp: number;
   lifetimeXp: number; totalXp: number; rank: number; level: number;
 }
-export interface XpLeaderboardEntryV1 extends XpWalletV1 { rank: number; }
+export interface XpLeaderboardEntryV1 extends XpWalletV1 { rank: number; displayName?: string; }
 export interface XpTransferResultV1 { transferred: boolean; duplicate: boolean; amount: number; from: XpWalletV1; to: XpWalletV1; }
 export interface XpSpendResultV1 { spent: boolean; duplicate: boolean; amount: number; wallet: XpWalletV1; event?: XpEventV1; }
 export interface XpGambleSettlementV1 {
@@ -138,8 +138,9 @@ export interface AuthorityStore {
   listXp(tenantId: string, userId: string): XpEventV1[];
   // Lean aggregate seam (2026-12-18 Node 1 heap-OOM loop): wallet /
   // leaderboard / supply must not load the whole journal (182k XP rows
-  // hydrated + journaled) into heap on every poll. Durable stores answer
-  // per-user totals in SQL; the journal scan remains the fallback.
+  // hydrated + journaled) into heap on every poll. AuthorityService now
+  // caches totals incrementally from listJournal(lastSequence); this SQL
+  // aggregate remains available to stores/callers that prefer it.
   xpTotals?(tenantId?: string): Array<{ tenantId: string; userId: string; spendableXp: number; lifetimeXp: number }>;
   // Batched hydrate insert: prepared once, one transaction, no journal
   // duplicate for rows that already live in Turso. Returns inserted count.
@@ -223,6 +224,15 @@ export class AuthorityService {
   private readonly store: AuthorityStore;
   private readonly now: () => string;
   private readonly idFactory: (prefix: string) => string;
+  // Incremental XP totals, shared by leaderboard/wallet/balance/supply.
+  // Built once from the journal, then each call applies only entries after
+  // xpCacheSequence (listJournal(lastSequence)) instead of rescanning the
+  // whole journal (182k XP rows) on every poll. Raw spendable may go
+  // negative mid-ledger; readers clamp where they always have.
+  private readonly xpTotalsCache = new Map<string, { tenantId: string; userId: string; spendableXp: number; lifetimeXp: number; displayName?: string }>();
+  private readonly xpDisplayNames = new Map<string, string>();
+  private xpCacheSequence = 0;
+  private xpCacheInvalidDelta = false;
 
   constructor(options: AuthorityServiceOptions) {
     this.store = options.store;
@@ -313,28 +323,16 @@ export class AuthorityService {
   }
 
   getXpBalance(tenantId: string, userId: string) {
-    if (this.store.xpTotals) return this.store.xpTotals(tenantId).find((item) => item.userId === userId)?.spendableXp ?? 0;
-    return this.store.listXp(tenantId, userId).reduce((total, item) => total + item.delta, 0);
+    this.refreshXpTotalsCache();
+    return this.xpTotalsCache.get(`${tenantId}\0${userId}`)?.spendableXp ?? 0;
   }
 
   /** Outstanding spendable units, never lifetime earnings. Only the aggregate leaves authority. */
   getXpSupply() {
-    if (this.store.xpTotals) {
-      let total = 0n;
-      for (const item of this.store.xpTotals()) if (item.spendableXp > 0) total += BigInt(item.spendableXp);
-      if (total > BigInt(Number.MAX_SAFE_INTEGER)) throw new AuthorityValidationError("XP supply exceeds the supported range");
-      return { spendableSupply: Number(total), measuredAt: this.now() };
-    }
-    const balances = new Map<string, bigint>();
-    for (const entry of this.store.listJournal()) {
-      if (entry.kind !== "xp") continue;
-      const event = entry.payload as unknown as XpEventV1;
-      if (!Number.isSafeInteger(event.delta)) throw new AuthorityValidationError("XP ledger contains an invalid amount");
-      const key = JSON.stringify([event.tenantId, event.userId]);
-      balances.set(key, (balances.get(key) ?? 0n) + BigInt(event.delta));
-    }
+    this.refreshXpTotalsCache();
+    if (this.xpCacheInvalidDelta) throw new AuthorityValidationError("XP ledger contains an invalid amount");
     let total = 0n;
-    for (const balance of balances.values()) if (balance > 0n) total += balance;
+    for (const item of this.xpTotalsCache.values()) if (item.spendableXp > 0) total += BigInt(item.spendableXp);
     if (total > BigInt(Number.MAX_SAFE_INTEGER)) throw new AuthorityValidationError("XP supply exceeds the supported range");
     return { spendableSupply: Number(total), measuredAt: this.now() };
   }
@@ -358,7 +356,7 @@ export class AuthorityService {
   getXpLeaderboard(tenantId: string, limit = 10): XpLeaderboardEntryV1[] {
     requireId(tenantId, "tenantId");
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new AuthorityValidationError("XP leaderboard limit must be from 1 through 100");
-    return this.xpLifetimeTotals(tenantId).slice(0, limit).map((item, index) => ({ tenantId, userId: item.userId, spendableXp: item.spendableXp, currentXp: item.spendableXp, lifetimeXp: item.lifetimeXp, totalXp: item.lifetimeXp, rank: index + 1, level: Math.floor(Math.sqrt(item.lifetimeXp / 100)) + 1 }));
+    return this.xpLifetimeTotals(tenantId).slice(0, limit).map((item, index) => ({ tenantId, userId: item.userId, ...(item.displayName ? { displayName: item.displayName } : {}), spendableXp: item.spendableXp, currentXp: item.spendableXp, lifetimeXp: item.lifetimeXp, totalXp: item.lifetimeXp, rank: index + 1, level: Math.floor(Math.sqrt(item.lifetimeXp / 100)) + 1 }));
   }
 
   spendXp(input: { tenantId: string; userId: string; amount: number; sourceAppId: string; eventType?: string; reason?: string; idempotencyKey: string; metadata?: Record<string, unknown> }): XpSpendResultV1 {
@@ -573,21 +571,45 @@ export class AuthorityService {
     });
   }
 
-  private xpLifetimeTotals(tenantId: string) {
-    if (this.store.xpTotals) return this.store.xpTotals(tenantId)
-      .map((item) => ({ userId: item.userId, spendableXp: Math.max(0, item.spendableXp), lifetimeXp: Math.max(0, item.lifetimeXp) }))
-      .sort((a, b) => b.lifetimeXp - a.lifetimeXp || a.userId.localeCompare(b.userId));
-    const totals = new Map<string, { userId: string; spendableXp: number; lifetimeXp: number }>();
-    for (const entry of this.store.listJournal()) {
-      if (entry.kind !== "xp" || entry.tenantId !== tenantId) continue;
+  /** Apply only journal entries after the cached sequence. First call
+   * builds the cache; later calls are O(new entries), never a full scan.
+   * Assumes journaled XP is the ledger of record: rows inserted without a
+   * journal entry (appendXpBatch hydrate) must land before the first
+   * totals read, or they are picked up on the next process start. */
+  private refreshXpTotalsCache() {
+    for (const entry of this.store.listJournal(this.xpCacheSequence)) {
+      if (!Number.isSafeInteger(entry.sequence) || entry.sequence <= this.xpCacheSequence) continue;
+      this.xpCacheSequence = entry.sequence;
+      if (entry.kind === "user") {
+        const name = xpDisplayName(entry.payload);
+        const userId = typeof entry.payload.id === "string" ? entry.payload.id : entry.recordId;
+        if (name && userId) this.xpDisplayNames.set(userId, name);
+        continue;
+      }
+      if (entry.kind !== "xp") continue;
       const event = entry.payload as unknown as XpEventV1;
-      if (!event.userId || !Number.isSafeInteger(event.delta)) continue;
-      const current = totals.get(event.userId) ?? { userId: event.userId, spendableXp: 0, lifetimeXp: 0 };
+      const tenantId = event.tenantId ?? entry.tenantId;
+      if (!tenantId || !event.userId) continue;
+      if (!Number.isSafeInteger(event.delta)) { this.xpCacheInvalidDelta = true; continue; }
+      const key = `${tenantId}\0${event.userId}`;
+      const current = this.xpTotalsCache.get(key) ?? { tenantId, userId: event.userId, spendableXp: 0, lifetimeXp: 0 };
       current.spendableXp += event.delta;
       if (event.delta > 0 && event.metadata?.lifetimeEligible !== false) current.lifetimeXp += event.delta;
-      totals.set(event.userId, current);
+      const name = xpDisplayName(event.metadata);
+      if (name) current.displayName = name;
+      this.xpTotalsCache.set(key, current);
     }
-    return [...totals.values()].map((item) => ({ ...item, spendableXp: Math.max(0, item.spendableXp), lifetimeXp: Math.max(0, item.lifetimeXp) })).sort((a, b) => b.lifetimeXp - a.lifetimeXp || a.userId.localeCompare(b.userId));
+  }
+
+  private xpLifetimeTotals(tenantId: string) {
+    this.refreshXpTotalsCache();
+    return [...this.xpTotalsCache.values()]
+      .filter((item) => item.tenantId === tenantId)
+      .map((item) => {
+        const displayName = item.displayName ?? this.xpDisplayNames.get(item.userId);
+        return { userId: item.userId, ...(displayName ? { displayName } : {}), spendableXp: Math.max(0, item.spendableXp), lifetimeXp: Math.max(0, item.lifetimeXp) };
+      })
+      .sort((a, b) => b.lifetimeXp - a.lifetimeXp || a.userId.localeCompare(b.userId));
   }
 
   private requireLease(outboxId: string, workerId: string) {
@@ -694,6 +716,16 @@ function validateAppearance(value: AppearanceV1) {
     if (!Number.isFinite(value.animation.speed) || value.animation.speed < 0 || value.animation.speed > 100) throw new AuthorityValidationError("Workspace animation speed must be from 0 through 100");
     if (typeof value.animation.particles !== "boolean" || typeof value.animation.shootingStars !== "boolean") throw new AuthorityValidationError("Workspace animation toggles must be boolean");
   }
+}
+/** Real name only, when the journal carries one (XP event metadata or a
+ * user record); never invented from the userId. Latest entry wins. */
+function xpDisplayName(source: Record<string, unknown> | undefined): string | undefined {
+  if (!source) return undefined;
+  for (const key of ["displayName", "username", "name"]) {
+    const value = source[key];
+    if (typeof value === "string" && value.trim()) return value.trim().slice(0, 100);
+  }
+  return undefined;
 }
 function cloneJson<T>(value: T): T {
   if (value === undefined) return value;
