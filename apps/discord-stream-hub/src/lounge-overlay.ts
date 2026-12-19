@@ -214,7 +214,7 @@ function presenceEnvOptions() {
 
 /** Presence degrades to null: the overlay keeps its placeholder cards. */
 function presenceView(presence: DshLoungePresenceService) {
-  try { const s = presence.summary(); return { gatewayReady: s.gatewayReady, reducedIntents: s.reducedIntents, lastSyncAt: s.lastSyncAt, discordOnline: s.discordOnline, discordOnlineCount: s.discordOnlineCount, liveCreators: s.liveCreators, creators: s.creators, chatFeed: s.chatFeed, tagStats: s.tagStats, top5: s.top5, twitchHelix: s.twitchHelix, checkins: s.checkins }; } catch { return null; }
+  try { const s = presence.summary(); return { gatewayReady: s.gatewayReady, reducedIntents: s.reducedIntents, lastSyncAt: s.lastSyncAt, discordOnlineCount: s.discordOnlineCount, top5Source: s.top5Source, xpLeaderboard: s.xpLeaderboard, tag: s.tag, liveCreators: s.liveCreators, creators: s.creators, chatFeed: s.chatFeed, tagStats: s.tagStats, top5: s.top5, twitchHelix: s.twitchHelix, checkins: s.checkins }; } catch { return null; }
 }
 
 /** Media lanes degrade to null: the overlay keeps its placeholder cards. */
