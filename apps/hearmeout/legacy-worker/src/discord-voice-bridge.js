@@ -16,15 +16,25 @@ const { DiscordSpeakerPresence } = require('./discord-speaker-presence');
 // ══════════════════════════════════════════════════════════════════════════
 
 const { Readable } = require('stream');
-const wrtc = require('@roamhq/wrtc');
-Object.assign(globalThis, {
-  RTCPeerConnection: wrtc.RTCPeerConnection,
-  RTCSessionDescription: wrtc.RTCSessionDescription,
-  RTCIceCandidate: wrtc.RTCIceCandidate,
-  MediaStream: wrtc.MediaStream,
-  MediaStreamTrack: wrtc.MediaStreamTrack,
-});
-const { Peer } = require('peerjs');
+// PeerJS/wrtc are the fallback transport only. Load them lazily so the
+// lean Node 2 voice worker (LiveKit primary) ships/loads without the
+// huge wrtc native binary; fallback throws a clear error if absent.
+let wrtc = null;
+let Peer = null;
+function loadPeerTransport() {
+  if (!wrtc) {
+    wrtc = require('@roamhq/wrtc');
+    Object.assign(globalThis, {
+      RTCPeerConnection: wrtc.RTCPeerConnection,
+      RTCSessionDescription: wrtc.RTCSessionDescription,
+      RTCIceCandidate: wrtc.RTCIceCandidate,
+      MediaStream: wrtc.MediaStream,
+      MediaStreamTrack: wrtc.MediaStreamTrack,
+    });
+    Peer = require('peerjs').Peer;
+  }
+  return { wrtc, Peer };
+}
 const {
   AudioSource,
   AudioFrame,
@@ -448,6 +458,7 @@ class VoiceBridge {
   }
 
   async startPeerPublisher() {
+    loadPeerTransport();
     // This prefix sorts after hmo-voice-* so browser PeerVoiceMesh peers initiate
     // calls to this publisher without needing a separate discovery protocol.
     const basePeerId = 'hmo-zdiscord-' + String(this.roomId).replace(/[^A-Za-z0-9_-]/g, '-');
@@ -531,7 +542,7 @@ class VoiceBridge {
     if (this.stopped || !peerId || !remoteStream?.getAudioTracks) return;
     const sourceKey = 'voice:' + peerId;
     if (this.peerSinks.has(sourceKey)) return;
-    const AudioSink = wrtc.nonstandard?.RTCAudioSink;
+    const AudioSink = wrtc?.nonstandard?.RTCAudioSink;
     if (typeof AudioSink !== 'function') {
       console.warn('[VoiceBridge:' + this.roomId + '] RTCAudioSink unavailable; room microphone return is disabled on PeerJS.');
       return;

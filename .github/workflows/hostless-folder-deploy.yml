@@ -79,6 +79,7 @@ jobs:
             test -d services/hearmeout-voice/node_modules/discord.js
             test -d services/hearmeout-voice/node_modules/@discordjs/voice
             test -d services/hearmeout-voice/node_modules/@livekit/rtc-node
+            du -sh services/hearmeout-voice/node_modules services/restream-control/node_modules || true
           fi
       - name: Pack prebuilt folder
         if: inputs.node == 'both' || inputs.node == matrix.node
