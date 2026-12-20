@@ -43,5 +43,10 @@ test("env sync + folder deploy carry LiveKit and voice deps to node2", () => {
     assert.ok(sync.includes(name), `${name} missing from env sync`);
   }
   const deploy = read(".github/workflows/hostless-folder-deploy.yml");
-  assert.match(deploy, /--prefix services\/hearmeout-voice/);
+  // Voice deps must NOT bundle into the tar (upload limit); worker
+  // installs them lazily to /tmp on first bridge start.
+  assert.ok(!deploy.includes("--prefix services/hearmeout-voice"));
+  const server = read("services/hearmeout-voice/server.mjs");
+  assert.match(server, /ensureDeps/);
+  assert.match(server, /\/tmp\/hearmeout-voice-deps/);
 });
