@@ -31,7 +31,13 @@ if (stellarChatRequested && !stellarChatEnabled) {
 
 // Ensure the dedicated browser worker can install its pinned Chromium runtime on Hostless,
 // which does not preserve empty directories in the checked-out build context.
-if (role === "node1") mkdirSync(resolve(root, "scripts/local-browser"), { recursive: true });
+if (role === "node1") {
+  // Non-fatal: on the current Hostless builder this mkdir throws ENOENT
+  // (since 2026-12-19) and took the whole Node 1 deployment down with it.
+  // The browser worker provisions its runtime later; the node must start.
+  try { mkdirSync(resolve(root, "scripts/local-browser"), { recursive: true }); }
+  catch (error) { console.warn("[start-node] could not create scripts/local-browser; continuing", error?.code ?? error); }
+}
 
 function writeVersionedRuntimeConfig({ json, path, fallbackPath, label, emptyConfig, allowEmpty = true }) {
   const configPath = path || fallbackPath;
