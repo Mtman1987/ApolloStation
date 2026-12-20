@@ -26,11 +26,10 @@ test-results
 /*.png
 apps/streamweaver/assets/*.glb.part-*
 apps/nebula-arcade/assets/legacy-games
-scripts/*
-!scripts/hostless
-!scripts/hostless/**
-!scripts/build-rtc-browser.mjs
-!scripts/setup-local-browser.mjs
-tools/*
-!tools/apollo-bulletin
-!tools/apollo-bulletin/**
+# NOTE: do NOT add scripts/* or tools/* exclusions with negations here.
+# The Hostless builder does not honour the ! keeper negations: since
+# 2026-12-19 every deploy failed (Node 2 build: Cannot find module
+# /app/scripts/build-rtc-browser.mjs; Node 1 start: mkdir
+# /app/scripts/local-browser ENOENT). The folder-deploy tar already
+# ships only the runtime keepers under scripts/ and tools/, so no
+# .dockerignore rule is needed for them.
