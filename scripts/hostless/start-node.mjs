@@ -248,15 +248,21 @@ if (process.env.HEARMEOUT_ENABLED !== "0") {
   // only when every genuine external piece is present; otherwise
   // HearMeOut rooms/activity/music stay up without the bridge.
   const hearMeOutVoicePort = process.env.HEARMEOUT_VOICE_PORT ?? "3215";
+  // Normalize LiveKit URL (https:// -> wss://); an unusable value must
+  // degrade to peer voice, never crash-loop HearMeOut at boot.
+  const rawLiveKitUrl = (process.env.LIVEKIT_URL ?? process.env.NEXT_PUBLIC_LIVEKIT_URL ?? "").trim();
+  const hearMeOutLiveKitUrl = rawLiveKitUrl.replace(/^https:\/\//, "wss://").replace(/^http:\/\//, "ws://");
+  const hearMeOutLiveKitReady = /^wss:\/\/[^\s/]+/.test(hearMeOutLiveKitUrl)
+    && Boolean(process.env.LIVEKIT_API_KEY?.trim())
+    && Boolean(process.env.LIVEKIT_API_SECRET?.trim());
   const hearMeOutVoiceReady = role === "node2"
     && hearMeOutCredentialReady
     && Boolean(process.env.DISCORD_BOT_TOKEN?.trim())
-    && Boolean((process.env.LIVEKIT_URL ?? process.env.NEXT_PUBLIC_LIVEKIT_URL)?.trim())
-    && Boolean(process.env.LIVEKIT_API_KEY?.trim())
-    && Boolean(process.env.LIVEKIT_API_SECRET?.trim());
+    && hearMeOutLiveKitReady;
   if (hearMeOutVoiceReady) {
     node2.push(["services/hearmeout-voice/server.mjs", {
       HEARMEOUT_VOICE_PORT: hearMeOutVoicePort,
+      LIVEKIT_URL: hearMeOutLiveKitUrl,
       // LiveKit primary; PeerJS/wrtc fallback binary is not shipped
       // (it bloated the deploy tar past Hostless upload limits).
       DISCORD_BRIDGE_TRANSPORT: process.env.DISCORD_BRIDGE_TRANSPORT ?? "livekit",
@@ -273,6 +279,9 @@ if (process.env.HEARMEOUT_ENABLED !== "0") {
     HEARMEOUT_ACTIVITY_TENANT_ID: hearMeOutTenantId,
     HEARMEOUT_BROADCAST_EXECUTION_USER_ID: hearMeOutExecutionUserId,
     HEARMEOUT_DISCORD_GUILD_IDS: hearMeOutGuildIds,
+    // Pass normalized LiveKit URL, or strip it so RTC falls back to
+    // peer voice instead of throwing on a malformed value.
+    ...(hearMeOutLiveKitReady ? { LIVEKIT_URL: hearMeOutLiveKitUrl } : { LIVEKIT_URL: "", LIVEKIT_API_KEY: "", LIVEKIT_API_SECRET: "" }),
     ...(hearMeOutVoiceReady && !process.env.HEARMEOUT_VOICE_BRIDGE_ORIGIN?.trim()
       ? {
           HEARMEOUT_VOICE_BRIDGE_ORIGIN: `http://127.0.0.1:${hearMeOutVoicePort}`,

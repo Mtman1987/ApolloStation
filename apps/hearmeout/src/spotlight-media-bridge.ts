@@ -5,7 +5,8 @@ export class HearMeOutSpotlightBridge {
     private readonly fetchImpl: typeof fetch = fetch,
   ) {
     const url = new URL(workerOrigin);
-    if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
+    const loopback = url.hostname === '127.0.0.1' || url.hostname === 'localhost' || url.hostname === '::1';
+    if ((url.protocol !== 'https:' && !(loopback && url.protocol === 'http:')) || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
       throw new Error('Spotlight worker origin is invalid');
     }
     if (!/^Bearer [^\r\n]{16,}$/.test(authorization)) throw new Error('Spotlight worker authorization is invalid');
