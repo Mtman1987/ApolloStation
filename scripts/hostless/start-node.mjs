@@ -239,6 +239,29 @@ if (process.env.HEARMEOUT_ENABLED !== "0") {
   if (!hearMeOutDiscordReady) {
     console.warn("[hearmeout] Discord interactions deferred: needs HEARMEOUT_WORKER_CREDENTIAL + DISCORD_PUBLIC_KEY + DISCORD_CLIENT_ID + guild id; room runtime stays up without them.");
   }
+  // Lean voice worker (MT, 2026-12-20): Discord voice bridge + persona
+  // publisher, reusing the proven DISCORD_BOT_TOKEN and LiveKit Cloud.
+  // No Twitch, no Chromium/ffmpeg/yt-dlp; native deps load lazily on
+  // first bridge start so idle memory is a bare Node HTTP server.
+  // Self-provisioned like the worker credential: loopback origin +
+  // Bearer credential default here, explicit env still wins. Starts
+  // only when every genuine external piece is present; otherwise
+  // HearMeOut rooms/activity/music stay up without the bridge.
+  const hearMeOutVoicePort = process.env.HEARMEOUT_VOICE_PORT ?? "3215";
+  const hearMeOutVoiceReady = role === "node2"
+    && hearMeOutCredentialReady
+    && Boolean(process.env.DISCORD_BOT_TOKEN?.trim())
+    && Boolean((process.env.LIVEKIT_URL ?? process.env.NEXT_PUBLIC_LIVEKIT_URL)?.trim())
+    && Boolean(process.env.LIVEKIT_API_KEY?.trim())
+    && Boolean(process.env.LIVEKIT_API_SECRET?.trim());
+  if (hearMeOutVoiceReady) {
+    node2.push(["services/hearmeout-voice/server.mjs", {
+      HEARMEOUT_VOICE_PORT: hearMeOutVoicePort,
+    }, { restartOnExit: true, nodeArgs: ["--max-old-space-size=128"] }]);
+    console.info("[hearmeout-voice] Discord voice bridge + persona worker configured on Node 2 (loopback).");
+  } else if (role === "node2") {
+    console.warn("[hearmeout-voice] deferred: needs HEARMEOUT_WORKER_CREDENTIAL + DISCORD_BOT_TOKEN + LIVEKIT_URL/API_KEY/API_SECRET; rooms stay up without the Discord bridge.");
+  }
   node2.push(["apps/hearmeout/dist/web-server.js", {
     PORT: process.env.HEARMEOUT_WEB_PORT ?? "3203",
     HOST: "127.0.0.1",
@@ -247,6 +270,13 @@ if (process.env.HEARMEOUT_ENABLED !== "0") {
     HEARMEOUT_ACTIVITY_TENANT_ID: hearMeOutTenantId,
     HEARMEOUT_BROADCAST_EXECUTION_USER_ID: hearMeOutExecutionUserId,
     HEARMEOUT_DISCORD_GUILD_IDS: hearMeOutGuildIds,
+    ...(hearMeOutVoiceReady && !process.env.HEARMEOUT_VOICE_BRIDGE_ORIGIN?.trim()
+      ? {
+          HEARMEOUT_VOICE_BRIDGE_ORIGIN: `http://127.0.0.1:${hearMeOutVoicePort}`,
+          HEARMEOUT_VOICE_BRIDGE_AUTHORIZATION: `Bearer ${process.env.HEARMEOUT_WORKER_CREDENTIAL.trim()}`,
+          HEARMEOUT_VOICE_BRIDGE_TENANT_ID: process.env.HEARMEOUT_VOICE_BRIDGE_TENANT_ID?.trim() || hearMeOutTenantId,
+        }
+      : {}),
     ...(hearMeOutDiscordReady ? {} : { DISCORD_PUBLIC_KEY: "" }),
     // Single-broadcast (Lounge media/spotlight program) rides the same
     // credential; without it, strip the flag and keep rooms up.

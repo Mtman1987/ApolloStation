@@ -30,8 +30,12 @@ export class HttpHearMeOutVoiceBridgeWorker implements HearMeOutVoiceBridgeWorke
 
   constructor(private readonly options: HttpHearMeOutVoiceBridgeWorkerOptionsV1) {
     const origin = new URL(options.workerOrigin);
-    if (origin.protocol !== "https:" || origin.username || origin.password || origin.search || origin.hash || (origin.pathname !== "/" && origin.pathname !== "")) {
-      throw new Error("HearMeOut worker origin must be credential-free HTTPS with no path");
+    // The lean voice worker runs loopback-only on the same node
+    // (services/hearmeout-voice); plain HTTP is allowed there and only
+    // there. Any non-loopback worker still requires HTTPS.
+    const loopback = origin.hostname === "127.0.0.1" || origin.hostname === "localhost" || origin.hostname === "::1";
+    if ((origin.protocol !== "https:" && !(loopback && origin.protocol === "http:")) || origin.username || origin.password || origin.search || origin.hash || (origin.pathname !== "/" && origin.pathname !== "")) {
+      throw new Error("HearMeOut worker origin must be credential-free HTTPS (or loopback HTTP) with no path");
     }
     if (typeof options.getAuthorization !== "function") throw new Error("HearMeOut worker authorization source is required");
     this.origin = origin.origin;

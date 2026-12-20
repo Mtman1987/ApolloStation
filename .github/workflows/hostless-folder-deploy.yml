@@ -72,6 +72,13 @@ jobs:
             PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=true npm install --omit=dev --no-audit --no-fund --prefix services/restream-control
             test -d services/restream-control/node_modules/express
             test -d services/restream-control/node_modules/playwright
+            # Lean HearMeOut voice worker deps (Discord bridge + persona
+            # only; no Playwright/ffmpeg/yt-dlp). Bundled here so the
+            # tiny node never runs npm install at boot.
+            npm install --omit=dev --no-audit --no-fund --prefix services/hearmeout-voice
+            test -d services/hearmeout-voice/node_modules/discord.js
+            test -d services/hearmeout-voice/node_modules/@discordjs/voice
+            test -d services/hearmeout-voice/node_modules/@livekit/rtc-node
           fi
       - name: Pack prebuilt folder
         if: inputs.node == 'both' || inputs.node == matrix.node
