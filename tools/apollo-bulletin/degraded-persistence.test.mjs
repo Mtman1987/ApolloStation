@@ -48,7 +48,8 @@ test("Bulletin starts degraded instead of dying when persistence writes are bloc
         const address = await app.listen();
         const response = await fetch(`http://127.0.0.1:${address.port}/health/ready`);
         const body = await response.json();
-        assert.equal(response.status, 200);
+        assert.equal(response.status, 503);
+        assert.equal(body.ready, false);
         assert.equal(body.persistenceDegraded, true);
       } finally {
         await app.close();
