@@ -19,13 +19,36 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { existsSync, mkdirSync, copyFileSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 
+const execFileAsync = promisify(execFile);
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "../..");
 const legacySrc = resolve(root, "apps/hearmeout/legacy-worker/src");
-// Bridge/persona modules are CommonJS and resolve their native deps from
-// this service's node_modules (bundled at folder-deploy time).
-const requireFromService = createRequire(resolve(here, "package.json"));
+// Native deps are NOT bundled in the deploy tar (rtc-node/libwebrtc blew
+// the Hostless upload limit twice). They install lazily to /tmp on first
+// bridge/persona start — idle process and deploy stay lean, first start
+// pays a one-time install, redeploys reinstall on demand.
+const depsDir = process.env.HEARMEOUT_VOICE_DEPS_DIR ?? "/tmp/hearmeout-voice-deps";
+let depsReady = null;
+async function ensureDeps() {
+  if (existsSync(resolve(depsDir, "node_modules/discord.js")) && existsSync(resolve(depsDir, "node_modules/@livekit/rtc-node"))) return;
+  if (!depsReady) {
+    depsReady = (async () => {
+      mkdirSync(depsDir, { recursive: true });
+      copyFileSync(resolve(here, "package.json"), resolve(depsDir, "package.json"));
+      console.info("[hearmeout-voice] installing voice deps to " + depsDir + " (first bridge start)");
+      await execFileAsync("npm", ["install", "--omit=dev", "--no-audit", "--no-fund", "--prefix", depsDir], { timeout: 600_000, env: { ...process.env, PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "true" } });
+      console.info("[hearmeout-voice] voice deps installed");
+    })().catch((error) => { depsReady = null; throw error; });
+  }
+  return depsReady;
+}
+function requireFromDeps() {
+  return createRequire(resolve(depsDir, "package.json"));
+}
 
 const PORT = Number(process.env.HEARMEOUT_VOICE_PORT ?? 3215);
 const CREDENTIAL = (process.env.HEARMEOUT_WORKER_CREDENTIAL ?? "").trim();
@@ -39,12 +62,12 @@ let bridgeModule = null;
 let personaModule = null;
 const personas = new Map(); // `${roomId}:${personaId}` -> PersonaSession
 
-function loadBridge() {
-  if (!bridgeModule) bridgeModule = requireFromService(resolve(legacySrc, "discord-voice-bridge.js"));
+async function loadBridge() {
+  if (!bridgeModule) { await ensureDeps(); bridgeModule = requireFromDeps()(resolve(legacySrc, "discord-voice-bridge.js")); }
   return bridgeModule;
 }
-function loadPersona() {
-  if (!personaModule) personaModule = requireFromService(resolve(legacySrc, "persona-session.js"));
+async function loadPersona() {
+  if (!personaModule) { await ensureDeps(); personaModule = requireFromDeps()(resolve(legacySrc, "persona-session.js")); }
   return personaModule;
 }
 
@@ -188,7 +211,7 @@ const server = createServer(async (request, response) => {
       if (!BOT_TOKEN) return send(response, 500, { success: false, message: "DISCORD_BOT_TOKEN is not configured on the voice worker" });
       if (!LIVEKIT_URL) return send(response, 500, { success: false, message: "LIVEKIT_URL is not configured on the voice worker" });
       if (!body.guildId || !body.voiceChannelId) return send(response, 400, { success: false, message: "Missing guildId or voiceChannelId" });
-      const bridge = loadBridge();
+      const bridge = await loadBridge();
       const result = await bridge.startVoiceBridge({
         roomId,
         guildId: String(body.guildId),
@@ -230,7 +253,7 @@ const server = createServer(async (request, response) => {
       const existing = personas.get(key);
       if (existing?.isHealthy()) return send(response, 200, { success: true, action: "join", roomId, personaId, transportHealthy: true });
       await existing?.stop().catch(() => {});
-      const { PersonaSession } = loadPersona();
+      const { PersonaSession } = await loadPersona();
       const token = mintLiveKitToken({
         roomId,
         identity: `persona:${personaId}`,
