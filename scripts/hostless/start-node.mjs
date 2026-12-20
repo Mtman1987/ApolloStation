@@ -257,6 +257,9 @@ if (process.env.HEARMEOUT_ENABLED !== "0") {
   if (hearMeOutVoiceReady) {
     node2.push(["services/hearmeout-voice/server.mjs", {
       HEARMEOUT_VOICE_PORT: hearMeOutVoicePort,
+      // LiveKit primary; PeerJS/wrtc fallback binary is not shipped
+      // (it bloated the deploy tar past Hostless upload limits).
+      DISCORD_BRIDGE_TRANSPORT: process.env.DISCORD_BRIDGE_TRANSPORT ?? "livekit",
     }, { restartOnExit: true, nodeArgs: ["--max-old-space-size=128"] }]);
     console.info("[hearmeout-voice] Discord voice bridge + persona worker configured on Node 2 (loopback).");
   } else if (role === "node2") {
