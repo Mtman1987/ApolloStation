@@ -4,6 +4,8 @@ export interface AppSurfacePageV1 {
   description?: string;
   glyph?: string;
   home?: boolean;
+  /** Optional navigation group heading; pages sharing a group render together. */
+  group?: string;
 }
 
 export interface AppSurfaceShortcutV1 {
@@ -47,7 +49,8 @@ export function assertAppSurfaceManifestV1(value: unknown): AppSurfaceManifestV1
     const description = page.description === undefined ? undefined : text(page.description, "page.description", 240);
     const glyph = page.glyph === undefined ? undefined : text(page.glyph, "page.glyph", 16);
     const home = page.home === true ? true : undefined;
-    return { id, label, ...(description ? { description } : {}), ...(glyph ? { glyph } : {}), ...(home ? { home } : {}) };
+    const group = page.group === undefined ? undefined : text(page.group, "page.group", 40);
+    return { id, label, ...(description ? { description } : {}), ...(glyph ? { glyph } : {}), ...(home ? { home } : {}), ...(group ? { group } : {}) };
   });
   const homePages = pages.filter((page) => page.home);
   if (homePages.length !== 1) throw new Error("App surface manifest must declare exactly one home page");

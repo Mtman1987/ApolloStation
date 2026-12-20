@@ -7,7 +7,7 @@ import { OverlayBayParityController } from "./overlay-bay-ui.js";
 export type { SpaceMountainUiOptions, SpaceMountainViewV1 } from "./shell-ui-base.js";
 export { SPACE_MOUNTAIN_CSS } from "./shell-ui-base.js";
 
-interface AppSurfacePageV1 { id: string; label: string; description?: string; glyph?: string; home?: boolean; }
+interface AppSurfacePageV1 { id: string; label: string; description?: string; glyph?: string; home?: boolean; group?: string; }
 interface AppSurfaceManifestV1 {
   schemaVersion: 1;
   appId: string;
@@ -53,6 +53,10 @@ const APPFRAME_PRESENTATION_CSS = `
 .spmt-rocket-dock{z-index:860!important}.spmt-workspace-tray{z-index:870!important}.spmt-shell-header-stack{z-index:880!important}
 .spmt-dock-owned header{position:sticky;top:0;z-index:2;display:grid;grid-template-columns:26px minmax(0,1fr);align-items:center;gap:7px;padding:5px 5px 7px;background:linear-gradient(180deg,rgba(8,9,14,.96),rgba(8,9,14,.72));font-size:8px}.spmt-dock-owned header img{width:26px;height:26px;object-fit:contain}.spmt-dock-owned header strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.spmt-surface-glyph{width:27px;height:27px;display:grid;place-items:center;flex:0 0 auto;border:1px solid color-mix(in srgb,var(--accent2) 25%,transparent);border-radius:9px;color:var(--accent2);font-size:13px;font-weight:900}.spmt-dock-owned button[aria-current="page"]{color:#fff;border-color:color-mix(in srgb,var(--accent) 34%,transparent);background:color-mix(in srgb,var(--accent) 14%,transparent);box-shadow:inset 3px 0 0 var(--accent)}
 .spmt-space-root *{scrollbar-width:thin;scrollbar-color:transparent transparent}.spmt-space-root *:hover{scrollbar-color:color-mix(in srgb,var(--accent) 62%,transparent) transparent}.spmt-space-root *::-webkit-scrollbar{width:4px;height:4px}.spmt-space-root *::-webkit-scrollbar-track{background:transparent}.spmt-space-root *::-webkit-scrollbar-thumb{border-radius:999px;background:transparent}.spmt-space-root *:hover::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--accent) 62%,transparent)}
+.spmt-dock-group{display:flex;flex-direction:column;gap:2px}.spmt-dock-group>summary{cursor:pointer;list-style:none;padding:9px 8px 4px;font-size:11px;font-weight:900;letter-spacing:.1em;text-transform:uppercase;color:var(--accent2);min-height:32px}.spmt-dock-group>summary::-webkit-details-marker{display:none}.spmt-dock-group>summary::after{content:"▸";float:right;opacity:.7}.spmt-dock-group[open]>summary::after{content:"▾"}
+.spmt-space-root[data-spmt-grouped-dock="true"] .spmt-rocket-dock nav button{min-height:44px!important;flex-direction:row!important;justify-content:flex-start!important;gap:9px!important;padding:7px 9px!important}
+.spmt-space-root[data-spmt-grouped-dock="true"] .spmt-rocket-dock nav label{display:block!important;font-size:13px!important;font-weight:800;line-height:1.15;text-align:left}
+.spmt-space-root[data-spmt-grouped-dock="true"] .spmt-dock-owned header{font-size:13px}.spmt-space-root[data-spmt-grouped-dock="true"] .spmt-dock-apps{scrollbar-width:thin}
 @media(max-width:900px){
  .spmt-shell-header-stack{right:10px!important}
  .spmt-cosmic-header{height:72px!important;min-height:72px!important;max-height:72px!important;gap:6px!important;padding:6px 8px!important}
@@ -62,7 +66,7 @@ const APPFRAME_PRESENTATION_CSS = `
  .spmt-dock-orbit{display:grid!important;aspect-ratio:1!important;margin:0 auto 3px!important}
  .spmt-rocket-dock nav{width:100%!important;min-height:0!important;display:flex!important;flex:1!important;flex-direction:column!important;justify-content:flex-start!important;overflow:hidden!important}
  .spmt-dock-core,.spmt-dock-account,.spmt-dock-apps{min-width:0!important;display:flex!important;flex-direction:column!important}.spmt-dock-apps{overflow-y:auto!important;overflow-x:hidden!important}
- .spmt-rocket-dock nav button{min-height:43px!important;flex:0 0 auto!important;flex-direction:column!important;justify-content:center!important;gap:2px!important;padding:4px!important}.spmt-rocket-dock nav label{display:none!important}.spmt-dock-owned header{grid-template-columns:1fr;justify-items:center}.spmt-dock-owned header strong{display:none}
+ .spmt-rocket-dock nav button{min-height:43px!important;flex:0 0 auto!important;flex-direction:column!important;justify-content:center!important;gap:2px!important;padding:4px!important}.spmt-rocket-dock nav label{display:none!important}.spmt-space-root[data-spmt-grouped-dock="true"] .spmt-rocket-dock nav label{display:block!important;font-size:10px!important}.spmt-space-root[data-spmt-grouped-dock="true"] .spmt-dock-group>summary{font-size:9px;padding:7px 4px 2px}.spmt-dock-owned header{grid-template-columns:1fr;justify-items:center}.spmt-dock-owned header strong{display:none}
  .spmt-space-root[data-spmt-dock="collapsed"] .spmt-rocket-dock{left:10px!important;right:auto!important;bottom:auto!important;padding:0!important;border-radius:50%!important;overflow:hidden!important}.spmt-space-root[data-spmt-dock="collapsed"] .spmt-dock-orbit{display:grid!important;margin:0!important;border-radius:50%!important}
  .spmt-space-root .spmt-space-main,.spmt-space-root[data-spmt-view="app"] .spmt-space-main{right:9px!important;bottom:9px!important;left:9px!important}
  .spmt-workspace-tray{left:10px!important;right:10px!important;bottom:max(10px,env(safe-area-inset-bottom))!important}.spmt-workspace-frames{height:min(68dvh,640px)!important}.spmt-workspace-tray.maximized .spmt-workspace-frames{left:10px!important;right:10px!important;bottom:84px!important}
@@ -79,6 +83,7 @@ export class SpaceMountainShellUi {
   private appFrameOrigin = "";
   private surfaceManifest: AppSurfaceManifestV1 | undefined;
   private activeSurfacePage = "home";
+  private lastSyncedSurfacePage = "";
   private surfaceListener: ((event: MessageEvent<unknown>) => void) | undefined;
   private geometryListener: (() => void) | undefined;
 
@@ -171,14 +176,17 @@ export class SpaceMountainShellUi {
     // The bar and launcher are one fixed unit. Trays beneath the bar must never
     // resize the launcher, move the page, or make the circular control oval.
     const toggleSize = 72;
+    const groupedDock = Boolean(this.surfaceManifest?.pages.some((page) => page.group)) && root.dataset.spmtDock !== "collapsed";
+    root.dataset.spmtGroupedDock = groupedDock ? "true" : "false";
+    const dockWidth = groupedDock && !mobile ? 184 : toggleSize;
     header.style.setProperty("position", "fixed", "important");
-    header.style.setProperty("left", `${dockLeft + toggleSize + gap}px`, "important");
+    header.style.setProperty("left", `${dockLeft + dockWidth + gap}px`, "important");
     header.style.setProperty("right", `${mobile ? 10 : 16}px`, "important");
     main.style.setProperty("position", "fixed", "important");
     main.style.setProperty("top", `${Math.ceil(headerRect.top) + toggleSize + gap}px`, "important");
     main.style.setProperty("right", `${edge}px`, "important");
     main.style.setProperty("bottom", `${edge}px`, "important");
-    main.style.setProperty("left", `${edge}px`, "important");
+    main.style.setProperty("left", `${groupedDock && !mobile ? dockLeft + dockWidth + gap : edge}px`, "important");
     main.style.setProperty("width", "auto", "important");
     main.style.setProperty("max-width", "none", "important");
     main.style.setProperty("height", "auto", "important");
@@ -192,9 +200,9 @@ export class SpaceMountainShellUi {
     dock.style.setProperty("left", `${dockLeft}px`, "important");
     dock.style.setProperty("right", "auto", "important");
     dock.style.setProperty("top", `${Math.max(8, Math.ceil(headerRect.top))}px`, "important");
-    dock.style.setProperty("width", `${toggleSize}px`, "important");
+    dock.style.setProperty("width", `${dockWidth}px`, "important");
     dock.style.setProperty("padding", "0", "important");
-    dock.style.setProperty("border-radius", `${Math.ceil(toggleSize / 2)}px`, "important");
+    dock.style.setProperty("border-radius", `${dockWidth > toggleSize ? 26 : Math.ceil(toggleSize / 2)}px`, "important");
     const orbit = dock.querySelector<HTMLElement>(".spmt-dock-orbit");
     if (orbit) {
       orbit.style.setProperty("width", `${toggleSize}px`, "important");
@@ -286,15 +294,29 @@ export class SpaceMountainShellUi {
     const owner = this.options.root.querySelector<HTMLElement>(".spmt-dock-owned");
     const app = this.snapshot.apps.find((item) => item.appId === appId);
     if (!owner || !app) return;
-    const signature = `${manifest.appId}:${manifest.pages.map((page) => `${page.id}:${page.label}`).join("|")}`;
+    const signature = `${manifest.appId}:${manifest.pages.map((page) => `${page.id}:${page.label}:${page.group ?? ""}:${page.glyph ?? ""}`).join("|")}`;
     if (owner.dataset.spmtSurfaceSignature !== signature) {
       owner.dataset.spmtSurfaceSignature = signature;
       const theme = bridgeTheme(this.snapshot.workspace);
       const iconUrl = app.iconUrl || `/assets/product/app-icons/${theme.themeId ?? "solar-flare"}/${encodeURIComponent(appId)}.png`;
-      owner.innerHTML = `<header><img src="${escapeHtml(iconUrl)}" alt=""><strong>${escapeHtml(app.name)}</strong></header>${manifest.pages.map((page) => `<button type="button" data-spmt-surface-page="${escapeHtml(page.id)}" title="${escapeHtml(page.description ? `${page.label} — ${page.description}` : page.label)}"><span class="spmt-surface-glyph">${escapeHtml(page.glyph ?? (page.home ? "⌂" : "◇"))}</span><label>${escapeHtml(page.label)}</label></button>`).join("")}`;
+      const pageButton = (page: AppSurfacePageV1) => `<button type="button" data-spmt-surface-page="${escapeHtml(page.id)}" aria-label="${escapeHtml(page.description ? `${page.label} — ${page.description}` : page.label)}" title="${escapeHtml(page.description ? `${page.label} — ${page.description}` : page.label)}"><span class="spmt-surface-glyph" aria-hidden="true">${escapeHtml(page.glyph ?? (page.home ? "⌂" : "◇"))}</span><label>${escapeHtml(page.label)}</label></button>`;
+      // Group by name in first-appearance order; only the active page's
+      // group starts open. Ungrouped manifests render exactly as before.
+      const seenGroups = new Set<string>();
+      const navHtml: string[] = [];
+      for (const page of manifest.pages) {
+        if (!page.group) { navHtml.push(pageButton(page)); continue; }
+        if (seenGroups.has(page.group)) continue;
+        seenGroups.add(page.group);
+        const members = manifest.pages.filter((candidate) => candidate.group === page.group);
+        const open = members.some((member) => member.id === this.activeSurfacePage);
+        navHtml.push(`<details class="spmt-dock-group" data-spmt-dock-group="${escapeHtml(page.group)}"${open ? " open" : ""}><summary>${escapeHtml(page.group)}</summary>${members.map(pageButton).join("")}</details>`);
+      }
+      owner.innerHTML = `<header><img src="${escapeHtml(iconUrl)}" alt=""><strong>${escapeHtml(app.name)}</strong></header>${navHtml.join("")}`;
       owner.querySelectorAll<HTMLButtonElement>("[data-spmt-surface-page]").forEach((button) => button.addEventListener("click", () => this.openSurfacePage(button.dataset.spmtSurfacePage ?? "")));
     }
     this.syncSurfacePageState();
+    this.applyShellGeometry();
   }
 
   private openSurfacePage(pageId: string) {
@@ -310,8 +332,14 @@ export class SpaceMountainShellUi {
     this.options.root.querySelectorAll<HTMLButtonElement>("[data-spmt-surface-page]").forEach((button) => {
       const active = button.dataset.spmtSurfacePage === this.activeSurfacePage;
       button.classList.toggle("active", active);
-      if (active) button.setAttribute("aria-current", "page"); else button.removeAttribute("aria-current");
+      if (active) {
+        button.setAttribute("aria-current", "page");
+        const group = button.closest<HTMLDetailsElement>("details.spmt-dock-group");
+        if (group && !group.open) group.open = true;
+        if (this.lastSyncedSurfacePage !== this.activeSurfacePage) button.scrollIntoView({ block: "nearest" });
+      } else button.removeAttribute("aria-current");
     });
+    this.lastSyncedSurfacePage = this.activeSurfacePage;
   }
 
   private stopAppFrame() { this.appFrameHost?.stop(); this.appFrameHost = undefined; this.appFrame = undefined; this.appFrameOrigin = ""; this.surfaceManifest = undefined; this.activeSurfacePage = "home"; }

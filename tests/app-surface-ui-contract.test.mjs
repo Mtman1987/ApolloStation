@@ -33,8 +33,9 @@ test("shell viewport and fixed chrome derive geometry from the real header", asy
   assert.match(source, /dock\.style\.setProperty\("top", `\$\{Math\.max\(8, Math\.ceil\(headerRect\.top\)\)\}px`, "important"\)/);
   assert.match(source, /root\.dataset\.spmtDock === "collapsed"[\s\S]*dock\.style\.setProperty\("bottom", "auto", "important"\)/);
   assert.match(source, /const toggleSize = 72/);
-  assert.match(source, /header\.style\.setProperty\("left", `\$\{dockLeft \+ toggleSize \+ gap\}px`, "important"\)/);
-  assert.match(source, /dock\.style\.setProperty\("width", `\$\{toggleSize\}px`, "important"\)/);
+  assert.match(source, /header\.style\.setProperty\("left", `\$\{dockLeft \+ dockWidth \+ gap\}px`, "important"\)/);
+  assert.match(source, /dock\.style\.setProperty\("width", `\$\{dockWidth\}px`, "important"\)/);
+  assert.match(source, /const dockWidth = groupedDock && !mobile \? 184 : toggleSize/);
   assert.match(source, /const mainBottom = Math\.floor\(main\.getBoundingClientRect\(\)\.bottom\)/);
   assert.match(source, /orbit\.style\.setProperty\("width", `\$\{toggleSize\}px`, "important"\)/);
   assert.match(source, /orbit\.style\.setProperty\("height", `\$\{toggleSize\}px`, "important"\)/);
