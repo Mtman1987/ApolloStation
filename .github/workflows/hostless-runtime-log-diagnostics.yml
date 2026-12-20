@@ -251,7 +251,9 @@ jobs:
           import os, re, pathlib
           node = os.environ["NODE"]
           run_id = os.environ["RUN_ID"]
-          files = [pathlib.Path('hostless-diagnostics/summary.txt'), pathlib.Path('hostless-diagnostics/app-detail.json'), pathlib.Path('hostless-diagnostics/deployments.json'), pathlib.Path('hostless-diagnostics/cpu-usage.json'), pathlib.Path('hostless-diagnostics/memory-usage.json'), pathlib.Path('hostless-diagnostics/health-ready.json'), pathlib.Path('hostless-diagnostics/http-probes.txt'), pathlib.Path('hostless-diagnostics/recent-errors.log'), pathlib.Path('hostless-diagnostics/recent-warnings.log'), pathlib.Path('hostless-diagnostics/recent-info.log'), pathlib.Path('hostless-diagnostics/environment-variable-names.json'), pathlib.Path('hostless-diagnostics/environment-safe-config.json'), pathlib.Path('hostless-diagnostics/deployment.log'), pathlib.Path('hostless-diagnostics/deployment-api-logs.json'), pathlib.Path('hostless-diagnostics/post-build-logs.json'), pathlib.Path('hostless-diagnostics/deployment-detail.json')]
+          # Deployment failure logs first: summary metrics previously ate the
+          # whole excerpt budget before the actual error was ever shown.
+          files = [pathlib.Path('hostless-diagnostics/deployment.log'), pathlib.Path('hostless-diagnostics/post-build-logs.json'), pathlib.Path('hostless-diagnostics/deployment-api-logs.json'), pathlib.Path('hostless-diagnostics/summary.txt'), pathlib.Path('hostless-diagnostics/recent-errors.log'), pathlib.Path('hostless-diagnostics/app-detail.json'), pathlib.Path('hostless-diagnostics/deployments.json'), pathlib.Path('hostless-diagnostics/health-ready.json'), pathlib.Path('hostless-diagnostics/http-probes.txt')]
           files.extend(sorted(pathlib.Path('hostless-diagnostics').glob('http-*.body')))
           def redact(s):
             patterns = [(r'(?i)(authorization\s*[:=]\s*bearer\s+)\S+', r'\1[REDACTED]'), (r'(?i)(bearer\s+)\S+', r'\1[REDACTED]'), (r'(?i)(cookie|set-cookie)\s*[:=]\s*[^\r\n]+', r'\1: [REDACTED]'), (r'(?i)(["\']?(?:token|secret|password|passwd|api[_-]?key|session[_-]?key)["\']?\s*[:=]\s*["\']?)[^\s,;"\']+', r'\1[REDACTED]'), (r'(?i)(sk-[a-z0-9_-]{12,}|gh[pousr]_[a-z0-9]{20,}|github_pat_[a-z0-9_]{20,})', '[REDACTED]'), (r'(?i)(eyJ[a-z0-9_-]{10,}\.)[a-z0-9_-]{10,}(?:\.[a-z0-9_-]{10,})?', '[REDACTED-JWT]')]
@@ -262,7 +264,10 @@ jobs:
           for f in files:
             if not f.exists() or budget <= 0: continue
             content = redact(f.read_text(errors='replace'))
-            excerpt = content[:min(6000, budget)]
+            if f.name == 'summary.txt':
+              content = '\n'.join(line for line in content.splitlines() if not line.startswith(('cpu-usage:', 'memory-usage:', 'metrics query:')))
+            # Logs: the tail carries the failure; other files read from the top.
+            excerpt = content[-min(6000, budget):] if f.suffix == '.log' else content[:min(6000, budget)]
             out += ['### '+f.name, '```text', excerpt, '```', '']
             budget -= len(excerpt)
           out += ['[Issue comment excerpts are bounded; the complete sanitized collection is in the workflow artifact.]']
