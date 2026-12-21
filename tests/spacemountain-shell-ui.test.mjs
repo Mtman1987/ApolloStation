@@ -89,7 +89,7 @@ test("home and app navigation remain singular, dynamic and scene-aware", () => {
   assert.match(base, /data-theme-logo="hero-secondary"/);
   assert.match(base, /this\.snapshot\.apps\.filter\(\(app\) => app\.installed && app\.enabled/);
   assert.match(base, /APP_DOCK_NAVIGATION/);
-  assert.match(base, /"nebula-arcade"[\s\S]*label: "Games"[\s\S]*label: "Play"[\s\S]*label: "Scores"[\s\S]*label: "Settings"/);
+  assert.match(base, /"nebula-arcade"[\s\S]*label: "Games"[\s\S]*label: "Play"[\s\S]*label: "Scores"[\s\S]*view=stats&surface=shell/);
   assert.match(base, /nebula-arcade\/solar-system\.webp/);
 });
 

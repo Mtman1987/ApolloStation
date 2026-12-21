@@ -27,6 +27,6 @@ test("owned app UI inherits canonical theme and layout through AppFrame", () => 
 
 test("Nebula Arcade stays on its functional runtime while using the same catalog and shell frame", () => {
   assert.match(integratedSource, /nebulaArcadeOrigin/);
-  assert.match(shellSource, /"nebula-arcade"[\s\S]*label: "Games"[\s\S]*label: "Play"[\s\S]*label: "Scores"[\s\S]*label: "Settings"/);
+  assert.match(shellSource, /"nebula-arcade"[\s\S]*label: "Games"[\s\S]*label: "Play"[\s\S]*label: "Scores"[\s\S]*view=stats&surface=shell/);
   assert.match(shellSource, /nebula-arcade\/solar-system\.webp/);
 });
