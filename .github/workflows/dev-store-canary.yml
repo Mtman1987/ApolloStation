@@ -35,24 +35,26 @@ jobs:
           CANARY_ACTION: ${{ inputs.action }}
         run: |
           node --input-type=module - <<'NODE'
-          import { createAsyncJsonRecordStore } from "./packages/async-json-store/factory.mjs";
+          # Direct dev-store import: the factory also imports @spmt/turso-http,
+          # which needs workspace install; the canary job stays dependency-free.
+          import { DevStoreJsonRecordStore } from "./packages/async-json-store/dev-store.mjs";
 
           const action = process.env.CANARY_ACTION || "write";
           const nonce = `canary-${Date.now()}`;
           for (const service of ["nebula-arcade", "streamweaver"]) {
-            const store = createAsyncJsonRecordStore({ service, mode: "dev-store" });
+            const store = new DevStoreJsonRecordStore();
             await store.initialize();
             if (!(await store.health()).ready) {
               console.error(`::error::${service} dev-store not ready (DISCORD_BOT_TOKEN missing?)`);
               process.exit(1);
             }
             if (action === "write") {
-              await store.put("dev-store-canary", "spacemountainlive", "canary", { nonce, at: new Date().toISOString() });
+              await store.put(`${service}:dev-store-canary`, "spacemountainlive", "canary", { nonce, at: new Date().toISOString() });
               await store.flush();
             }
-            const fresh = createAsyncJsonRecordStore({ service, mode: "dev-store", devStoreOptions: { staleMs: 0 } });
+            const fresh = new DevStoreJsonRecordStore(undefined, { staleMs: 0 });
             await fresh.initialize();
-            const value = await fresh.get("dev-store-canary", "spacemountainlive", "canary");
+            const value = await fresh.get(`${service}:dev-store-canary`, "spacemountainlive", "canary");
             console.log(`${service} canary ${action}:`, JSON.stringify(value ?? null));
             if (!value?.nonce) {
               console.error(`::error::${service} canary record missing`);
