@@ -343,17 +343,17 @@ async function loadShell() {
       root: shellRoot,
       snapshot,
       onInstallApp: (app) => void installApp(app),
-      onLaunchApp: (app) => launchApp(app),
+      onLaunchApp: (app) => void launchApp(app),
       onOpenConversation: (conversation) => void openConversation(conversation),
       onSearchCommlink: (query) => void searchCommlink(query),
       onSendCommlinkMessage: (conversation, text) => sendCommlinkMessage(conversation, text),
       onComposeCommlinkMail: (recipientUserIds, subject, text) => composeCommlinkMail(recipientUserIds, subject, text),
-      onCreateForumPost: async (title, body) => { await spmt.createCommlinkForumPost(principal.tenantIds[0]!, { title, body }); shellUi?.updateForumPosts(await fetchForumPosts(principal.tenantIds[0]!)); },
-      onCreateForumReply: async (postId, body) => { await spmt.createCommlinkForumReply(principal.tenantIds[0]!, postId, { body }); shellUi?.updateForumPosts(await fetchForumPosts(principal.tenantIds[0]!)); },
-      onEditForumPost: async (postId, title, body) => { await spmt.editCommlinkForumPost(principal.tenantIds[0]!, postId, { title, body }); shellUi?.updateForumPosts(await fetchForumPosts(principal.tenantIds[0]!)); },
-      onDeleteForumPost: async (postId) => { await spmt.deleteCommlinkForumPost(principal.tenantIds[0]!, postId); shellUi?.updateForumPosts(await fetchForumPosts(principal.tenantIds[0]!)); },
-      onEditForumReply: async (postId, replyId, body) => { await spmt.editCommlinkForumReply(principal.tenantIds[0]!, postId, replyId, body); shellUi?.updateForumPosts(await fetchForumPosts(principal.tenantIds[0]!)); },
-      onDeleteForumReply: async (postId, replyId) => { await spmt.deleteCommlinkForumReply(principal.tenantIds[0]!, postId, replyId); shellUi?.updateForumPosts(await fetchForumPosts(principal.tenantIds[0]!)); },
+      onCreateForumPost: async (title, body) => { await spmt.createCommlinkForumPost(principal.tenantIds[0]!, { title, body }); shellUi?.updateForumPosts(await fetchForumPosts(principal.tenantIds[0]!), true); },
+      onCreateForumReply: async (postId, body) => { await spmt.createCommlinkForumReply(principal.tenantIds[0]!, postId, { body }); shellUi?.updateForumPosts(await fetchForumPosts(principal.tenantIds[0]!), true); },
+      onEditForumPost: async (postId, title, body) => { await spmt.editCommlinkForumPost(principal.tenantIds[0]!, postId, { title, body }); shellUi?.updateForumPosts(await fetchForumPosts(principal.tenantIds[0]!), true); },
+      onDeleteForumPost: async (postId) => { await spmt.deleteCommlinkForumPost(principal.tenantIds[0]!, postId); shellUi?.updateForumPosts(await fetchForumPosts(principal.tenantIds[0]!), true); },
+      onEditForumReply: async (postId, replyId, body) => { await spmt.editCommlinkForumReply(principal.tenantIds[0]!, postId, replyId, body); shellUi?.updateForumPosts(await fetchForumPosts(principal.tenantIds[0]!), true); },
+      onDeleteForumReply: async (postId, replyId) => { await spmt.deleteCommlinkForumReply(principal.tenantIds[0]!, postId, replyId); shellUi?.updateForumPosts(await fetchForumPosts(principal.tenantIds[0]!), true); },
       onMarkAllCommlinkRead: () => void markAllCommlinkRead(),
       onInvokeStella: (message, conversationId, routingPreference, remember) => void invokeStella(message, conversationId, routingPreference, remember),
       onExportStellarData: () => void exportStellarData(),
@@ -544,12 +544,25 @@ async function installApp(app: SpaceMountainAppCardV1) {
   try {
     await controller.installApp(principal.tenantIds[0]!, app.appId, app.allowedScopes);
     await loadShell();
+    if (app.surfaces.includes("shell")) shellUi?.openAppId(app.appId);
   } catch (error) { setStatus(message(error), "error"); }
 }
 
-function launchApp(app: SpaceMountainAppCardV1) {
+async function launchApp(app: SpaceMountainAppCardV1) {
   try {
     const principal = requirePrincipal();
+    // A listed app the tenant has not installed yet (fresh account, new
+    // catalog entry) installs in place and opens inside the shell instead of
+    // throwing "not enabled" or bouncing to a standalone page.
+    if (!app.installed) {
+      setStatus(`Installing ${app.name}…`, "working");
+      await controller.installApp(principal.tenantIds[0]!, app.appId, app.allowedScopes);
+      await loadShell();
+      if (app.surfaces.includes("shell")) { shellUi?.openAppId(app.appId); return; }
+      app = { ...app, installed: true, enabled: true, grantedScopes: app.allowedScopes };
+    }
+    if (!app.enabled) throw new Error(`${app.name} is disabled for this workspace. Reinstall it from Shipyard to enable it.`);
+    if (app.surfaces.includes("shell")) { shellUi?.openAppId(app.appId); return; }
     const mode = app.surfaces.includes("standalone") ? "standalone" : app.surfaces[0];
     if (!mode) throw new Error(`${app.name} has no launch surface`);
     const target = buildAppFrameTarget(app, principal.tenantIds[0]!, mode, crypto.randomUUID());
