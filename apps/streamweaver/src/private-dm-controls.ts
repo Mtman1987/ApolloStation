@@ -224,14 +224,13 @@ export function normalizePrivateDmState(value: unknown): PrivateDmState {
   const record = value && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown> : {};
   const id = (item: unknown) => typeof item === "string" && /^\d{5,30}$/.test(item) ? item : undefined;
-  return {
-    ...(id(record.lastKnownId) ? { lastKnownId: id(record.lastKnownId) } : {}),
-    gifEnabled: record.gifEnabled === true,
-    ...(id(record.gifMessageId) ? { gifMessageId: id(record.gifMessageId) } : {}),
-    ...(typeof record.gifUrl === "string" && record.gifUrl.startsWith("https://") ? { gifUrl: record.gifUrl.slice(0, 2048) } : {}),
-    ...(id(record.gifSourceMessageId) ? { gifSourceMessageId: id(record.gifSourceMessageId) } : {}),
-    ...(typeof record.updatedAt === "string" ? { updatedAt: record.updatedAt } : {}),
-  };
+  const state: PrivateDmState = { gifEnabled: record.gifEnabled === true };
+  const lastKnownId = id(record.lastKnownId); if (lastKnownId) state.lastKnownId = lastKnownId;
+  const gifMessageId = id(record.gifMessageId); if (gifMessageId) state.gifMessageId = gifMessageId;
+  if (typeof record.gifUrl === "string" && record.gifUrl.startsWith("https://")) state.gifUrl = record.gifUrl.slice(0, 2048);
+  const gifSourceMessageId = id(record.gifSourceMessageId); if (gifSourceMessageId) state.gifSourceMessageId = gifSourceMessageId;
+  if (typeof record.updatedAt === "string") state.updatedAt = record.updatedAt;
+  return state;
 }
 
 let cachedDevStore: DevStoreLike | undefined;

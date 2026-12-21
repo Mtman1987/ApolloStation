@@ -58,7 +58,7 @@ export class DiscordDmAdultModeStore {
 export class DiscordDmAdultModeAssistant {
   private readonly settings: DiscordDmAdultModeStore;
   private state?: PrivateDmState;
-  private devStore?: DevStoreLike;
+  private devStore: DevStoreLike | undefined;
   private devStoreChecked = false;
   private lastSweepAt = 0;
   private sweepRunning = false;
@@ -416,7 +416,7 @@ export class DiscordDmAdultModeAssistant {
           writer.destroy();
           return false;
         }
-        if (!writer.write(chunk)) await new Promise((resolve) => writer.once("drain", resolve));
+        if (!writer.write(chunk)) await new Promise<void>((resolve) => writer.once("drain", () => resolve()));
       }
       await new Promise<void>((resolve, reject) => writer.end((error?: Error | null) => error ? reject(error) : resolve()));
       return total > 0;
