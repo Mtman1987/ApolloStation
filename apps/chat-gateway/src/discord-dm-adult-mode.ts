@@ -9,9 +9,12 @@ import type { SpmtClient } from "@spmt/sdk";
 import { resolveProviderIdentity } from "@spmt/sdk/provider-identity";
 import {
   applyGifToEmbed, attachControls, buildAthenaEmbed, buildControlField, chunkEmbedText,
-  discordRest, fetchGifAttachmentUrl, loadPrivateDmDevStore, loadPrivateDmState,
-  privateDmControlBaseUrl, resolvePrivateDmControlSecret, savePrivateDmState,
-  type DevStoreLike, type PrivateDmState,
+  devStoreRotationPersistence, discordRest, dmFooterLabel, DmLaneRotation,
+  DmLaneUnavailableError, fetchGifAttachmentUrl, loadPrivateDmDevStore, loadPrivateDmState,
+  parseDmChainConfigJson, privateDmControlBaseUrl, resolveDmLaneConfig,
+  resolvePrivateDmControlSecret, routeDmIntentWithClassifier, savePrivateDmState,
+  type DevStoreLike, type DmChainConfig, type DmIntentClassifier, type DmIntentRoute,
+  type DmLaneExecutors, type PrivateDmState,
 } from "@spmt/streamweaver";
 import type { ChatProviderSenderV1, ProviderChatEnvelopeV1 } from "./index.js";
 
@@ -54,6 +57,15 @@ export class DiscordDmAdultModeStore {
  * footer), falling back to the plain-text sender if the embed POST
  * fails. A 60s DM sweep over MT's DM channel catches messages the
  * gateway missed; cursor + special-GIF slot persist in the dev-store.
+ *
+ * Lane routing (MT 2026-12-21): natural-language intent, reply in kind
+ * (voice->voice, image->image, video->GIF slot/analysis/video), with
+ * round-robin provider pools per lane (see dm-lane-router.ts). Lane
+ * executors are injected adapters — until provider choices land, an
+ * unwired lane degrades honestly in the embed instead of faking a
+ * reply. The chat lane keeps the existing stellar-core chain unless a
+ * chat executor is injected. MT is the template user; future users
+ * enter through the 18+ age-verification gate at account creation.
  */
 export class DiscordDmAdultModeAssistant {
   private readonly settings: DiscordDmAdultModeStore;
@@ -64,6 +76,8 @@ export class DiscordDmAdultModeAssistant {
   private sweepRunning = false;
   private sweepDisabledLogged = false;
   private gifQueue: Promise<unknown> = Promise.resolve();
+  private rotationPromise: Promise<DmLaneRotation> | undefined;
+  private chainConfig: DmChainConfig | undefined;
   constructor(private readonly options: {
     client: AssistantClient;
     sender: ChatProviderSenderV1;
@@ -79,6 +93,12 @@ export class DiscordDmAdultModeAssistant {
     sweepConnectionId?: string;
     sweepChannelId?: string;
     ffmpegBinary?: string;
+    /** Injected lane adapters; absent lane = honest degrade, never fake. */
+    laneExecutors?: DmLaneExecutors;
+    /** DM/public chain config; defaults to DM_LANE_CHAIN_JSON env (non-secret). */
+    laneChainConfig?: DmChainConfig;
+    intentClassifier?: DmIntentClassifier;
+    laneRotation?: DmLaneRotation;
   }) {
     this.settings = new DiscordDmAdultModeStore(options.databasePath);
   }
@@ -125,6 +145,27 @@ export class DiscordDmAdultModeAssistant {
     }
   }
 
+  private laneChain(): DmChainConfig {
+    if (!this.chainConfig) {
+      this.chainConfig = this.options.laneChainConfig
+        ?? parseDmChainConfigJson(process.env.DM_LANE_CHAIN_JSON);
+    }
+    return this.chainConfig;
+  }
+
+  private rotation(): Promise<DmLaneRotation> {
+    if (this.options.laneRotation) return Promise.resolve(this.options.laneRotation);
+    if (!this.rotationPromise) {
+      this.rotationPromise = this.store().then((store) => new DmLaneRotation(this.laneChain(), {
+        surface: "dm",
+        persistence: devStoreRotationPersistence(store, undefined, (note) =>
+          console.error(`[discord-dm] ${note}; lane state is memory-only`)),
+        onEvent: (note) => console.info(note),
+      })).catch(() => new DmLaneRotation(this.laneChain(), { surface: "dm" }));
+    }
+    return this.rotationPromise;
+  }
+
   async handle(message: DmMessage): Promise<void> {
     if (message.provider !== "discord" || message.guildId || message.isBot || !message.text.trim()) return;
     let identity;
@@ -146,15 +187,32 @@ export class DiscordDmAdultModeAssistant {
       return;
     }
 
-    // Special-GIF capture: a video/GIF attachment becomes the toggleable
-    // GIF slot. Never invents generation; conversion degrades honestly.
-    const gifNote = await this.captureSpecialGif(message).catch((error) => {
-      console.error("[discord-dm] special GIF capture failed:", error instanceof Error ? error.message : "unknown error");
-      return undefined;
-    });
+    // Natural-language lane routing, reply in kind by default. Only a
+    // GIF-slot route captures the special GIF; a video sent for
+    // analysis/generation goes to its lane instead.
+    const attachments = message.rich?.attachments ?? [];
+    const route = await routeDmIntentWithClassifier(
+      { text: message.text, attachments }, this.options.intentClassifier);
+    const gifNote = route.mode === "gif-slot"
+      ? await this.captureSpecialGif(message).catch((error) => {
+          console.error("[discord-dm] special GIF capture failed:", error instanceof Error ? error.message : "unknown error");
+          return undefined;
+        })
+      : undefined;
     const bareAttachment = message.text.trim() === "[Attachment]";
     if (gifNote && bareAttachment) {
       await this.reply(message, gifNote);
+      return;
+    }
+    if (route.intent !== "chat" || this.options.laneExecutors?.chat) {
+      const handled = await this.handleLane(message, route, identity.userId, enabled, gifNote);
+      if (handled) return;
+      // GIF-slot video with a caption and no video adapter: the GIF is
+      // kept and the caption still gets a normal chat answer below.
+    }
+    if (bareAttachment && attachments.length > 0) {
+      await this.reply(message,
+        "I got that attachment, but I can't open that kind of file in DMs yet — tell me what you'd like done with it and I'll do my best in text.");
       return;
     }
 
@@ -191,8 +249,10 @@ export class DiscordDmAdultModeAssistant {
       if (job.billedUserId !== identity.userId) throw new Error("Discord DM assistant job ownership mismatch");
       if (job.state === "succeeded") {
         const answer = String(job.result?.text ?? "").trim();
-        const provider = typeof job.result?.provider === "string" && job.result.provider.trim()
-          ? job.result.provider.trim().slice(0, 60) : undefined;
+        const provider = dmFooterLabel({
+          ...(typeof job.result?.provider === "string" ? { provider: job.result.provider } : {}),
+          ...(typeof job.result?.model === "string" ? { model: job.result.model } : {}),
+        });
         const text = [answer, gifNote].filter(Boolean).join("\n\n");
         if (text) await this.reply(message, text, provider);
         return;
@@ -204,6 +264,95 @@ export class DiscordDmAdultModeAssistant {
       await new Promise(resolve => setTimeout(resolve,this.options.pollMs ?? 1_000));
     }
     if (gifNote) await this.reply(message, gifNote);
+  }
+
+  /**
+   * Run a non-chat lane (or an injected chat executor) through its
+   * round-robin pool when providers are configured. Returns false only
+   * for the GIF-slot-with-caption fallthrough to chat. An unwired or
+   * fully-benched lane replies honestly — no fake media, no hammering
+   * an exhausted free tier, no paid overflow.
+   */
+  private async handleLane(
+    message: DmMessage,
+    route: DmIntentRoute,
+    userId: string,
+    adultMode: boolean,
+    gifNote: string | undefined,
+  ): Promise<boolean> {
+    const executors = this.options.laneExecutors ?? {};
+    const executor = executors[route.intent]
+      ?? (route.intent === "transcribe" ? executors.stt : undefined);
+    if (!executor) {
+      if (route.mode === "gif-slot" && route.promptText) return false;
+      const laneName: Record<string, string> = {
+        image: "image generation", video: "video generation", voice: "voice replies",
+        stt: "speech-to-text", transcribe: "transcription",
+        describe: "image/video description", edit: "image editing", chat: "chat",
+      };
+      await this.reply(message, [
+        `I see what you sent — that routes to my ${laneName[route.intent] ?? route.intent} lane, ` +
+        "which isn't wired to a provider yet (the provider chain is still being chosen), so I won't fake it. " +
+        "Text me in words and I'll answer right away.",
+        gifNote,
+      ].filter(Boolean).join("\n\n"));
+      return true;
+    }
+    const request = {
+      route,
+      text: route.promptText,
+      attachments: message.rich?.attachments ?? [],
+      userId,
+      adultMode,
+    };
+    try {
+      const pool = resolveDmLaneConfig(this.laneChain(), route.intent, "dm");
+      let result;
+      let chosenLabel: string | undefined;
+      if (pool.providers.length > 0) {
+        const run = await (await this.rotation()).run(route.intent,
+          (provider) => executor(request, provider));
+        result = run.value;
+        chosenLabel = dmFooterLabel({
+          provider: run.provider.provider,
+          ...(run.provider.model ? { model: run.provider.model } : {}),
+        });
+      } else {
+        // Pool unconfigured: the adapter owns its provider choice.
+        result = await executor(request, undefined);
+      }
+      const text = [
+        result.text?.trim(),
+        result.audioUrl ? `🎙️ ${result.audioUrl}` : undefined,
+        result.videoUrl ? `🎬 ${result.videoUrl}` : undefined,
+        gifNote,
+      ].filter(Boolean).join("\n\n");
+      await this.reply(
+        message,
+        text || "Done — here's what came back.",
+        dmFooterLabel(result) ?? chosenLabel,
+        result.imageUrl,
+      );
+    } catch (error) {
+      if (error instanceof DmLaneUnavailableError && error.reason === "all-benched-or-blacklisted") {
+        const retry = error.retryAtMs
+          ? ` The next free provider resets around ${new Date(error.retryAtMs).toLocaleString("en-US", { timeZone: "America/Chicago" })} (Chicago).`
+          : "";
+        await this.reply(message, [
+          `Every free provider in my ${route.intent} lane is benched right now (free-tier limits), ` +
+          `so I'm not going to hammer them or spend money to overflow.${retry} Text chat still works.`,
+          gifNote,
+        ].filter(Boolean).join("\n\n"));
+        return true;
+      }
+      console.error(`[discord-dm] ${route.intent} lane failed:`,
+        error instanceof Error ? error.message : "unknown error");
+      await this.reply(message, [
+        `That ${route.intent} request didn't go through — the provider side failed and the rotation has moved on. Try again in a bit.`,
+        gifNote,
+      ].filter(Boolean).join("\n\n"));
+    }
+    return true;
   }
 
   /**
@@ -438,11 +587,11 @@ export class DiscordDmAdultModeAssistant {
     });
   }
 
-  private async reply(message: DmMessage, text: string, provider?: string): Promise<void> {
+  private async reply(message: DmMessage, text: string, provider?: string, imageUrl?: string): Promise<void> {
     const token = this.botToken();
     if (token) {
       try {
-        await this.replyEmbed(message, text, provider, token);
+        await this.replyEmbed(message, text, provider, token, imageUrl);
         return;
       } catch (error) {
         console.error("[discord-dm] embed reply failed, falling back to text:",
@@ -461,7 +610,7 @@ export class DiscordDmAdultModeAssistant {
     });
   }
 
-  private async replyEmbed(message: DmMessage, text: string, provider: string | undefined, token: string): Promise<void> {
+  private async replyEmbed(message: DmMessage, text: string, provider: string | undefined, token: string, imageUrl?: string): Promise<void> {
     const state = await this.loadState().catch(() => undefined);
     const secret = resolvePrivateDmControlSecret() || token;
     const baseUrl = this.options.controlBaseUrl ?? privateDmControlBaseUrl();
@@ -473,6 +622,9 @@ export class DiscordDmAdultModeAssistant {
     const chunks = chunkEmbedText(text);
     for (const [index, chunk] of chunks.entries()) {
       const embed = buildAthenaEmbed(chunk, provider);
+      // Generated art owns the image slot; applyGifToEmbed below only
+      // fills an empty slot, so the special GIF never clobbers it.
+      if (imageUrl && index === 0) embed.image = { url: imageUrl };
       const posted = await discordRest(token, "POST", `/channels/${message.channelId}/messages`, {
         embeds: [embed],
         allowed_mentions: { parse: [] },

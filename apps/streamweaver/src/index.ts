@@ -72,5 +72,6 @@ export * from "./pollinations-image-provider.js";
 
 export * from "./tts-text.js";
 export * from "./private-dm-controls.js";
+export * from "./dm-lane-router.js";
 
 export * from "./async-generation-settings.js";
