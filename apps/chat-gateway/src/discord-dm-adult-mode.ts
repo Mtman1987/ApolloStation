@@ -1,12 +1,33 @@
 import { createHash } from "node:crypto";
+import { execFile } from "node:child_process";
+import { createWriteStream } from "node:fs";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { SpmtClient } from "@spmt/sdk";
 import { resolveProviderIdentity } from "@spmt/sdk/provider-identity";
+import {
+  applyGifToEmbed, attachControls, buildAthenaEmbed, buildControlField, chunkEmbedText,
+  devStoreRotationPersistence, discordRest, dmFooterLabel, DmLaneRotation,
+  DmLaneUnavailableError, fetchGifAttachmentUrl, loadPrivateDmDevStore, loadPrivateDmState,
+  parseDmChainConfigJson, privateDmControlBaseUrl, resolveDmLaneConfig,
+  resolvePrivateDmControlSecret, routeDmIntentWithClassifier, savePrivateDmState,
+  type DevStoreLike, type DmChainConfig, type DmIntentClassifier, type DmIntentRoute,
+  type DmLaneExecutors, type PrivateDmState,
+} from "@spmt/streamweaver";
 import type { ChatProviderSenderV1, ProviderChatEnvelopeV1 } from "./index.js";
 
 type DmMessage = ProviderChatEnvelopeV1;
 type IdentityResolver = typeof resolveProviderIdentity;
 type AssistantClient = Pick<SpmtClient, "invokeCommunityAssistant" | "getExecutionJob">;
+
+// MT's DM channel with the bot (not a secret; same default the dev-store
+// client carries). DEV_STORE_CHANNEL_ID overrides when provisioned.
+const MT_DM_CHANNEL_ID = "1416041303707353119";
+const MAX_VIDEO_BYTES = 25 * 1024 * 1024;
+const MAX_DOWNLOAD_BYTES = 10 * 1024 * 1024; // heap cap is 128MB; stream, don't buffer
+const MAX_GIF_BYTES = 8 * 1024 * 1024;
 
 export class DiscordDmAdultModeStore {
   private readonly db: DatabaseSync;
@@ -29,9 +50,34 @@ export class DiscordDmAdultModeStore {
   close(): void { this.db.close(); }
 }
 
-/** Routes only owner-linked Discord DMs through Apollo's hosted Stellar assistant API. */
+/**
+ * Routes only owner-linked Discord DMs through Apollo's hosted Stellar
+ * assistant API. Replies are embeds with the emoji-link control strip
+ * (🎞️/🚫 special-GIF toggle, 🗑️ delete; no components, plain-text
+ * footer), falling back to the plain-text sender if the embed POST
+ * fails. A 60s DM sweep over MT's DM channel catches messages the
+ * gateway missed; cursor + special-GIF slot persist in the dev-store.
+ *
+ * Lane routing (MT 2026-12-21): natural-language intent, reply in kind
+ * (voice->voice, image->image, video->GIF slot/analysis/video), with
+ * round-robin provider pools per lane (see dm-lane-router.ts). Lane
+ * executors are injected adapters — until provider choices land, an
+ * unwired lane degrades honestly in the embed instead of faking a
+ * reply. The chat lane keeps the existing stellar-core chain unless a
+ * chat executor is injected. MT is the template user; future users
+ * enter through the 18+ age-verification gate at account creation.
+ */
 export class DiscordDmAdultModeAssistant {
   private readonly settings: DiscordDmAdultModeStore;
+  private state?: PrivateDmState;
+  private devStore: DevStoreLike | undefined;
+  private devStoreChecked = false;
+  private lastSweepAt = 0;
+  private sweepRunning = false;
+  private sweepDisabledLogged = false;
+  private gifQueue: Promise<unknown> = Promise.resolve();
+  private rotationPromise: Promise<DmLaneRotation> | undefined;
+  private chainConfig: DmChainConfig | undefined;
   constructor(private readonly options: {
     client: AssistantClient;
     sender: ChatProviderSenderV1;
@@ -39,10 +85,86 @@ export class DiscordDmAdultModeAssistant {
     resolveIdentity?: IdentityResolver;
     waitMs?: number;
     pollMs?: number;
+    discordBotToken?: string;
+    fetchImpl?: typeof fetch;
+    controlBaseUrl?: string;
+    devStore?: DevStoreLike;
+    sweepTenantId?: string;
+    sweepConnectionId?: string;
+    sweepChannelId?: string;
+    ffmpegBinary?: string;
+    /** Injected lane adapters; absent lane = honest degrade, never fake. */
+    laneExecutors?: DmLaneExecutors;
+    /** DM/public chain config; defaults to DM_LANE_CHAIN_JSON env (non-secret). */
+    laneChainConfig?: DmChainConfig;
+    intentClassifier?: DmIntentClassifier;
+    laneRotation?: DmLaneRotation;
   }) {
     this.settings = new DiscordDmAdultModeStore(options.databasePath);
   }
   close(): void { this.settings.close(); }
+
+  private botToken(): string {
+    return (this.options.discordBotToken ?? process.env.DISCORD_BOT_TOKEN ?? "").trim();
+  }
+  private fetchImpl(): typeof fetch { return this.options.fetchImpl ?? fetch; }
+  private dmChannelId(): string {
+    return (this.options.sweepChannelId ?? process.env.DEV_STORE_CHANNEL_ID ?? MT_DM_CHANNEL_ID).trim();
+  }
+
+  private async store(): Promise<DevStoreLike | undefined> {
+    if (this.options.devStore) return this.options.devStore.enabled ? this.options.devStore : undefined;
+    if (!this.devStoreChecked) {
+      this.devStoreChecked = true;
+      this.devStore = await loadPrivateDmDevStore();
+    }
+    return this.devStore;
+  }
+
+  private async loadState(): Promise<PrivateDmState | undefined> {
+    if (this.state) return this.state;
+    const store = await this.store();
+    if (!store) return undefined;
+    try {
+      this.state = await loadPrivateDmState(store);
+    } catch (error) {
+      console.error("[discord-dm] dev-store state load failed:", error instanceof Error ? error.message : "unknown error");
+      return undefined;
+    }
+    return this.state;
+  }
+
+  private async persistState(): Promise<void> {
+    if (!this.state) return;
+    const store = await this.store();
+    if (!store) return;
+    try {
+      await savePrivateDmState(store, this.state);
+    } catch (error) {
+      console.error("[discord-dm] dev-store state save failed:", error instanceof Error ? error.message : "unknown error");
+    }
+  }
+
+  private laneChain(): DmChainConfig {
+    if (!this.chainConfig) {
+      this.chainConfig = this.options.laneChainConfig
+        ?? parseDmChainConfigJson(process.env.DM_LANE_CHAIN_JSON);
+    }
+    return this.chainConfig;
+  }
+
+  private rotation(): Promise<DmLaneRotation> {
+    if (this.options.laneRotation) return Promise.resolve(this.options.laneRotation);
+    if (!this.rotationPromise) {
+      this.rotationPromise = this.store().then((store) => new DmLaneRotation(this.laneChain(), {
+        surface: "dm",
+        persistence: devStoreRotationPersistence(store, undefined, (note) =>
+          console.error(`[discord-dm] ${note}; lane state is memory-only`)),
+        onEvent: (note) => console.info(note),
+      })).catch(() => new DmLaneRotation(this.laneChain(), { surface: "dm" }));
+    }
+    return this.rotationPromise;
+  }
 
   async handle(message: DmMessage): Promise<void> {
     if (message.provider !== "discord" || message.guildId || message.isBot || !message.text.trim()) return;
@@ -62,6 +184,35 @@ export class DiscordDmAdultModeAssistant {
       await this.reply(message, action === "status"
         ? `Adult Mode is ${enabled ? "ON" : "OFF"}.`
         : `Adult Mode is now ${next ? "ON" : "OFF"}.`);
+      return;
+    }
+
+    // Natural-language lane routing, reply in kind by default. Only a
+    // GIF-slot route captures the special GIF; a video sent for
+    // analysis/generation goes to its lane instead.
+    const attachments = message.rich?.attachments ?? [];
+    const route = await routeDmIntentWithClassifier(
+      { text: message.text, attachments }, this.options.intentClassifier);
+    const gifNote = route.mode === "gif-slot"
+      ? await this.captureSpecialGif(message).catch((error) => {
+          console.error("[discord-dm] special GIF capture failed:", error instanceof Error ? error.message : "unknown error");
+          return undefined;
+        })
+      : undefined;
+    const bareAttachment = message.text.trim() === "[Attachment]";
+    if (gifNote && bareAttachment) {
+      await this.reply(message, gifNote);
+      return;
+    }
+    if (route.intent !== "chat" || this.options.laneExecutors?.chat) {
+      const handled = await this.handleLane(message, route, identity.userId, enabled, gifNote);
+      if (handled) return;
+      // GIF-slot video with a caption and no video adapter: the GIF is
+      // kept and the caption still gets a normal chat answer below.
+    }
+    if (bareAttachment && attachments.length > 0) {
+      await this.reply(message,
+        "I got that attachment, but I can't open that kind of file in DMs yet — tell me what you'd like done with it and I'll do my best in text.");
       return;
     }
 
@@ -87,7 +238,10 @@ export class DiscordDmAdultModeAssistant {
       remember: true,
       presentation,
     },requestKey);
-    if (accepted.status !== "accepted") return;
+    if (accepted.status !== "accepted") {
+      if (gifNote) await this.reply(message, gifNote);
+      return;
+    }
 
     const deadline = Date.now() + (this.options.waitMs ?? 90_000);
     while (Date.now() < deadline) {
@@ -95,15 +249,355 @@ export class DiscordDmAdultModeAssistant {
       if (job.billedUserId !== identity.userId) throw new Error("Discord DM assistant job ownership mismatch");
       if (job.state === "succeeded") {
         const answer = String(job.result?.text ?? "").trim();
-        if (answer) await this.reply(message,answer.slice(0,1900));
+        const provider = dmFooterLabel({
+          ...(typeof job.result?.provider === "string" ? { provider: job.result.provider } : {}),
+          ...(typeof job.result?.model === "string" ? { model: job.result.model } : {}),
+        });
+        const text = [answer, gifNote].filter(Boolean).join("\n\n");
+        if (text) await this.reply(message, text, provider);
         return;
       }
-      if (["failed","cancelled","dead-letter"].includes(job.state)) return;
+      if (["failed","cancelled","dead-letter"].includes(job.state)) {
+        if (gifNote) await this.reply(message, gifNote);
+        return;
+      }
       await new Promise(resolve => setTimeout(resolve,this.options.pollMs ?? 1_000));
+    }
+    if (gifNote) await this.reply(message, gifNote);
+  }
+
+  /**
+   * Run a non-chat lane (or an injected chat executor) through its
+   * round-robin pool when providers are configured. Returns false only
+   * for the GIF-slot-with-caption fallthrough to chat. An unwired or
+   * fully-benched lane replies honestly — no fake media, no hammering
+   * an exhausted free tier, no paid overflow.
+   */
+  private async handleLane(
+    message: DmMessage,
+    route: DmIntentRoute,
+    userId: string,
+    adultMode: boolean,
+    gifNote: string | undefined,
+  ): Promise<boolean> {
+    const executors = this.options.laneExecutors ?? {};
+    const executor = executors[route.intent]
+      ?? (route.intent === "transcribe" ? executors.stt : undefined);
+    if (!executor) {
+      if (route.mode === "gif-slot" && route.promptText) return false;
+      const laneName: Record<string, string> = {
+        image: "image generation", video: "video generation", voice: "voice replies",
+        stt: "speech-to-text", transcribe: "transcription",
+        describe: "image/video description", edit: "image editing", chat: "chat",
+      };
+      await this.reply(message, [
+        `I see what you sent — that routes to my ${laneName[route.intent] ?? route.intent} lane, ` +
+        "which isn't wired to a provider yet (the provider chain is still being chosen), so I won't fake it. " +
+        "Text me in words and I'll answer right away.",
+        gifNote,
+      ].filter(Boolean).join("\n\n"));
+      return true;
+    }
+    const request = {
+      route,
+      text: route.promptText,
+      attachments: message.rich?.attachments ?? [],
+      userId,
+      adultMode,
+    };
+    try {
+      const pool = resolveDmLaneConfig(this.laneChain(), route.intent, "dm");
+      let result;
+      let chosenLabel: string | undefined;
+      if (pool.providers.length > 0) {
+        const run = await (await this.rotation()).run(route.intent,
+          (provider) => executor(request, provider));
+        result = run.value;
+        chosenLabel = dmFooterLabel({
+          provider: run.provider.provider,
+          ...(run.provider.model ? { model: run.provider.model } : {}),
+        });
+      } else {
+        // Pool unconfigured: the adapter owns its provider choice.
+        result = await executor(request, undefined);
+      }
+      const text = [
+        result.text?.trim(),
+        result.audioUrl ? `🎙️ ${result.audioUrl}` : undefined,
+        result.videoUrl ? `🎬 ${result.videoUrl}` : undefined,
+        gifNote,
+      ].filter(Boolean).join("\n\n");
+      await this.reply(
+        message,
+        text || "Done — here's what came back.",
+        dmFooterLabel(result) ?? chosenLabel,
+        result.imageUrl,
+      );
+    } catch (error) {
+      if (error instanceof DmLaneUnavailableError && error.reason === "all-benched-or-blacklisted") {
+        const retry = error.retryAtMs
+          ? ` The next free provider resets around ${new Date(error.retryAtMs).toLocaleString("en-US", { timeZone: "America/Chicago" })} (Chicago).`
+          : "";
+        await this.reply(message, [
+          `Every free provider in my ${route.intent} lane is benched right now (free-tier limits), ` +
+          `so I'm not going to hammer them or spend money to overflow.${retry} Text chat still works.`,
+          gifNote,
+        ].filter(Boolean).join("\n\n"));
+        return true;
+      }
+      console.error(`[discord-dm] ${route.intent} lane failed:`,
+        error instanceof Error ? error.message : "unknown error");
+      await this.reply(message, [
+        `That ${route.intent} request didn't go through — the provider side failed and the rotation has moved on. Try again in a bit.`,
+        gifNote,
+      ].filter(Boolean).join("\n\n"));
+    }
+    return true;
+  }
+
+  /**
+   * DM sweep: every 60s (and at startup, first call) read MT's DM channel
+   * after the persisted cursor and feed survivors into handle(). First
+   * run baselines at the latest message — no backlog replay. Errors are
+   * logged, never thrown; without token/dev-store the sweep disables
+   * loudly and the gateway path is unaffected.
+   */
+  async sweepIfDue(nowMs: number = Date.now()): Promise<void> {
+    if (this.sweepRunning || nowMs - this.lastSweepAt < 60_000) return;
+    this.lastSweepAt = nowMs;
+    this.sweepRunning = true;
+    try {
+      await this.sweepOnce();
+    } catch (error) {
+      console.error("[discord-dm] sweep failed:", error instanceof Error ? error.message : "unknown error");
+    } finally {
+      this.sweepRunning = false;
     }
   }
 
-  private async reply(message: DmMessage,text: string): Promise<void> {
+  async sweepOnce(): Promise<void> {
+    const token = this.botToken();
+    const state = await this.loadState();
+    if (!token || !state) {
+      if (!this.sweepDisabledLogged) {
+        this.sweepDisabledLogged = true;
+        console.error(`[discord-dm] DM sweep disabled: ${!token ? "DISCORD_BOT_TOKEN missing" : "dev-store unavailable"}; gateway DM path unaffected.`);
+      }
+      return;
+    }
+    const channelId = this.dmChannelId();
+    if (!state.lastKnownId) {
+      const latest = await discordRest(token, "GET", `/channels/${channelId}/messages?limit=1`, undefined, this.fetchImpl());
+      if (latest.status !== 200 || !Array.isArray(latest.body)) {
+        console.error(`[discord-dm] sweep baseline failed: HTTP ${latest.status}`);
+        return;
+      }
+      const first = latest.body[0] as { id?: unknown } | undefined;
+      if (typeof first?.id === "string") {
+        state.lastKnownId = first.id;
+        await this.persistState();
+        console.info("[discord-dm] DM sweep baselined at latest message; no backlog replay.");
+      }
+      return;
+    }
+    const result = await discordRest(token, "GET",
+      `/channels/${channelId}/messages?after=${state.lastKnownId}&limit=50`, undefined, this.fetchImpl());
+    if (result.status !== 200 || !Array.isArray(result.body)) {
+      console.error(`[discord-dm] sweep read failed: HTTP ${result.status}`);
+      return;
+    }
+    const messages = (result.body as Array<Record<string, unknown>>)
+      .filter((item) => typeof item.id === "string")
+      .sort((a, b) => (BigInt(a.id as string) < BigInt(b.id as string) ? -1 : 1));
+    let advanced = false;
+    for (const raw of messages) {
+      const envelope = this.sweepEnvelope(raw, channelId);
+      if (envelope) {
+        try {
+          await this.handle(envelope);
+        } catch (error) {
+          console.error("[discord-dm] sweep handle failed:", error instanceof Error ? error.message : "unknown error");
+        }
+      }
+      // Advance only after the claim/handle attempt for this message.
+      state.lastKnownId = raw.id as string;
+      advanced = true;
+    }
+    if (advanced) await this.persistState();
+  }
+
+  private sweepEnvelope(raw: Record<string, unknown>, channelId: string): DmMessage | undefined {
+    const author = raw.author && typeof raw.author === "object" ? raw.author as Record<string, unknown> : undefined;
+    if (!author || author.bot === true) return undefined; // skip bot-authored
+    const content = typeof raw.content === "string" ? raw.content : "";
+    if (content.startsWith("spacemountain-dev-store:")) return undefined; // dev-store marker
+    const attachments = Array.isArray(raw.attachments)
+      ? raw.attachments.flatMap((item) => {
+          const entry = item && typeof item === "object" ? item as Record<string, unknown> : undefined;
+          const url = typeof entry?.url === "string" ? entry.url : "";
+          if (!url.startsWith("https://")) return [];
+          return [{
+            url,
+            name: String(entry?.filename ?? "Attachment").slice(0, 150),
+            ...(typeof entry?.content_type === "string" ? { contentType: entry.content_type.slice(0, 120) } : {}),
+            ...(Number.isSafeInteger(entry?.size) ? { size: Number(entry?.size) } : {}),
+          }];
+        })
+      : [];
+    const text = content || (attachments.length ? "[Attachment]" : "");
+    if (!text) return undefined;
+    const timestamp = typeof raw.timestamp === "string" && Number.isFinite(Date.parse(raw.timestamp))
+      ? new Date(raw.timestamp).toISOString() : new Date().toISOString();
+    return {
+      schemaVersion: 1,
+      tenantId: this.options.sweepTenantId ?? process.env.NEBULA_ARCADE_TENANT_ID ?? "spacemountainlive",
+      provider: "discord",
+      connectionId: this.options.sweepConnectionId ?? "apollo-shared-discord-bot",
+      channelId,
+      messageId: raw.id as string,
+      text,
+      ...(attachments.length ? { rich: { source: "discord", eventType: "message", attachments } } : {}),
+      occurredAt: timestamp,
+      providerUserId: String(author.id ?? ""),
+      username: String(author.username ?? "unknown"),
+      ...(typeof author.global_name === "string" ? { displayName: author.global_name } : {}),
+      isBot: false,
+      roles: ["member"],
+      mentions: [],
+    };
+  }
+
+  private async captureSpecialGif(message: DmMessage): Promise<string | undefined> {
+    const attachments = message.rich?.attachments ?? [];
+    const candidate = attachments.find((item) => isVideoAttachment(item) || isGifAttachment(item));
+    if (!candidate) return undefined;
+    // Serialize conversions: one ffmpeg at a time on the tiny node.
+    const run = this.gifQueue.then(() => this.captureSpecialGifInner(message, candidate));
+    this.gifQueue = run.catch(() => undefined);
+    return run;
+  }
+
+  private async captureSpecialGifInner(
+    message: DmMessage,
+    attachment: { url: string; name: string; contentType?: string; size?: number },
+  ): Promise<string> {
+    const state = await this.loadState();
+    const token = this.botToken();
+    const size = attachment.size ?? 0;
+    if (!state || !token) {
+      return "I saw that media, but the special-GIF store isn't available on this node yet, so I couldn't keep it as your special GIF.";
+    }
+    if (size > MAX_VIDEO_BYTES) {
+      state.gifSourceMessageId = message.messageId;
+      await this.persistState();
+      return "That file is over 25MB, so I didn't convert it — your special GIF is unchanged.";
+    }
+    const directory = await mkdtemp(join(tmpdir(), "apollo-dm-gif-"));
+    try {
+      const inputPath = join(directory, "input");
+      const downloaded = await this.downloadToFile(attachment.url, inputPath);
+      if (!downloaded) {
+        state.gifSourceMessageId = message.messageId;
+        await this.persistState();
+        return "I couldn't download that attachment within the node's size limit, so your special GIF is unchanged.";
+      }
+      let gifPath = inputPath;
+      if (isVideoAttachment(attachment) && !isGifAttachment(attachment)) {
+        gifPath = join(directory, "special.gif");
+        const converted = await this.convertVideoToGif(inputPath, gifPath);
+        if (!converted) {
+          state.gifSourceMessageId = message.messageId;
+          await this.persistState();
+          return "Video-to-GIF conversion isn't available on this node right now (no working ffmpeg), so that video was not set as your special GIF. Send a GIF directly and I'll keep it.";
+        }
+      }
+      const gifStat = await stat(gifPath);
+      if (gifStat.size > MAX_GIF_BYTES) {
+        state.gifSourceMessageId = message.messageId;
+        await this.persistState();
+        return "That GIF came out too large for the DM slot, so your special GIF is unchanged.";
+      }
+      const bytes = await readFile(gifPath);
+      const form = new FormData();
+      form.append("payload_json", JSON.stringify({
+        content: "🎞️ Special GIF slot — tap 🎞️/🚫 on any Athena reply to show or hide it.",
+        attachments: [{ id: 0, filename: "special.gif" }],
+        allowed_mentions: { parse: [] },
+      }));
+      form.append("files[0]", new Blob([bytes], { type: "image/gif" }), "special.gif");
+      const response = await this.fetchImpl()(`https://discord.com/api/v10/channels/${message.channelId}/messages`, {
+        method: "POST",
+        headers: {
+          authorization: `Bot ${token}`,
+          "user-agent": "DiscordBot (https://spacemountain.live, 1.0)",
+        },
+        body: form,
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!response.ok) {
+        return `Discord refused the GIF upload (HTTP ${response.status}), so your special GIF is unchanged.`;
+      }
+      const posted = await response.json() as { id?: unknown; attachments?: Array<{ url?: unknown }> };
+      if (typeof posted.id !== "string") return "The GIF upload didn't return a message id, so your special GIF is unchanged.";
+      state.gifMessageId = posted.id;
+      state.gifEnabled = true;
+      state.gifSourceMessageId = message.messageId;
+      const url = posted.attachments?.[0]?.url;
+      if (typeof url === "string") state.gifUrl = url;
+      await this.persistState();
+      return "🎞️ Saved as your special GIF — it's on now. Tap 🚫 on any of my replies to hide it, 🎞️ to bring it back.";
+    } finally {
+      await rm(directory, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
+
+  private async downloadToFile(url: string, path: string): Promise<boolean> {
+    const response = await this.fetchImpl()(url, { signal: AbortSignal.timeout(30_000) });
+    if (!response.ok || !response.body) return false;
+    const declared = Number(response.headers.get("content-length") ?? 0);
+    if (declared > MAX_DOWNLOAD_BYTES) return false;
+    const writer = createWriteStream(path);
+    let total = 0;
+    try {
+      for await (const chunk of response.body as AsyncIterable<Uint8Array>) {
+        total += chunk.byteLength;
+        if (total > MAX_DOWNLOAD_BYTES) {
+          writer.destroy();
+          return false;
+        }
+        if (!writer.write(chunk)) await new Promise<void>((resolve) => writer.once("drain", () => resolve()));
+      }
+      await new Promise<void>((resolve, reject) => writer.end((error?: Error | null) => error ? reject(error) : resolve()));
+      return total > 0;
+    } catch {
+      writer.destroy();
+      return false;
+    }
+  }
+
+  private convertVideoToGif(inputPath: string, outputPath: string): Promise<boolean> {
+    const binary = this.options.ffmpegBinary ?? process.env.FFMPEG_BINARY ?? "ffmpeg";
+    // Donor recipe: fps=12, scale=480, single-pass palette, first 10s.
+    const filter = "fps=12,scale=480:-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=128[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5";
+    return new Promise((resolve) => {
+      execFile(binary, [
+        "-hide_banner", "-loglevel", "error", "-threads", "1", "-y",
+        "-t", "10", "-i", inputPath, "-vf", filter, "-loop", "0", outputPath,
+      ], { timeout: 120_000, maxBuffer: 1024 * 1024 }, (error) => resolve(!error));
+    });
+  }
+
+  private async reply(message: DmMessage, text: string, provider?: string, imageUrl?: string): Promise<void> {
+    const token = this.botToken();
+    if (token) {
+      try {
+        await this.replyEmbed(message, text, provider, token, imageUrl);
+        return;
+      } catch (error) {
+        console.error("[discord-dm] embed reply failed, falling back to text:",
+          error instanceof Error ? error.message : "unknown error");
+      }
+    }
     await this.options.sender.send({
       schemaVersion: 1,
       tenantId: message.tenantId,
@@ -115,6 +609,63 @@ export class DiscordDmAdultModeAssistant {
       replyToMessageId: message.messageId,
     });
   }
+
+  private async replyEmbed(message: DmMessage, text: string, provider: string | undefined, token: string, imageUrl?: string): Promise<void> {
+    const state = await this.loadState().catch(() => undefined);
+    const secret = resolvePrivateDmControlSecret() || token;
+    const baseUrl = this.options.controlBaseUrl ?? privateDmControlBaseUrl();
+    let gifUrl: string | undefined;
+    if (state?.gifEnabled && state.gifMessageId) {
+      gifUrl = await fetchGifAttachmentUrl(token, message.channelId, state.gifMessageId, this.fetchImpl())
+        .catch(() => undefined) ?? state.gifUrl;
+    }
+    const chunks = chunkEmbedText(text);
+    for (const [index, chunk] of chunks.entries()) {
+      const embed = buildAthenaEmbed(chunk, provider);
+      // Generated art owns the image slot; applyGifToEmbed below only
+      // fills an empty slot, so the special GIF never clobbers it.
+      if (imageUrl && index === 0) embed.image = { url: imageUrl };
+      const posted = await discordRest(token, "POST", `/channels/${message.channelId}/messages`, {
+        embeds: [embed],
+        allowed_mentions: { parse: [] },
+        ...(index === 0 ? { message_reference: { message_id: message.messageId, fail_if_not_exists: false } } : {}),
+      }, this.fetchImpl());
+      if (posted.status !== 200 && posted.status !== 201) {
+        throw new Error(`Discord embed POST HTTP ${posted.status}`);
+      }
+      const postedId = (posted.body as { id?: unknown } | null)?.id;
+      if (typeof postedId !== "string" || !secret) continue;
+      // Two-step like the donor: the control token needs the message id,
+      // so attach the strip (and GIF image) with a follow-up PATCH. A
+      // PATCH failure leaves a plain embed — never a duplicate reply.
+      let next = embed;
+      if (gifUrl) {
+        next = applyGifToEmbed(next, gifUrl, {
+          ...(state?.gifMessageId ? { gifMessageId: state.gifMessageId } : {}),
+          ...(state?.gifUrl ? { previousGifUrl: state.gifUrl } : {}),
+        });
+      }
+      next = attachControls(next, buildControlField({
+        baseUrl, channelId: message.channelId, messageId: postedId,
+        gifEnabled: Boolean(state?.gifEnabled),
+        ...(state?.gifMessageId ? { gifMessageId: state.gifMessageId } : {}),
+        secret,
+      }));
+      const patched = await discordRest(token, "PATCH",
+        `/channels/${message.channelId}/messages/${postedId}`,
+        { embeds: [next], allowed_mentions: { parse: [] } }, this.fetchImpl());
+      if (patched.status !== 200) {
+        console.error(`[discord-dm] control-strip PATCH failed: HTTP ${patched.status}`);
+      }
+    }
+  }
+}
+
+function isVideoAttachment(item: { name: string; contentType?: string }): boolean {
+  return (item.contentType ?? "").startsWith("video/") || /\.(mp4|mov|webm)$/i.test(item.name);
+}
+function isGifAttachment(item: { name: string; contentType?: string }): boolean {
+  return item.contentType === "image/gif" || /\.gif$/i.test(item.name);
 }
 
 type AdultModeAction = "on" | "off" | "toggle" | "status";

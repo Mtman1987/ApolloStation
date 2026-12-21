@@ -1,0 +1,57 @@
+name: DM free AI key probe
+# Status-only probe for MT's strict-free DM chat rotation keys.
+# MT pastes keys into Actions secrets (single place); dispatch this
+# FIRST to confirm each returns 200, then dispatch
+# hostless-env-sync.yml with node=node2 to sync them to Node 2.
+# Prints secret name + HTTP status + sync mapping only. Never a key
+# value, never a response body (bodies are discarded unread).
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Probe strict-free AI providers (status only)
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          ZAI_API_KEY: ${{ secrets.ZAI_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          AI_HORDE_API_KEY: ${{ secrets.AI_HORDE_API_KEY }}
+        run: |
+          report() { echo "::notice::dm-free-ai-probe name=$1 status=$2 mapped=node2-env-sync"; }
+          bearer() {
+            name="$1"; url="$2"; key="$3"
+            if [ -z "$key" ]; then report "$name" absent; return; fi
+            code=$(curl -s -o /dev/null -w '%{http_code}' -m 20 \
+              -H "Authorization: Bearer $key" "$url" || echo 000)
+            report "$name" "$code"
+          }
+          if [ -z "$GEMINI_API_KEY" ]; then report GEMINI_API_KEY absent;
+          else code=$(curl -s -o /dev/null -w '%{http_code}' -m 20 \
+            -H "x-goog-api-key: $GEMINI_API_KEY" \
+            https://generativelanguage.googleapis.com/v1beta/models || echo 000)
+            report GEMINI_API_KEY "$code"; fi
+          bearer CLOUDFLARE_API_TOKEN \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/tokens/verify" \
+            "$CLOUDFLARE_API_TOKEN"
+          if [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            report CLOUDFLARE_ACCOUNT_ID absent
+          else
+            report CLOUDFLARE_ACCOUNT_ID present
+          fi
+          bearer GROQ_API_KEY https://api.groq.com/openai/v1/models "$GROQ_API_KEY"
+          bearer ZAI_API_KEY https://api.z.ai/api/paas/v4/models "$ZAI_API_KEY"
+          bearer OPENROUTER_API_KEY https://openrouter.ai/api/v1/key "$OPENROUTER_API_KEY"
+          if [ -z "$AI_HORDE_API_KEY" ]; then report AI_HORDE_API_KEY absent-optional;
+          else code=$(curl -s -o /dev/null -w '%{http_code}' -m 20 \
+            -H "apikey: $AI_HORDE_API_KEY" \
+            -H "Client-Agent: ApolloStation:dm-probe:1.0" \
+            https://aihorde.net/api/v2/find_user || echo 000)
+            report AI_HORDE_API_KEY "$code"; fi
+          echo "::notice::dm-free-ai-probe keyless=pollinations-classic,ovh-anonymous status=keyless mapped=none-needed"

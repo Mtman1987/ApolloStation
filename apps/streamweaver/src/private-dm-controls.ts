@@ -1,0 +1,469 @@
+// Private Discord DM embed controls (restored donor design, no buttons).
+//
+// MT's DM replies from Athena are embeds whose last field is a control
+// strip of emoji masked links: [🎞️/🚫](…/api/private-chat/control?k=…&a=g)
+// [🗑️](…&a=d). Discord renders masked links inside embed fields, so the
+// strip looks like buttons without any message components. Each link
+// carries an HMAC-SHA256 token bound to one channel, one message, and one
+// action; the footer stays plain text (footers cannot hold links).
+//
+// The signing secret reuses existing names only, in donor order:
+// PRIVATE_DM_CONTROL_SECRET → BOT_SECRET_KEY → STREAMWEAVER_API_KEY →
+// DISCORD_BOT_TOKEN. On Node 2 both chat-gateway (signs) and the
+// StreamWeaver web process (verifies) inherit the same environment from
+// scripts/hostless/start-node.mjs, so they resolve the same secret; in
+// practice today that is DISCORD_BOT_TOKEN. No new secret is created.
+//
+// State (sweep cursor + special-GIF slot) lives in the Discord dev-store
+// under one key, shared by chat-gateway and this web handler.
+import { createHmac, timingSafeEqual } from "node:crypto";
+import type { IncomingMessage, ServerResponse } from "node:http";
+
+export const PRIVATE_DM_STATE_KEY = "discord-dm-assistant:spacemountainlive";
+export const PRIVATE_DM_CONTROL_PATH = "/api/private-chat/control";
+export const PRIVATE_DM_DEFAULT_BASE_URL = "https://apollo-node-2.hostless.app";
+const DISCORD_API = "https://discord.com/api/v10";
+const TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+export const CONTROL_FIELD_NAME = "\u200B";
+
+export type PrivateDmControlAction = "g" | "d";
+
+export interface PrivateDmControlPayload {
+  v: 1;
+  c: string; // channel id
+  m: string; // bot message id
+  a: PrivateDmControlAction;
+  e: number; // expiry, epoch ms
+  g?: string; // special-GIF message id, when known
+}
+
+export interface PrivateDmState {
+  lastKnownId?: string;
+  gifEnabled: boolean;
+  gifMessageId?: string;
+  gifUrl?: string;
+  gifSourceMessageId?: string;
+  updatedAt?: string;
+}
+
+export interface DiscordEmbedField { name: string; value: string; inline?: boolean }
+export interface DiscordEmbed {
+  title?: string;
+  description?: string;
+  color?: number;
+  footer?: { text: string };
+  image?: { url: string };
+  fields?: DiscordEmbedField[];
+  timestamp?: string;
+  [key: string]: unknown;
+}
+
+export interface DevStoreLike {
+  enabled: boolean;
+  load(key: string): Promise<unknown>;
+  save(key: string, value: unknown): void;
+  saveNow?(key: string, value: unknown): Promise<unknown>;
+}
+
+export function resolvePrivateDmControlSecret(env: NodeJS.ProcessEnv = process.env): string {
+  for (const name of ["PRIVATE_DM_CONTROL_SECRET", "BOT_SECRET_KEY", "STREAMWEAVER_API_KEY", "DISCORD_BOT_TOKEN"]) {
+    const value = env[name]?.trim();
+    if (value) return value;
+  }
+  return "";
+}
+
+export function privateDmControlBaseUrl(env: NodeJS.ProcessEnv = process.env): string {
+  const raw = env.DISCORD_DM_CONTROL_BASE_URL?.trim();
+  if (raw) {
+    try {
+      const url = new URL(raw);
+      if (url.protocol === "https:" && !url.username && !url.password) return url.origin;
+    } catch { /* fall through to default */ }
+  }
+  return PRIVATE_DM_DEFAULT_BASE_URL;
+}
+
+export function signPrivateDmControlToken(
+  input: { channelId: string; messageId: string; action: PrivateDmControlAction; gifMessageId?: string },
+  secret: string,
+  nowMs: number = Date.now(),
+): string {
+  if (!secret) throw new Error("private DM control secret is not configured");
+  const payload: PrivateDmControlPayload = {
+    v: 1, c: input.channelId, m: input.messageId, a: input.action,
+    e: nowMs + TOKEN_TTL_MS,
+    ...(input.gifMessageId ? { g: input.gifMessageId } : {}),
+  };
+  const body = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const signature = createHmac("sha256", secret).update(body).digest("base64url");
+  return `${body}.${signature}`;
+}
+
+export function verifyPrivateDmControlToken(
+  token: string,
+  expectedAction: string,
+  secret: string,
+  nowMs: number = Date.now(),
+): PrivateDmControlPayload | undefined {
+  if (!secret || !token || token.length > 1024) return undefined;
+  const dot = token.lastIndexOf(".");
+  if (dot <= 0) return undefined;
+  const body = token.slice(0, dot);
+  const signature = token.slice(dot + 1);
+  const expected = createHmac("sha256", secret).update(body).digest("base64url");
+  const given = Buffer.from(signature);
+  const wanted = Buffer.from(expected);
+  if (given.length !== wanted.length || !timingSafeEqual(given, wanted)) return undefined;
+  let payload: PrivateDmControlPayload;
+  try {
+    payload = JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as PrivateDmControlPayload;
+  } catch { return undefined; }
+  if (payload.v !== 1) return undefined;
+  if (!/^\d{5,30}$/.test(payload.c ?? "") || !/^\d{5,30}$/.test(payload.m ?? "")) return undefined;
+  if (payload.a !== "g" && payload.a !== "d") return undefined;
+  if (payload.a !== expectedAction) return undefined; // action-bound
+  if (!Number.isFinite(payload.e) || payload.e <= nowMs) return undefined;
+  if (payload.g !== undefined && !/^\d{5,30}$/.test(payload.g)) return undefined;
+  return payload;
+}
+
+export function buildControlField(input: {
+  baseUrl: string;
+  channelId: string;
+  messageId: string;
+  gifEnabled: boolean;
+  gifMessageId?: string;
+  secret: string;
+  nowMs?: number;
+}): DiscordEmbedField {
+  const base = input.baseUrl.replace(/\/$/, "");
+  const link = (action: PrivateDmControlAction) => {
+    const token = signPrivateDmControlToken(
+      { channelId: input.channelId, messageId: input.messageId, action, ...(input.gifMessageId ? { gifMessageId: input.gifMessageId } : {}) },
+      input.secret, input.nowMs,
+    );
+    return `${base}${PRIVATE_DM_CONTROL_PATH}?k=${encodeURIComponent(token)}&a=${action}`;
+  };
+  const gifIcon = input.gifEnabled ? "🚫" : "🎞️";
+  return {
+    name: CONTROL_FIELD_NAME,
+    value: `[${gifIcon}](${link("g")}) [🗑️](${link("d")})`,
+  };
+}
+
+function isControlField(field: DiscordEmbedField): boolean {
+  return field.name === CONTROL_FIELD_NAME && field.value.includes(PRIVATE_DM_CONTROL_PATH);
+}
+
+/** Idempotently replace the control strip; other fields are preserved. */
+export function attachControls(embed: DiscordEmbed, field: DiscordEmbedField): DiscordEmbed {
+  const fields = (embed.fields ?? []).filter((item) => !isControlField(item));
+  fields.push(field);
+  return { ...embed, fields };
+}
+
+function urlPath(value: string | undefined): string {
+  if (!value) return "";
+  try { return new URL(value).pathname; } catch { return value; }
+}
+
+/**
+ * Show/hide the special GIF in the embed image slot without clobbering
+ * generated art: showing only fills an empty slot (or the GIF slot
+ * itself); hiding only clears the image when it is the GIF slot
+ * (identified by the GIF message id in the attachment URL path, or by
+ * matching the previously stored GIF URL path — Discord re-signs query
+ * strings, so paths are compared, never full URLs).
+ */
+export function applyGifToEmbed(
+  embed: DiscordEmbed,
+  gifUrl: string | null,
+  options: { gifMessageId?: string; previousGifUrl?: string } = {},
+): DiscordEmbed {
+  const current = embed.image?.url;
+  const isGifSlot = Boolean(current) && (
+    (options.gifMessageId !== undefined && urlPath(current).includes(`/${options.gifMessageId}/`)) ||
+    (options.previousGifUrl !== undefined && urlPath(current) === urlPath(options.previousGifUrl))
+  );
+  if (gifUrl) {
+    if (current && !isGifSlot) return embed; // generated art wins
+    return { ...embed, image: { url: gifUrl } };
+  }
+  if (!current || !isGifSlot) return embed;
+  const next = { ...embed };
+  delete next.image;
+  return next;
+}
+
+/** Split reply text into embed descriptions of at most 4000 chars. */
+export function chunkEmbedText(text: string, limit = 4000): string[] {
+  const chunks: string[] = [];
+  let rest = text.trim();
+  while (rest.length > limit) {
+    let cut = rest.lastIndexOf("\n", limit);
+    if (cut < limit / 2) cut = rest.lastIndexOf(" ", limit);
+    if (cut < limit / 2) cut = limit;
+    chunks.push(rest.slice(0, cut).trim());
+    rest = rest.slice(cut).trim();
+  }
+  if (rest) chunks.push(rest);
+  return chunks.length ? chunks : [""];
+}
+
+export function buildAthenaEmbed(description: string, provider?: string): DiscordEmbed {
+  return {
+    description: description.slice(0, 4000),
+    color: 0x7c5cff,
+    footer: { text: provider ? `Athena · ${provider}` : "Athena" },
+    timestamp: new Date().toISOString(),
+  };
+}
+
+export function normalizePrivateDmState(value: unknown): PrivateDmState {
+  const record = value && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown> : {};
+  const id = (item: unknown) => typeof item === "string" && /^\d{5,30}$/.test(item) ? item : undefined;
+  const state: PrivateDmState = { gifEnabled: record.gifEnabled === true };
+  const lastKnownId = id(record.lastKnownId); if (lastKnownId) state.lastKnownId = lastKnownId;
+  const gifMessageId = id(record.gifMessageId); if (gifMessageId) state.gifMessageId = gifMessageId;
+  if (typeof record.gifUrl === "string" && record.gifUrl.startsWith("https://")) state.gifUrl = record.gifUrl.slice(0, 2048);
+  const gifSourceMessageId = id(record.gifSourceMessageId); if (gifSourceMessageId) state.gifSourceMessageId = gifSourceMessageId;
+  if (typeof record.updatedAt === "string") state.updatedAt = record.updatedAt;
+  return state;
+}
+
+let cachedDevStore: DevStoreLike | undefined;
+
+/**
+ * Load the shared dev-store client the same way chat-gateway service.ts
+ * does: dynamic import of scripts/hostless/dev-store.mjs (which re-exports
+ * packages/async-json-store). Returns undefined when unavailable so
+ * callers degrade instead of dying.
+ */
+export async function loadPrivateDmDevStore(): Promise<DevStoreLike | undefined> {
+  if (cachedDevStore) return cachedDevStore.enabled ? cachedDevStore : undefined;
+  try {
+    const mod = await import(new URL("../../../scripts/hostless/dev-store.mjs", import.meta.url).href) as {
+      devStoreEnabled: boolean;
+      devStoreLoad(key: string): Promise<unknown>;
+      devStoreSave(key: string, value: unknown): void;
+      devStoreSaveNow(key: string, value: unknown): Promise<unknown>;
+    };
+    cachedDevStore = {
+      enabled: mod.devStoreEnabled,
+      load: (key) => mod.devStoreLoad(key),
+      save: (key, value) => mod.devStoreSave(key, value),
+      saveNow: (key, value) => mod.devStoreSaveNow(key, value),
+    };
+  } catch {
+    cachedDevStore = { enabled: false, load: async () => null, save: () => undefined };
+  }
+  return cachedDevStore.enabled ? cachedDevStore : undefined;
+}
+
+export async function loadPrivateDmState(store: DevStoreLike): Promise<PrivateDmState> {
+  return normalizePrivateDmState(await store.load(PRIVATE_DM_STATE_KEY));
+}
+
+export async function savePrivateDmState(store: DevStoreLike, state: PrivateDmState): Promise<void> {
+  const value = { ...state, updatedAt: new Date().toISOString() };
+  if (store.saveNow) await store.saveNow(PRIVATE_DM_STATE_KEY, value);
+  else store.save(PRIVATE_DM_STATE_KEY, value);
+}
+
+export interface DiscordRestResult { status: number; body: unknown }
+
+/** Bounded Discord REST call: honors 429 retry_after, never logs tokens. */
+export async function discordRest(
+  token: string,
+  method: string,
+  path: string,
+  body?: unknown,
+  fetchImpl: typeof fetch = fetch,
+): Promise<DiscordRestResult> {
+  for (let attempt = 0; ; attempt += 1) {
+    const response = await fetchImpl(`${DISCORD_API}${path}`, {
+      method,
+      headers: {
+        authorization: `Bot ${token}`,
+        "user-agent": "DiscordBot (https://spacemountain.live, 1.0)",
+        ...(body !== undefined ? { "content-type": "application/json" } : {}),
+      },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (response.status === 429 && attempt < 2) {
+      let retryAfterMs = 1000;
+      try {
+        const parsed = await response.json() as { retry_after?: unknown };
+        if (Number(parsed?.retry_after) > 0) retryAfterMs = Number(parsed.retry_after) * 1000;
+      } catch { /* keep default */ }
+      await new Promise((resolve) => setTimeout(resolve, Math.min(retryAfterMs, 10_000)));
+      continue;
+    }
+    if (response.status === 204) return { status: 204, body: null };
+    let parsed: unknown = null;
+    try { parsed = await response.json(); } catch { /* empty body */ }
+    return { status: response.status, body: parsed };
+  }
+}
+
+function recordOf(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown> : undefined;
+}
+
+/** Fresh attachment URL for the stored special-GIF message, if any. */
+export async function fetchGifAttachmentUrl(
+  token: string,
+  channelId: string,
+  gifMessageId: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<string | undefined> {
+  const result = await discordRest(token, "GET", `/channels/${channelId}/messages/${gifMessageId}`, undefined, fetchImpl);
+  if (result.status !== 200) return undefined;
+  const attachments = recordOf(result.body)?.attachments;
+  if (!Array.isArray(attachments)) return undefined;
+  for (const item of attachments) {
+    const url = recordOf(item)?.url;
+    if (typeof url === "string" && url.startsWith("https://")) return url;
+  }
+  return undefined;
+}
+
+function esc(value: unknown): string {
+  return String(value ?? "").replace(/[&<>"']/g, (char) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]!));
+}
+
+function controlPage(title: string, body: string, inner = ""): string {
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer"><title>${esc(title)}</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#070b16;color:#eef2ff;font-family:system-ui,sans-serif}.card{width:min(440px,92vw);box-sizing:border-box;padding:24px;border:1px solid #334155;border-radius:22px;background:#111827;text-align:center}h1{margin:0 0 10px;font-size:26px}p{color:#cbd5e1;line-height:1.5}button{min-height:52px;padding:12px 22px;border:1px solid #64748b;border-radius:16px;background:#1e293b;color:#fff;font:inherit;font-weight:800;cursor:pointer}</style></head><body><main class="card"><h1>${esc(title)}</h1><p>${esc(body)}</p>${inner}</main></body></html>`;
+}
+
+function sendHtml(response: ServerResponse, status: number, body: string): boolean {
+  response.statusCode = status;
+  response.setHeader("content-type", "text/html; charset=utf-8");
+  response.setHeader("cache-control", "no-store, max-age=0");
+  response.setHeader("referrer-policy", "no-referrer");
+  response.setHeader("x-content-type-options", "nosniff");
+  response.end(body);
+  return true;
+}
+
+export interface PrivateDmControlWebOptions {
+  env?: NodeJS.ProcessEnv;
+  fetchImpl?: typeof fetch;
+  devStore?: DevStoreLike;
+}
+
+/**
+ * Signed action endpoint for the emoji-link control strip.
+ * GET renders a tiny confirm page (delete needs the explicit second tap;
+ * GIF toggle auto-POSTs like the donor, with a manual fallback button).
+ * POST verifies token + action binding + expiry, then acts via Discord
+ * REST with the bot token. The token's channel is the only channel ever
+ * touched, and it must be MT's DM channel when that is configured.
+ */
+export class PrivateDmControlWeb {
+  constructor(private readonly options: PrivateDmControlWebOptions = {}) {}
+
+  async handle(request: IncomingMessage, response: ServerResponse, url: URL): Promise<boolean> {
+    if (url.pathname !== PRIVATE_DM_CONTROL_PATH &&
+        url.pathname !== `/api/streamweaver/private-chat/control`) return false;
+    const env = this.options.env ?? process.env;
+    const secret = resolvePrivateDmControlSecret(env);
+    const token = url.searchParams.get("k") ?? "";
+    const action = url.searchParams.get("a") ?? "";
+    const payload = verifyPrivateDmControlToken(token, action, secret);
+    if (!payload) {
+      return sendHtml(response, 403, controlPage("Link expired", "That control link is no longer valid. Tap the emoji on a newer reply."));
+    }
+    const expectedChannel = env.DEV_STORE_CHANNEL_ID?.trim();
+    if (expectedChannel && payload.c !== expectedChannel) {
+      return sendHtml(response, 403, controlPage("Wrong channel", "That control link does not belong to this DM."));
+    }
+    if (request.method === "GET") {
+      const form = `<form method="post" action="${PRIVATE_DM_CONTROL_PATH}?k=${encodeURIComponent(token)}&amp;a=${esc(action)}"><button type="submit">${action === "d" ? "🗑️ Delete this reply" : "🎞️ Toggle special GIF"}</button></form>`;
+      if (action === "d") {
+        return sendHtml(response, 200, controlPage("Delete this reply?", "One more tap and Athena's reply is gone.", form));
+      }
+      const auto = `<script>document.querySelector('form').submit();</script>`;
+      return sendHtml(response, 200, controlPage("Special GIF", "Toggling… if nothing happens, tap the button.", form + auto));
+    }
+    if (request.method !== "POST") {
+      return sendHtml(response, 405, controlPage("Method not allowed", "Open the link normally from Discord."));
+    }
+    // Drain any form body; the signed query carries everything.
+    for await (const chunk of request) { void chunk; }
+    const botToken = env.DISCORD_BOT_TOKEN?.trim() ?? "";
+    if (!botToken) {
+      return sendHtml(response, 503, controlPage("Not configured", "The bot token is not provisioned on this node yet."));
+    }
+    const fetchImpl = this.options.fetchImpl ?? fetch;
+    try {
+      if (action === "d") {
+        const result = await discordRest(botToken, "DELETE",
+          `/channels/${payload.c}/messages/${payload.m}`, undefined, fetchImpl);
+        if (result.status === 204 || result.status === 404) {
+          return sendHtml(response, 200, controlPage("Deleted 🗑️", "Athena's reply is gone. You can close this tab."));
+        }
+        return sendHtml(response, 502, controlPage("Delete failed", `Discord answered HTTP ${result.status}. Try again in a moment.`));
+      }
+      // GIF toggle: flip the persisted slot, then edit this embed.
+      const store = this.options.devStore ?? await loadPrivateDmDevStore();
+      if (!store) {
+        return sendHtml(response, 503, controlPage("GIF store unavailable", "The dev-store is not reachable right now; nothing was changed."));
+      }
+      const state = await loadPrivateDmState(store);
+      const gifMessageId = state.gifMessageId ?? payload.g;
+      const nextEnabled = !state.gifEnabled;
+      let gifUrl: string | undefined;
+      if (nextEnabled) {
+        if (!gifMessageId) {
+          return sendHtml(response, 200, controlPage("No special GIF yet", "Send Athena a video or GIF in your DMs and she will keep it as the special GIF."));
+        }
+        gifUrl = await fetchGifAttachmentUrl(botToken, payload.c, gifMessageId, fetchImpl);
+        if (!gifUrl) {
+          return sendHtml(response, 502, controlPage("GIF unavailable", "The stored GIF message could not be read; nothing was changed."));
+        }
+      }
+      const current = await discordRest(botToken, "GET",
+        `/channels/${payload.c}/messages/${payload.m}`, undefined, fetchImpl);
+      if (current.status === 404) {
+        return sendHtml(response, 200, controlPage("Already gone", "That reply no longer exists."));
+      }
+      if (current.status !== 200) {
+        return sendHtml(response, 502, controlPage("Toggle failed", `Discord answered HTTP ${current.status}. Try again in a moment.`));
+      }
+      const embeds = recordOf(current.body)?.embeds;
+      const embed = (Array.isArray(embeds) ? recordOf(embeds[0]) : undefined) as DiscordEmbed | undefined;
+      if (!embed) {
+        return sendHtml(response, 200, controlPage("Nothing to toggle", "That message has no embed to update."));
+      }
+      const withGif = applyGifToEmbed(embed, nextEnabled ? gifUrl! : null,
+        { ...(gifMessageId ? { gifMessageId } : {}), ...(state.gifUrl ? { previousGifUrl: state.gifUrl } : {}) });
+      const field = buildControlField({
+        baseUrl: privateDmControlBaseUrl(env), channelId: payload.c, messageId: payload.m,
+        gifEnabled: nextEnabled, ...(gifMessageId ? { gifMessageId } : {}), secret,
+      });
+      const patched = await discordRest(botToken, "PATCH",
+        `/channels/${payload.c}/messages/${payload.m}`,
+        { embeds: [attachControls(withGif, field)], allowed_mentions: { parse: [] } }, fetchImpl);
+      if (patched.status !== 200) {
+        return sendHtml(response, 502, controlPage("Toggle failed", `Discord answered HTTP ${patched.status}. Try again in a moment.`));
+      }
+      await savePrivateDmState(store, {
+        ...state, gifEnabled: nextEnabled,
+        ...(gifMessageId ? { gifMessageId } : {}),
+        ...(gifUrl ? { gifUrl } : {}),
+      });
+      return sendHtml(response, 200, controlPage(
+        nextEnabled ? "Special GIF on 🎞️" : "Special GIF off 🚫",
+        "Done — head back to Discord. You can close this tab."));
+    } catch (error) {
+      console.error("[private-dm-control] action failed:", error instanceof Error ? error.message : "unknown error");
+      return sendHtml(response, 502, controlPage("Something went wrong", "Nothing was changed. Try again in a moment."));
+    }
+  }
+}
