@@ -23,6 +23,7 @@ import { STREAMWEAVER_DONOR_COMMANDS } from "./donor-command-catalog.js";
 import { STREAMWEAVER_OVERLAYS } from "./overlay-runtime.js";
 import { StreamWeaverWebControls, parseStreamWeaverWebConnections } from "./web-controls.js";
 import { StreamWeaverSecureChoiceWeb } from "./secure-choice.js";
+import { PrivateDmControlWeb } from "./private-dm-controls.js";
 import { randomBytes } from "node:crypto";
 
 const COMMAND_UI: Array<{ trigger: string; family: string; aliases: readonly string[]; cooldownSeconds: number }> = [];
@@ -73,6 +74,7 @@ export function createStreamWeaverWebServer(options: StreamWeaverWebServerOption
   const trustedParentOrigins = [...new Set([validateSpmtServiceOrigin(options.spmtOrigin), "https://node-1.hostless.app"])];
   const snapshot = productAppSnapshotHandler({ appId: "streamweaver", spmtOrigin: options.spmtOrigin, sources: productAppSnapshotSources(STREAMWEAVER_WEB_DESCRIPTOR) });
   const controls = new StreamWeaverWebControls({ ...options, connections: parseStreamWeaverWebConnections(options.connectionsJson) });
+  const privateDmControl=new PrivateDmControlWeb({...(options.fetchImpl?{fetchImpl:options.fetchImpl}:{})});
   const secureChoice=options.databasePath?new StreamWeaverSecureChoiceWeb({databasePath:options.databasePath,spmtOrigin:options.spmtOrigin,publicOrigin:options.publicOrigin??process.env.STREAMWEAVER_PUBLIC_ORIGIN??options.spmtOrigin}):undefined;
   return createProductAppWebServer({ descriptor: STREAMWEAVER_WEB_DESCRIPTOR, trustedParentOrigins, port: options.port, host: options.host, buildSha: options.buildSha, extraCss: STREAMWEAVER_CONTROL_CSS + STREAMWEAVER_FLOW_CSS, browserJs: appSurfaceBrowserJs(SURFACE) + streamWeaverBrowserJs() + streamWeaverPublicPersonaBrowserJs() + streamWeaverMediaBrowserJs() + streamWeaverResearchBrowserJs() + streamWeaverAssetsBrowserJs() + streamWeaverAssistantBrowserJs() + streamWeaverPrivateAssistantBrowserJs() + streamWeaverPublicMemoryBrowserJs() + streamWeaverGenerationBrowserJs() + streamWeaverChatDeskBrowserJs() + streamWeaverPokemonBrowserJs() + streamWeaverPokemonCatalogBrowserJs() + streamWeaverOperationsBrowserJs() + streamWeaverCheckinRoleBrowserJs() + streamWeaverPointsRateBrowserJs() + streamWeaverTikTokBrowserJs(), handleApi: async (request, response, url) => {
     if (request.method === "GET" && ["/avatar-studio", "/apps/streamweaver/avatar-studio"].includes(url.pathname)) {
@@ -86,7 +88,7 @@ export function createStreamWeaverWebServer(options: StreamWeaverWebServerOption
       response.end(renderAvatarStudioPage(nonce));
       return true;
     }
-    return await proxyAppMedia({appId:"streamweaver",spmtOrigin:options.spmtOrigin,request,response,url,...(options.fetchImpl?{fetchImpl:options.fetchImpl}:{})}) || await secureChoice?.handle(request,response,url) || await controls.handle(request, response, url) || await snapshot(request, response, url);
+    return await privateDmControl.handle(request,response,url) || await proxyAppMedia({appId:"streamweaver",spmtOrigin:options.spmtOrigin,request,response,url,...(options.fetchImpl?{fetchImpl:options.fetchImpl}:{})}) || await secureChoice?.handle(request,response,url) || await controls.handle(request, response, url) || await snapshot(request, response, url);
   }, close: async () => {secureChoice?.close();await controls.close();} });
 }
 
