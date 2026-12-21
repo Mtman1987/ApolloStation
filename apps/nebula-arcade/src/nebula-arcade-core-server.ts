@@ -26,14 +26,14 @@ const PROVIDER_ENV_NAMES = ["TWITCH_CLIENT_ID", "TWITCH_CLIENT_SECRET", "TWITCH_
 const GAME_IDS = new Set(NEBULA_ARCADE_GAMES.map((game) => game.id));
 const OVERLAY_FLOW_FIX_CSS = `body{display:flex;flex-direction:column;align-items:flex-end;justify-content:flex-end;gap:10px;padding:24px}.nebula-output-layer{z-index:auto}.nebula-output-placeholder{position:relative;inset:auto;width:auto;height:auto;flex:0 0 auto}`;
 
-export interface NebulaArcadeSandboxHostOptions { databasePath: string; tenantId: string; channelId: string; channels?: string[]; pinUserId?: string; publicOrigin?: string; port?: number; host?: string; buildSha?: string; gameMixTursoDatabaseUrl?: string; gameMixTursoAuthToken?: string; mosaicStoreMode?: "sqlite" | "turso"; mosaicTursoDatabaseUrl?: string; mosaicTursoAuthToken?: string; authenticate?: import("./control-surface.js").NebulaBrowserAuth; client?: SpmtClient; }
+export interface NebulaArcadeSandboxHostOptions { databasePath: string; tenantId: string; channelId: string; channels?: string[]; pinUserId?: string; publicOrigin?: string; port?: number; host?: string; buildSha?: string; gameMixTursoDatabaseUrl?: string; gameMixTursoAuthToken?: string; mosaicStoreMode?: "sqlite" | "turso" | "dev-store"; mosaicTursoDatabaseUrl?: string; mosaicTursoAuthToken?: string; authenticate?: import("./control-surface.js").NebulaBrowserAuth; client?: SpmtClient; }
 
 export function createNebulaArcadeSandboxHost(options: NebulaArcadeSandboxHostOptions) {
   const tagStoreMode = process.env.NEBULA_ARCADE_TAG_STORE ?? "sqlite";
-  if (tagStoreMode !== "sqlite" && tagStoreMode !== "turso") throw new Error("NEBULA_ARCADE_TAG_STORE must be sqlite or turso");
+  if (tagStoreMode !== "sqlite" && tagStoreMode !== "turso" && tagStoreMode !== "dev-store") throw new Error("NEBULA_ARCADE_TAG_STORE must be sqlite, turso or dev-store");
   if (tagStoreMode === "turso" && (!process.env.NEBULA_ARCADE_TURSO_DATABASE_URL || !process.env.NEBULA_ARCADE_TURSO_AUTH_TOKEN)) throw new Error("Turso Tag mode requires its database URL and auth token");
-  const asyncTagStore = tagStoreMode === "turso"
-    ? new AsyncNebulaTagRecordStore({ mode: "turso", url: process.env.NEBULA_ARCADE_TURSO_DATABASE_URL!, authToken: process.env.NEBULA_ARCADE_TURSO_AUTH_TOKEN! })
+  const asyncTagStore = tagStoreMode !== "sqlite"
+    ? new AsyncNebulaTagRecordStore({ mode: tagStoreMode as "turso" | "dev-store", url: process.env.NEBULA_ARCADE_TURSO_DATABASE_URL!, authToken: process.env.NEBULA_ARCADE_TURSO_AUTH_TOKEN! })
     : undefined;
   const gameStore = asyncTagStore ?? new SqliteNebulaTagStore(options.databasePath);
   const settingsSource = new SqliteNebulaNetwork(options.databasePath);

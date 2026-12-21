@@ -9,7 +9,7 @@ import { NebulaGameRuntimeCorruptionError } from "./game-runtime-store.js";
 
 export interface AsyncNebulaGameRuntimeStoreOptions {
   databasePath?: string;
-  mode?: "sqlite" | "turso";
+  mode?: "sqlite" | "turso" | "dev-store";
   url?: string;
   authToken?: string;
 }

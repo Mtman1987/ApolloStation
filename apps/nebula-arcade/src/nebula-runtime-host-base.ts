@@ -39,39 +39,39 @@ const GAME_IDS = new Set(NEBULA_ARCADE_GAMES.map((game) => game.id));
 export function createNebulaArcadeSandboxHost(options: NebulaArcadeSandboxHostOptions) {
   const core = createNebulaArcadeCoreHost({ ...options, port: 0, host: "127.0.0.1" });
   const tabletopStoreMode=process.env.NEBULA_ARCADE_TABLETOP_STORE??"sqlite";
-  if(tabletopStoreMode!=="sqlite"&&tabletopStoreMode!=="turso")throw new Error("NEBULA_ARCADE_TABLETOP_STORE must be sqlite or turso");
+  if(tabletopStoreMode!=="sqlite"&&tabletopStoreMode!=="turso" && tabletopStoreMode !== "dev-store")throw new Error("NEBULA_ARCADE_TABLETOP_STORE must be sqlite, turso or dev-store");
   if (isNebulaTabletopTursoMode(tabletopStoreMode)) throw new Error("Nebula tabletop Turso mode is gated until the coupled arcade-network outbox and blacklist transactions are migrated; enabling tabletop alone would split durable state");
   if(tabletopStoreMode==="turso"&&(!process.env.NEBULA_ARCADE_GAME_RUNTIME_TURSO_DATABASE_URL||!process.env.NEBULA_ARCADE_GAME_RUNTIME_TURSO_AUTH_TOKEN))throw new Error("NEBULA_ARCADE_TABLETOP_STORE=turso requires the Nebula game-runtime Turso URL and token");
-  const asyncTabletop=tabletopStoreMode==="turso"?new AsyncNebulaTabletopRuntime({mode:"turso",url:process.env.NEBULA_ARCADE_GAME_RUNTIME_TURSO_DATABASE_URL!,authToken:process.env.NEBULA_ARCADE_GAME_RUNTIME_TURSO_AUTH_TOKEN!}):undefined;
+  const asyncTabletop=tabletopStoreMode!=="sqlite"?new AsyncNebulaTabletopRuntime({mode:tabletopStoreMode as "turso"|"dev-store",url:process.env.NEBULA_ARCADE_GAME_RUNTIME_TURSO_DATABASE_URL!,authToken:process.env.NEBULA_ARCADE_GAME_RUNTIME_TURSO_AUTH_TOKEN!}):undefined;
   const tabletop=asyncTabletop??new SqliteNebulaTabletopRuntime(options.databasePath);
   const tabletopReady=asyncTabletop?asyncTabletop.initialize():Promise.resolve();
   const gameRuntimeMode=process.env.NEBULA_ARCADE_GAME_RUNTIME_STORE??"sqlite";
-  if(gameRuntimeMode!=="sqlite"&&gameRuntimeMode!=="turso")throw new Error("NEBULA_ARCADE_GAME_RUNTIME_STORE must be sqlite or turso");
+  if(gameRuntimeMode!=="sqlite"&&gameRuntimeMode!=="turso" && gameRuntimeMode !== "dev-store")throw new Error("NEBULA_ARCADE_GAME_RUNTIME_STORE must be sqlite, turso or dev-store");
   if(gameRuntimeMode==="turso"&&(!process.env.NEBULA_ARCADE_GAME_RUNTIME_TURSO_DATABASE_URL||!process.env.NEBULA_ARCADE_GAME_RUNTIME_TURSO_AUTH_TOKEN))throw new Error("NEBULA_ARCADE_GAME_RUNTIME_STORE=turso requires NEBULA_ARCADE_GAME_RUNTIME_TURSO_DATABASE_URL and NEBULA_ARCADE_GAME_RUNTIME_TURSO_AUTH_TOKEN");
-  const asyncInputs=gameRuntimeMode==="turso"?new AsyncNebulaGameInputStore({mode:"turso",url:process.env.NEBULA_ARCADE_GAME_RUNTIME_TURSO_DATABASE_URL!,authToken:process.env.NEBULA_ARCADE_GAME_RUNTIME_TURSO_AUTH_TOKEN!}):undefined;
+  const asyncInputs=gameRuntimeMode!=="sqlite"?new AsyncNebulaGameInputStore({mode:gameRuntimeMode as "turso"|"dev-store",url:process.env.NEBULA_ARCADE_GAME_RUNTIME_TURSO_DATABASE_URL!,authToken:process.env.NEBULA_ARCADE_GAME_RUNTIME_TURSO_AUTH_TOKEN!}):undefined;
   const inputs=asyncInputs??new SqliteNebulaGameInputStore(options.databasePath);
   const inputsReady=asyncInputs?asyncInputs.initialize():Promise.resolve();
-  const asyncRuntime=gameRuntimeMode==="turso"?new AsyncNebulaGameRuntimeStore({mode:"turso",url:process.env.NEBULA_ARCADE_GAME_RUNTIME_TURSO_DATABASE_URL!,authToken:process.env.NEBULA_ARCADE_GAME_RUNTIME_TURSO_AUTH_TOKEN!}):undefined;
+  const asyncRuntime=gameRuntimeMode!=="sqlite"?new AsyncNebulaGameRuntimeStore({mode:gameRuntimeMode as "turso"|"dev-store",url:process.env.NEBULA_ARCADE_GAME_RUNTIME_TURSO_DATABASE_URL!,authToken:process.env.NEBULA_ARCADE_GAME_RUNTIME_TURSO_AUTH_TOKEN!}):undefined;
   const runtime=asyncRuntime??new SqliteNebulaGameRuntimeStore(options.databasePath);
   const runtimeReady=asyncRuntime?asyncRuntime.initialize():Promise.resolve();
-  const asyncActions=gameRuntimeMode==="turso"?new AsyncNebulaGameActionStore({mode:"turso",url:process.env.NEBULA_ARCADE_GAME_RUNTIME_TURSO_DATABASE_URL!,authToken:process.env.NEBULA_ARCADE_GAME_RUNTIME_TURSO_AUTH_TOKEN!}):undefined;
+  const asyncActions=gameRuntimeMode!=="sqlite"?new AsyncNebulaGameActionStore({mode:gameRuntimeMode as "turso"|"dev-store",url:process.env.NEBULA_ARCADE_GAME_RUNTIME_TURSO_DATABASE_URL!,authToken:process.env.NEBULA_ARCADE_GAME_RUNTIME_TURSO_AUTH_TOKEN!}):undefined;
   const actions=asyncActions??new SqliteNebulaGameActionStore(options.databasePath);
   const actionsReady=asyncActions?asyncActions.initialize():Promise.resolve();
   if (Boolean(options.gameMixTursoDatabaseUrl) !== Boolean(options.gameMixTursoAuthToken)) throw new Error("Nebula Game Mix Turso URL and token must be configured together");
   const mixes = options.gameMixTursoDatabaseUrl && options.gameMixTursoAuthToken
     ? new TursoNebulaGameMixStore(new TursoHttpAdapter({ url: options.gameMixTursoDatabaseUrl, authToken: options.gameMixTursoAuthToken }))
     : new AsyncSqliteNebulaGameMixStore(options.databasePath);
-  const asyncActivity=gameRuntimeMode==="turso"?new AsyncNebulaArcadeActivityStore({mode:"turso",url:process.env.NEBULA_ARCADE_GAME_RUNTIME_TURSO_DATABASE_URL!,authToken:process.env.NEBULA_ARCADE_GAME_RUNTIME_TURSO_AUTH_TOKEN!}):undefined;
+  const asyncActivity=gameRuntimeMode!=="sqlite"?new AsyncNebulaArcadeActivityStore({mode:gameRuntimeMode as "turso"|"dev-store",url:process.env.NEBULA_ARCADE_GAME_RUNTIME_TURSO_DATABASE_URL!,authToken:process.env.NEBULA_ARCADE_GAME_RUNTIME_TURSO_AUTH_TOKEN!}):undefined;
   const activity=asyncActivity??new SqliteNebulaArcadeActivityStore(options.databasePath);
   const activityReady=asyncActivity?asyncActivity.initialize():Promise.resolve();
   const policy = new SqliteNebulaTagExperienceStore(options.databasePath);
   const mosaicTursoDatabaseUrl = options.mosaicTursoDatabaseUrl ?? process.env.TURSO_DATABASE_URL;
   const mosaicTursoAuthToken = options.mosaicTursoAuthToken ?? process.env.TURSO_AUTH_TOKEN;
   if (Boolean(mosaicTursoDatabaseUrl) !== Boolean(mosaicTursoAuthToken)) throw new Error("Nebula Mosaic Turso URL and token must be configured together");
-  const mosaicStoreMode = options.mosaicStoreMode ?? (process.env.NEBULA_ARCADE_MOSAIC_STORE === "turso" ? "turso" : "sqlite");
+  const mosaicStoreMode = options.mosaicStoreMode ?? (process.env.NEBULA_ARCADE_MOSAIC_STORE === "turso" || process.env.NEBULA_ARCADE_MOSAIC_STORE === "dev-store" ? process.env.NEBULA_ARCADE_MOSAIC_STORE : "sqlite");
   if (mosaicStoreMode === "turso" && (!mosaicTursoDatabaseUrl || !mosaicTursoAuthToken)) throw new Error("Nebula Mosaic Turso mode requires TURSO_DATABASE_URL and TURSO_AUTH_TOKEN");
-  const mosaics = mosaicStoreMode === "turso"
-    ? new AsyncNebulaMosaicRecordStore({ mode: "turso", url: mosaicTursoDatabaseUrl!, authToken: mosaicTursoAuthToken! })
+  const mosaics = mosaicStoreMode !== "sqlite"
+    ? new AsyncNebulaMosaicRecordStore({ mode: mosaicStoreMode as "turso" | "dev-store", url: mosaicTursoDatabaseUrl!, authToken: mosaicTursoAuthToken! })
     : new SqliteNebulaMosaicStore(options.databasePath);
   const allowedMosaicChannels = new Set([options.channelId, ...(options.channels ?? [])].map((channel) => String(channel).replace(/^#/, "").trim().toLowerCase()));
   const mosaicGallery = async () => (await Promise.all([...allowedMosaicChannels].map(async (channel) => sharedMosaicProjects(await mosaics.get(options.tenantId, channel)).map((project) => ({ ...project, channel }))))).flat().sort((a, b) => b.publishedAt.localeCompare(a.publishedAt));
@@ -93,10 +93,10 @@ export function createNebulaArcadeSandboxHost(options: NebulaArcadeSandboxHostOp
         if (!(await mosaics.health()).ready) throw new NebulaHostError(503, "Nebula Mosaic control persistence is unavailable");
         const requireTurso=process.env.NEBULA_ARCADE_REQUIRE_TURSO==="1";
         const requireFullTurso=process.env.NEBULA_ARCADE_REQUIRE_FULL_TURSO==="1";
-        const gameRuntimeStoreMode=runtime instanceof AsyncNebulaGameRuntimeStore?"turso":"sqlite";
-        const gameActionStoreMode=actions instanceof AsyncNebulaGameActionStore?"turso":"sqlite";
-        const activityStoreMode=activity instanceof AsyncNebulaArcadeActivityStore?"turso":"sqlite";
-        const gameInputStoreMode=inputs instanceof AsyncNebulaGameInputStore?"turso":"sqlite";
+        const gameRuntimeStoreMode=gameRuntimeMode;
+        const gameActionStoreMode=gameRuntimeMode;
+        const activityStoreMode=gameRuntimeMode;
+        const gameInputStoreMode=gameRuntimeMode;
         // Enrollment, blacklist, settings, presence and media outbox remain SQLite-backed.
         const networkStoreMode: string="sqlite";
         if(requireFullTurso&&tabletopStoreMode!=="turso")throw new NebulaHostError(503,"Nebula tabletop state, Bingo rewards, Quackverse trades, receipts, and media outbox must use Turso for production readiness");
@@ -109,7 +109,7 @@ export function createNebulaArcadeSandboxHost(options: NebulaArcadeSandboxHostOp
         const tagResponse=await fetch(`http://127.0.0.1:${corePort}/health/ready`,{signal:AbortSignal.timeout(3000)});
         let tagBody:Record<string,unknown>={};try{tagBody=await tagResponse.json() as Record<string,unknown>;}catch{}
         if(!tagResponse.ok||tagBody.tagStoreReady!==true)throw new NebulaHostError(503,"Nebula Tag persistence is unavailable");
-        return json(response,200,{ready:true,app:"nebula-arcade",runtimeMode:options.authenticate?"production":"sandbox",gameRuntimeStoreReady:true,gameRuntimeStoreMode,gameRuntimeStoreRequired:requireFullTurso,gameActionStoreReady:true,gameActionStoreMode,gameActionStoreRequired:requireFullTurso,activityStoreReady:true,activityStoreMode,activityStoreRequired:requireFullTurso,gameInputStoreReady:true,gameInputStoreMode,gameInputStoreRequired:requireFullTurso,tabletopStoreReady:true,tabletopStoreMode,tabletopStoreRequired:requireFullTurso,networkStoreReady:true,networkStoreMode,networkStoreRequired:requireFullTurso,tagStoreReady:true,tagStoreMode:tagBody.tagStoreMode==="turso"?"turso":"sqlite",gameMixStoreReady:true,gameMixStoreMode:options.gameMixTursoDatabaseUrl&&options.gameMixTursoAuthToken?"turso":"sqlite",mosaicControlStoreReady:true,mosaicControlStoreMode:mosaicStoreMode,...(!options.authenticate?{outboundIntegrations:"disabled"}:{}),buildSha:options.buildSha??"dev"});
+        return json(response,200,{ready:true,app:"nebula-arcade",runtimeMode:options.authenticate?"production":"sandbox",gameRuntimeStoreReady:true,gameRuntimeStoreMode,gameRuntimeStoreRequired:requireFullTurso,gameActionStoreReady:true,gameActionStoreMode,gameActionStoreRequired:requireFullTurso,activityStoreReady:true,activityStoreMode,activityStoreRequired:requireFullTurso,gameInputStoreReady:true,gameInputStoreMode,gameInputStoreRequired:requireFullTurso,tabletopStoreReady:true,tabletopStoreMode,tabletopStoreRequired:requireFullTurso,networkStoreReady:true,networkStoreMode,networkStoreRequired:requireFullTurso,tagStoreReady:true,tagStoreMode:tagBody.tagStoreMode==="turso"||tagBody.tagStoreMode==="dev-store"?tagBody.tagStoreMode:"sqlite",gameMixStoreReady:true,gameMixStoreMode:options.gameMixTursoDatabaseUrl&&options.gameMixTursoAuthToken?"turso":"sqlite",mosaicControlStoreReady:true,mosaicControlStoreMode:mosaicStoreMode,...(!options.authenticate?{outboundIntegrations:"disabled"}:{}),buildSha:options.buildSha??"dev"});
       }
       if(url.pathname===APP_PATH&&url.searchParams.get("action")==="control"){
         const player=options.authenticate?await options.authenticate(request):{userId:"sandbox-player",username:"sandbox-player",moderator:true};

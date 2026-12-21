@@ -5,7 +5,7 @@ import {normalizeGenerationSettings,type StreamWeaverGenerationSettings} from ".
 const SETTINGS="generation-settings",CATALOG="generation-model-catalog",CHECKPOINTS="generated-checkpoints",TENANTS="generation-tenants";
 export class AsyncStreamWeaverGenerationStore {
  private readonly records:AsyncJsonRecordStore;
- constructor(options:{databasePath?:string;mode?:"sqlite"|"turso";url?:string;authToken?:string}={}){this.records=createAsyncJsonRecordStore({service:"streamweaver",...(options.databasePath?{databasePath:options.databasePath}:{}),...(options.mode?{mode:options.mode}:{}),...(options.url?{url:options.url}:{}),...(options.authToken?{authToken:options.authToken}:{})});}
+ constructor(options:{databasePath?:string;mode?:"sqlite"|"turso"|"dev-store";url?:string;authToken?:string}={}){this.records=createAsyncJsonRecordStore({service:"streamweaver",...(options.databasePath?{databasePath:options.databasePath}:{}),...(options.mode?{mode:options.mode}:{}),...(options.url?{url:options.url}:{}),...(options.authToken?{authToken:options.authToken}:{})});}
  initialize(){return this.records.initialize();}
  health(){return this.records.health();}
  close(){return this.records.close();}

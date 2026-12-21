@@ -6,7 +6,7 @@ import { NEBULA_ACTIVITY_VISIBLE_MS, NEBULA_CHAT_ACTIVE_MS } from "./arcade-acti
 type ChannelRecord = { gameIds: string[]; lastSpmtAt: number | null };
 type MemberRecord = { channelId: string; actorId: string; gameId: string; joined: boolean; lastSeenAt: number };
 type ChoiceRecord = { targets: NebulaCommandTargetV1[]; expiresAt: number };
-export interface AsyncNebulaArcadeActivityStoreOptions { databasePath?: string; mode?: "sqlite" | "turso"; url?: string; authToken?: string; }
+export interface AsyncNebulaArcadeActivityStoreOptions { databasePath?: string; mode?: "sqlite" | "turso" | "dev-store"; url?: string; authToken?: string; }
 
 /** Async tenant-scoped activity, membership and pending-choice state. */
 export class AsyncNebulaArcadeActivityStore {

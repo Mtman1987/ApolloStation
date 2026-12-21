@@ -1,0 +1,67 @@
+name: Dev-store canary (Nebula + StreamWeaver records)
+
+# Live proof for dev-store wiring: write a canary record into each service's
+# json-records file in MT's DMs (sandbox tenant spacemountainlive, namespace
+# dev-store-canary — never real MT/Lainee data), flush, read it back through
+# a fresh store instance. Run "write", redeploy Node 2, then run "read" to
+# prove the record survived. Merge-safe: persist only applies dirty keys
+# onto a fresh read, so this cannot clobber live app records.
+# Status/nonce only in logs; the bot token never prints.
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: write a fresh canary, or read the existing one
+        type: choice
+        options: [write, read]
+        default: write
+
+permissions:
+  contents: read
+
+jobs:
+  canary:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Dev-store canary ${{ inputs.action }}
+        env:
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          CANARY_ACTION: ${{ inputs.action }}
+        run: |
+          node --input-type=module - <<'NODE'
+          import { createAsyncJsonRecordStore } from "./packages/async-json-store/factory.mjs";
+
+          const action = process.env.CANARY_ACTION || "write";
+          const nonce = `canary-${Date.now()}`;
+          for (const service of ["nebula-arcade", "streamweaver"]) {
+            const store = createAsyncJsonRecordStore({ service, mode: "dev-store" });
+            await store.initialize();
+            if (!(await store.health()).ready) {
+              console.error(`::error::${service} dev-store not ready (DISCORD_BOT_TOKEN missing?)`);
+              process.exit(1);
+            }
+            if (action === "write") {
+              await store.put("dev-store-canary", "spacemountainlive", "canary", { nonce, at: new Date().toISOString() });
+              await store.flush();
+            }
+            const fresh = createAsyncJsonRecordStore({ service, mode: "dev-store", devStoreOptions: { staleMs: 0 } });
+            await fresh.initialize();
+            const value = await fresh.get("dev-store-canary", "spacemountainlive", "canary");
+            console.log(`${service} canary ${action}:`, JSON.stringify(value ?? null));
+            if (!value?.nonce) {
+              console.error(`::error::${service} canary record missing`);
+              process.exit(1);
+            }
+            if (action === "write" && value.nonce !== nonce) {
+              console.error(`::error::${service} canary readback mismatch`);
+              process.exit(1);
+            }
+          }
+          console.log(`::notice::dev-store canary ${action} OK for nebula-arcade + streamweaver`);
+          NODE

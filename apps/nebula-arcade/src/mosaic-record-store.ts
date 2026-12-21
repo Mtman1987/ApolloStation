@@ -5,7 +5,7 @@ import { normalizeMosaicQueueState } from "./mosaic-store.js";
 
 export interface NebulaMosaicRecordStoreOptions {
   databasePath?: string;
-  mode?: "sqlite" | "turso";
+  mode?: "sqlite" | "turso" | "dev-store";
   url?: string;
   authToken?: string;
 }

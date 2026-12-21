@@ -7,7 +7,7 @@ const TENANTS = "social-reaction-tenants";
 
 export interface AsyncStreamWeaverSocialReactionStoreOptions {
   databasePath?: string;
-  mode?: "sqlite" | "turso";
+  mode?: "sqlite" | "turso" | "dev-store";
   url?: string;
   authToken?: string;
   now?: () => string;

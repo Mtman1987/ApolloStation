@@ -43,7 +43,7 @@ test("Turso mode fails closed when server credentials are missing", () => {
 });
 
 test("unknown runtime database mode is rejected", () => {
-  assert.throws(() => createAsyncJsonRecordStore({ service: "nebula-arcade", mode: "memory" }), /APOLLO_DATABASE_MODE must be sqlite or turso/);
+  assert.throws(() => createAsyncJsonRecordStore({ service: "nebula-arcade", mode: "memory" }), /APOLLO_DATABASE_MODE must be sqlite, turso or dev-store/);
 });
 
 test("service identifiers are validated before storage access", () => {

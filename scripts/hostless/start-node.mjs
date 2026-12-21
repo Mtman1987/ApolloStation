@@ -106,6 +106,31 @@ node1.push(
 );
 
 const node2 = [];
+// Dev-store persistence (MT sandbox): while Turso writes are quota-blocked,
+// Nebula/StreamWeaver async record domains persist to MT's Discord DMs via
+// the dev-store instead of ephemeral /tmp SQLite or write-blocked Turso.
+// Only on Node 2 and only when the bot token is provisioned; explicit
+// sqlite stays as the opt-out, and turso resumes by removing this override
+// once the Turso quota returns. Sync economy/Pokemon/network stores are NOT
+// covered and remain ephemeral. No new secret names.
+if (role === "node2" && devStoreEnabled) {
+  for (const name of [
+    "NEBULA_ARCADE_GAME_RUNTIME_STORE",
+    "NEBULA_ARCADE_TABLETOP_STORE",
+    "NEBULA_ARCADE_TAG_STORE",
+    "NEBULA_ARCADE_MOSAIC_STORE",
+    "STREAMWEAVER_RIDE_STORE",
+    "STREAMWEAVER_BIC_STORE",
+    "STREAMWEAVER_SOCIAL_REACTIONS_STORE",
+    "STREAMWEAVER_BOT_ACTION_REPLIES_STORE",
+    "STREAMWEAVER_GENERATION_STORE",
+  ]) {
+    if (!process.env[name] || process.env[name] === "turso") process.env[name] = "dev-store";
+  }
+  console.info("[dev-store] Nebula/StreamWeaver async record stores -> dev-store (MT sandbox); sync economy/Pokemon/network remain ephemeral.");
+} else if (role === "node2") {
+  console.warn("[dev-store] deferred: DISCORD_BOT_TOKEN not provisioned on Node 2; Nebula/StreamWeaver records stay ephemeral/Turso.");
+}
 let nebulaConfigForServer;
 let sharedBotChannelForServer;
 let sharedBotTenantIdForServer;

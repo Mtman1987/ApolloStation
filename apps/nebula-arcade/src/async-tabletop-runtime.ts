@@ -9,7 +9,7 @@ import type { NormalizedChatMessageV1 } from "@spmt/contracts";
 
 export interface AsyncNebulaTabletopRuntimeOptions {
   databasePath?: string;
-  mode?: "sqlite" | "turso";
+  mode?: "sqlite" | "turso" | "dev-store";
   url?: string;
   authToken?: string;
 }

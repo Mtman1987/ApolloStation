@@ -111,9 +111,9 @@ export class StreamWeaverProviderRuntime {
   private closePromise?:Promise<void>;
   constructor(private readonly options: StreamWeaverProviderRuntimeOptionsV1) {
     const rideStoreMode=options.simulation===true?"sqlite":process.env.STREAMWEAVER_RIDE_STORE??"sqlite";
-    if(rideStoreMode!=="sqlite"&&rideStoreMode!=="turso")throw new Error("STREAMWEAVER_RIDE_STORE must be sqlite or turso");
+    if(rideStoreMode!=="sqlite"&&rideStoreMode!=="turso" && rideStoreMode !== "dev-store")throw new Error("STREAMWEAVER_RIDE_STORE must be sqlite, turso or dev-store");
     if(rideStoreMode==="turso"&&(!process.env.STREAMWEAVER_TURSO_DATABASE_URL||!process.env.STREAMWEAVER_TURSO_AUTH_TOKEN))throw new Error("STREAMWEAVER_RIDE_STORE=turso requires STREAMWEAVER_TURSO_DATABASE_URL and STREAMWEAVER_TURSO_AUTH_TOKEN");
-    this.community=new StreamWeaverCommunityStore(options.databasePath,rideStoreMode==="turso"?{mode:"turso",url:process.env.STREAMWEAVER_TURSO_DATABASE_URL!,authToken:process.env.STREAMWEAVER_TURSO_AUTH_TOKEN!}:{});
+    this.community=new StreamWeaverCommunityStore(options.databasePath,rideStoreMode!=="sqlite"?{mode:rideStoreMode as "turso"|"dev-store",url:process.env.STREAMWEAVER_TURSO_DATABASE_URL!,authToken:process.env.STREAMWEAVER_TURSO_AUTH_TOKEN!}:{});
     this.shoutoutStore=new SqliteStreamWeaverShoutoutStore(options.databasePath);
     this.pokemon=new StreamWeaverPokemonStore(options.databasePath);
     this.settings = new StreamWeaverPersonaSettingsStore(options.databasePath, options.now);
@@ -127,15 +127,15 @@ export class StreamWeaverProviderRuntime {
     this.runtimeSettings = new StreamWeaverRuntimeSettingsStore(options.databasePath);
     this.research=new StreamWeaverResearchConversation(options.databasePath,tenantId=>this.runtimeSettings.research(tenantId),options.nowMs);
     const bicStoreMode=options.simulation===true?"sqlite":process.env.STREAMWEAVER_BIC_STORE??"sqlite";
-    if(bicStoreMode!=="sqlite"&&bicStoreMode!=="turso")throw new Error("STREAMWEAVER_BIC_STORE must be sqlite or turso");
+    if(bicStoreMode!=="sqlite"&&bicStoreMode!=="turso" && bicStoreMode !== "dev-store")throw new Error("STREAMWEAVER_BIC_STORE must be sqlite, turso or dev-store");
     if(bicStoreMode==="turso"&&(!process.env.STREAMWEAVER_TURSO_DATABASE_URL||!process.env.STREAMWEAVER_TURSO_AUTH_TOKEN))throw new Error("STREAMWEAVER_BIC_STORE=turso requires STREAMWEAVER_TURSO_DATABASE_URL and STREAMWEAVER_TURSO_AUTH_TOKEN");
-    const asyncBicStore=bicStoreMode==="turso"?new AsyncStreamWeaverBicStore({mode:"turso",url:process.env.STREAMWEAVER_TURSO_DATABASE_URL!,authToken:process.env.STREAMWEAVER_TURSO_AUTH_TOKEN!}):undefined;
+    const asyncBicStore=bicStoreMode!=="sqlite"?new AsyncStreamWeaverBicStore({mode:bicStoreMode as "turso"|"dev-store",url:process.env.STREAMWEAVER_TURSO_DATABASE_URL!,authToken:process.env.STREAMWEAVER_TURSO_AUTH_TOKEN!}):undefined;
     this.bic=asyncBicStore??new SqliteStreamWeaverBicStore(options.databasePath);
     this.bicReady=asyncBicStore?asyncBicStore.initialize():Promise.resolve();
     const socialReactionStoreMode=options.simulation===true?"sqlite":process.env.STREAMWEAVER_SOCIAL_REACTIONS_STORE??"sqlite";
-    if(socialReactionStoreMode!=="sqlite"&&socialReactionStoreMode!=="turso")throw new Error("STREAMWEAVER_SOCIAL_REACTIONS_STORE must be sqlite or turso");
+    if(socialReactionStoreMode!=="sqlite"&&socialReactionStoreMode!=="turso" && socialReactionStoreMode !== "dev-store")throw new Error("STREAMWEAVER_SOCIAL_REACTIONS_STORE must be sqlite, turso or dev-store");
     if(socialReactionStoreMode==="turso"&&(!process.env.STREAMWEAVER_TURSO_DATABASE_URL||!process.env.STREAMWEAVER_TURSO_AUTH_TOKEN))throw new Error("STREAMWEAVER_SOCIAL_REACTIONS_STORE=turso requires STREAMWEAVER_TURSO_DATABASE_URL and STREAMWEAVER_TURSO_AUTH_TOKEN");
-    const asyncSocialReactionStore=socialReactionStoreMode==="turso"?new AsyncStreamWeaverSocialReactionStore({mode:"turso",url:process.env.STREAMWEAVER_TURSO_DATABASE_URL!,authToken:process.env.STREAMWEAVER_TURSO_AUTH_TOKEN!,...(options.now?{now:options.now}:{})}):undefined;
+    const asyncSocialReactionStore=socialReactionStoreMode!=="sqlite"?new AsyncStreamWeaverSocialReactionStore({mode:socialReactionStoreMode as "turso"|"dev-store",url:process.env.STREAMWEAVER_TURSO_DATABASE_URL!,authToken:process.env.STREAMWEAVER_TURSO_AUTH_TOKEN!,...(options.now?{now:options.now}:{})}):undefined;
     this.socialReactions=asyncSocialReactionStore??new SqliteStreamWeaverSocialReactionStore(options.databasePath,options.now);
     this.socialReactionReady=asyncSocialReactionStore?asyncSocialReactionStore.initialize():Promise.resolve();
     this.socialReactionReconciler = new StreamWeaverSocialReactionReconciler(this.socialReactions,options.client,tenant=>options.simulation===true?undefined:this.settings.get(tenant)?.ownerCanonicalUserId);
@@ -148,9 +148,9 @@ export class StreamWeaverProviderRuntime {
       { id: "streamweaver.auto-translation", observe: (message) => { this.translationRuntime.observe(message); } },
     ];
     const botActionRepliesMode=options.simulation===true?"sqlite":process.env.STREAMWEAVER_BOT_ACTION_REPLIES_STORE??"sqlite";
-    if(botActionRepliesMode!=="sqlite"&&botActionRepliesMode!=="turso")throw new Error("STREAMWEAVER_BOT_ACTION_REPLIES_STORE must be sqlite or turso");
+    if(botActionRepliesMode!=="sqlite"&&botActionRepliesMode!=="turso" && botActionRepliesMode !== "dev-store")throw new Error("STREAMWEAVER_BOT_ACTION_REPLIES_STORE must be sqlite, turso or dev-store");
     if(botActionRepliesMode==="turso"&&(!process.env.STREAMWEAVER_TURSO_DATABASE_URL||!process.env.STREAMWEAVER_TURSO_AUTH_TOKEN))throw new Error("STREAMWEAVER_BOT_ACTION_REPLIES_STORE=turso requires STREAMWEAVER_TURSO_DATABASE_URL and STREAMWEAVER_TURSO_AUTH_TOKEN");
-    this.botActionReplies=botActionRepliesMode==="turso"?new AsyncStreamWeaverBotActionReplies({mode:"turso",url:process.env.STREAMWEAVER_TURSO_DATABASE_URL!,authToken:process.env.STREAMWEAVER_TURSO_AUTH_TOKEN!,...(options.nowMs?{now:options.nowMs}:{})}):new StreamWeaverBotActionReplies(options.databasePath,options.nowMs);
+    this.botActionReplies=botActionRepliesMode!=="sqlite"?new AsyncStreamWeaverBotActionReplies({mode:botActionRepliesMode as "turso"|"dev-store",url:process.env.STREAMWEAVER_TURSO_DATABASE_URL!,authToken:process.env.STREAMWEAVER_TURSO_AUTH_TOKEN!,...(options.nowMs?{now:options.nowMs}:{})}):new StreamWeaverBotActionReplies(options.databasePath,options.nowMs);
     this.botActionRepliesReady=this.botActionReplies instanceof AsyncStreamWeaverBotActionReplies?this.botActionReplies.initialize():Promise.resolve();
     const twitchChannelAllowed = (message: NormalizedChatMessageV1) => options.simulation === true || message.provider !== "twitch" || (options.connections ?? []).some(connection => connection.tenantId === message.tenantId && connection.provider === "twitch" && connection.desired && connection.channelId === message.channelId);
     const botActions = options.botActions ? new StreamWeaverBotActionConsumer(options.botActions, egress, this.botActionReplies, twitchChannelAllowed, options.allowTwitchMedia !== false) : undefined;

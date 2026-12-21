@@ -76,7 +76,7 @@ test("Mosaic chat runtime rejects moderator-only queue actions from regular play
 });
 
 test("Mosaic runtime rejects unknown persistence modes instead of silently falling back to SQLite", () => {
-  assert.throws(() => new NebulaMosaicRuntime(":memory:", undefined, { storeMode: "remote" }), /NEBULA_ARCADE_MOSAIC_STORE must be sqlite or turso/);
+  assert.throws(() => new NebulaMosaicRuntime(":memory:", undefined, { storeMode: "remote" }), /NEBULA_ARCADE_MOSAIC_STORE must be sqlite, turso or dev-store/);
 });
 
 

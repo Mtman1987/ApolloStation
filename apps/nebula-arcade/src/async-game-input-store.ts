@@ -6,7 +6,7 @@ import type { NebulaGameInputV1 } from "./game-inputs.js";
 
 export class AsyncNebulaGameInputStore {
   private readonly records: AsyncJsonRecordStore;
-  constructor(options: { databasePath?: string; mode?: "sqlite" | "turso"; url?: string; authToken?: string } = {}) {
+  constructor(options: { databasePath?: string; mode?: "sqlite" | "turso" | "dev-store"; url?: string; authToken?: string } = {}) {
     this.records = createAsyncJsonRecordStore({ service: "nebula-arcade", ...(options.databasePath?{databasePath:options.databasePath}:{}), ...(options.mode?{mode:options.mode}:{}), ...(options.url?{url:options.url}:{}), ...(options.authToken?{authToken:options.authToken}:{}) });
   }
   initialize(): Promise<void> { return this.records.initialize(); }
