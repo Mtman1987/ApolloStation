@@ -59,6 +59,9 @@ jobs:
           APOLLO_RUNTIME_NODE2_DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
           APOLLO_RUNTIME_NODE1_DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
           APOLLO_RUNTIME_NODE1_DISCORD_GUILD_ID: ${{ secrets.DISCORD_GUILD_ID }}
+          APOLLO_RUNTIME_NODE1_DISCORD_PUBLIC_KEY: ${{ secrets.DISCORD_PUBLIC_KEY }}
+          APOLLO_RUNTIME_NODE1_DISCORD_CLIENT_ID: ${{ secrets.DISCORD_CLIENT_ID }}
+          APOLLO_RUNTIME_NODE1_SPMT_PUBLIC_ORIGIN: "https://apollo-node-1.hostless.app"
           APOLLO_RUNTIME_NODE2_DEV_STORE_DISCORD_USER_ID: "767875979561009173"
           # Wave 1A #14: Restream watchdog (monitor mode) secrets to Node 2.
           # Automation stays off until MT rehearses and flips it.

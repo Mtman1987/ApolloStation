@@ -24,7 +24,7 @@ export class DshPartnerSchedules {
     const previous=this.calendar.state<State>(tenant,key)??{};
     try {
       // Schedule reads require an app or user token, without a new OAuth scope.
-      const grant=await this.client.issueProviderGrant(tenant,"twitch",config.twitchProviderUserId,"dsh-live-monitor",["streams:read"],300),clientId=grant.credential.metadata.clientId;
+      if(!config.twitchProviderUserId)throw Object.assign(Error("Twitch is not connected for Discord Stream Hub"),{status:503});const grant=await this.client.issueProviderGrant(tenant,"twitch",config.twitchProviderUserId,"dsh-live-monitor",["streams:read"],300),clientId=grant.credential.metadata.clientId;
       if(!clientId)throw Object.assign(Error("Reconnect Twitch in SPMT Account"),{status:401});
       const headers={"client-id":clientId,authorization:`Bearer ${grant.credential.accessToken}`};
       const get=async(path:string,empty404=false)=>{this.calendar.renew(tenant,key,owner);const res=await this.fetchImpl(`https://api.twitch.tv/helix/${path}`,{headers,redirect:"error",signal:AbortSignal.timeout(15000)});if(empty404&&res.status===404)return null;if(!res.ok)throw Object.assign(Error(`Twitch schedule lookup failed (${res.status})`),{status:res.status});return res.json();};

@@ -47,6 +47,7 @@ export interface DiscordStreamHubWebServerOptionsV1 {
   publicOrigin?: string;
   discordPublicKey?: string;
   discordClientId?: string;
+  discordBotToken?: string;
   fetchImpl?: typeof fetch;
 }
 
@@ -70,7 +71,7 @@ export function createDiscordStreamHubWebServer(options: DiscordStreamHubWebServ
   }
   const { runtimeConfigPath: _runtimeConfigPath, ...baseOptions } = options;
   const applicationStore = runtimeConfigReady && options.databasePath && options.discordPublicKey && options.publicOrigin ? new SqliteDshApplicationStore(options.databasePath) : undefined;
-  const controls = new DshWebControls({ ...baseOptions, ...(runtimeConfigReady && options.runtimeConfigPath ? { runtimeConfigPath: options.runtimeConfigPath } : {}), applicationInteractionsReady: Boolean(applicationStore) });
+  const controls = new DshWebControls({ ...baseOptions, ...(options.discordBotToken?{discordBotToken:options.discordBotToken}:{}), ...(runtimeConfigReady && options.runtimeConfigPath ? { runtimeConfigPath: options.runtimeConfigPath } : {}), applicationInteractionsReady: Boolean(applicationStore) });
   const interactions = applicationStore ? new DshDiscordApplicationInteractions({ publicKey: options.discordPublicKey!, publicOrigin: options.publicOrigin!, config: loadDshLiveRuntimeConfig(options.runtimeConfigPath!), store: applicationStore,respond:interaction=>controls.interaction(interaction),...(options.fetchImpl?{fetchImpl:options.fetchImpl}:{}) }) : undefined;
   const workflowOptions = runtimeConfigReady && options.databasePath ? {
     ...options, databasePath: options.databasePath, runtimeConfigPath: options.runtimeConfigPath!,
@@ -189,6 +190,6 @@ const DSH_PAGE_ALIASES_JS = String.raw`;(()=>{window.addEventListener('message',
 
 if (process.env.SPMT_ORIGIN) {
   const discordClientId = process.env.DSH_DISCORD_CLIENT_ID ?? process.env.DISCORD_CLIENT_ID;
-  const host = createDiscordStreamHubWebServer({ spmtOrigin: process.env.SPMT_ORIGIN, port: Number(process.env.PORT ?? 3201), host: process.env.HOST ?? "0.0.0.0", buildSha: process.env.BUILD_SHA ?? "dev", operationMode: process.env.SPMT_OUTBOUND_MODE === "disabled" ? "read-only" : "active", ...(process.env.DSH_DATABASE_PATH ? { databasePath: process.env.DSH_DATABASE_PATH } : {}), ...(process.env.DSH_RUNTIME_CONFIG_PATH ? { runtimeConfigPath: process.env.DSH_RUNTIME_CONFIG_PATH } : {}), ...(process.env.DSH_WORKER_CREDENTIAL ? { credential: process.env.DSH_WORKER_CREDENTIAL } : {}), ...(process.env.DSH_SERVICE_SECRET ? { serviceCredential: process.env.DSH_SERVICE_SECRET } : {}), ...(process.env.SPMT_PUBLIC_ORIGIN ? { publicOrigin: process.env.SPMT_PUBLIC_ORIGIN } : {}), ...(process.env.DSH_DISCORD_PUBLIC_KEY ? { discordPublicKey: process.env.DSH_DISCORD_PUBLIC_KEY } : {}), ...(discordClientId ? { discordClientId } : {}) });
+  const host = createDiscordStreamHubWebServer({ spmtOrigin: process.env.SPMT_ORIGIN, port: Number(process.env.PORT ?? 3201), host: process.env.HOST ?? "0.0.0.0", buildSha: process.env.BUILD_SHA ?? "dev", operationMode: process.env.SPMT_OUTBOUND_MODE === "disabled" ? "read-only" : "active", ...(process.env.DSH_DATABASE_PATH ? { databasePath: process.env.DSH_DATABASE_PATH } : {}), ...(process.env.DSH_RUNTIME_CONFIG_PATH ? { runtimeConfigPath: process.env.DSH_RUNTIME_CONFIG_PATH } : {}), ...(process.env.DSH_WORKER_CREDENTIAL ? { credential: process.env.DSH_WORKER_CREDENTIAL } : {}), ...(process.env.DSH_SERVICE_SECRET ? { serviceCredential: process.env.DSH_SERVICE_SECRET } : {}), publicOrigin: process.env.SPMT_PUBLIC_ORIGIN ?? process.env.SPMT_PUBLIC_URL ?? "https://apollo-node-1.hostless.app", ...((process.env.DSH_DISCORD_PUBLIC_KEY ?? process.env.DISCORD_PUBLIC_KEY) ? { discordPublicKey: (process.env.DSH_DISCORD_PUBLIC_KEY ?? process.env.DISCORD_PUBLIC_KEY)! } : {}), ...(process.env.DISCORD_BOT_TOKEN?.trim() ? { discordBotToken: process.env.DISCORD_BOT_TOKEN.trim() } : {}), ...(discordClientId ? { discordClientId } : {}) });
   await host.listen();
 }

@@ -62,7 +62,10 @@ const node1 = [
   ["apps/spmt-service/dist/provider-identity-start.js", { PORT: "3000", DATABASE_PATH: process.env.DATABASE_PATH ?? "/tmp/apollo-spmt.sqlite", SPMT_STELLAR_CHAT_ENABLED: stellarChatEnabled ? "1" : "" }, { restartOnExit: true, nodeArgs: ["--max-old-space-size=448", "--expose-gc"] }],
 ];
 
-const dshConfigRequested = Boolean(process.env.DSH_RUNTIME_CONFIG_JSON || process.env.DSH_RUNTIME_CONFIG_PATH || process.env.SPMT_DSH_LIVE_RUNTIME_ENABLED === "1");
+// Discord-forward parity: proven shared bot + home guild self-provisions
+// the single tenant. Twitch stays optional until bot OAuth lands.
+const dshBotReady = Boolean(process.env.DISCORD_BOT_TOKEN?.trim() && /^\d{5,30}$/.test(process.env.DISCORD_GUILD_ID ?? ""));
+const dshConfigRequested = Boolean(process.env.DSH_RUNTIME_CONFIG_JSON || process.env.DSH_RUNTIME_CONFIG_PATH || process.env.SPMT_DSH_LIVE_RUNTIME_ENABLED === "1" || dshBotReady);
 let dshConfig;
 if (dshConfigRequested) {
   dshConfig = writeVersionedRuntimeConfig({
@@ -70,17 +73,19 @@ if (dshConfigRequested) {
     path: process.env.DSH_RUNTIME_CONFIG_PATH,
     fallbackPath: "/tmp/apollo-dsh-runtime.json",
     label: "DSH",
-    emptyConfig: { schemaVersion: 1, pollIntervalSeconds: 60, tenants: [] },
+    emptyConfig: dshBotReady ? { schemaVersion: 1, pollIntervalSeconds: 60, tenants: [{ tenantId: "spacemountainlive", discordProviderUserId: process.env.DISCORD_CLIENT_ID ?? process.env.DISCORD_GUILD_ID, discordGuildIds: [process.env.DISCORD_GUILD_ID], branding: { communityMemberName: "SpaceMountain" }, members: [] }] } : { schemaVersion: 1, pollIntervalSeconds: 60, tenants: [] },
   });
   process.env.DSH_RUNTIME_CONFIG_PATH = dshConfig.configPath;
   if (dshConfig.config.tenants.length === 0) {
     console.warn("DSH live worker deferred: valid owner-only runtime config has no provisioned tenants or provider connections.");
-  } else {
+  } else if ((process.env.DSH_WORKER_CREDENTIAL ?? "").length >= 32) {
     node1.push(["apps/discord-stream-hub/dist/live-worker-start.js", {
       SPMT_ORIGIN: "http://127.0.0.1:3000",
       DSH_DATABASE_PATH: process.env.DSH_DATABASE_PATH ?? "/tmp/apollo-dsh.sqlite",
       DSH_RUNTIME_CONFIG_PATH: dshConfig.configPath,
-    }]);
+    }, { restartOnExit: true, nodeArgs: ["--max-old-space-size=160"] }]);
+  } else {
+    console.warn("DSH live worker deferred: web/interactions run on the shared Discord bot; worker needs DSH_WORKER_CREDENTIAL for SPMT service auth.");
   }
 }
 node1.push(

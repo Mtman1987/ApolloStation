@@ -30,7 +30,7 @@ import { buildDshPublicApplicationEmbed } from "./application-flow.js";
 import { SqliteDshApplicationStore } from "./applications.js";
 import { SqliteDshCalendarStore } from "./calendar.js";
 import { DshDiscordApi, DshDiscordError, SqliteDshDiscordMessageStore, type DshDiscordGrantSourceV1 } from "./discord-live-publisher.js";
-import { createDshWorkerTokenProvider, loadDshLiveRuntimeConfig, type DshLiveRuntimeConfigV1 } from "./live-worker.js";
+import { BotTokenDshDiscordGrantSource, createDshWorkerTokenProvider, loadDshLiveRuntimeConfig, type DshLiveRuntimeConfigV1 } from "./live-worker.js";
 import { DshSimulationRoomDiscordTransport } from "./simulation-room.js";
 import { DshTenantSettingsStore } from "./settings.js";
 import { DshPointsService, buildDshLeaderboardPayload } from "./points.js";
@@ -43,6 +43,7 @@ export interface DshWebControlOptionsV1 {
   databasePath?: string;
   runtimeConfigPath?: string;
   credential?: string;
+  discordBotToken?: string;
   serviceCredential?: string;
   operationMode?: SpmtOperationModeV1;
   applicationInteractionsReady?: boolean;
@@ -71,7 +72,7 @@ export class DshWebControls {
   private readonly raidPile?:DshRaidPileStore;
   private readonly raidTrain?:DshRaidTrainStore;
   private readonly config?: DshLiveRuntimeConfigV1;
-  private readonly discord?: DshSimulationRoomDiscordTransport;
+  private readonly discord?: DshSimulationRoomDiscordTransport | undefined;
   private client?:SpmtClient;
   private sync?:DshCalendarSync;
   private partners?:DshPartnerSchedules;
@@ -101,23 +102,22 @@ export class DshWebControls {
     }
     if (options.runtimeConfigPath) this.config = loadDshLiveRuntimeConfig(options.runtimeConfigPath);
     if(options.databasePath&&this.config&&this.settings)this.memberDirectory=new DshMemberDirectoryStore(options.databasePath,this.config,this.settings);
-    if (options.credential) {
-      const getAccessToken = createDshWorkerTokenProvider({ spmtOrigin: options.spmtOrigin, credential: options.credential, ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}) });
-      const client = new SpmtClient({ baseUrl: options.spmtOrigin, appId: "discord-stream-hub", getAccessToken, ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}) });
-      const grants: DshDiscordGrantSourceV1 = { getGrant: async ({ tenantId, capability }) => {
+    if (options.credential || options.discordBotToken) {
+      const client = options.credential ? new SpmtClient({ baseUrl: options.spmtOrigin, appId: "discord-stream-hub", getAccessToken: createDshWorkerTokenProvider({ spmtOrigin: options.spmtOrigin, credential: options.credential, ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}) }), ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}) }) : undefined;
+      const grants: DshDiscordGrantSourceV1 = options.discordBotToken ? new BotTokenDshDiscordGrantSource(options.discordBotToken) : { getGrant: async ({ tenantId, capability }) => {
         const providerUserId = this.config?.tenants.find((tenant) => tenant.tenantId === tenantId)?.discordProviderUserId;
         if (!providerUserId) throw new Error("Connect the tenant's Discord bot before using Discord delivery");
-        const grant = await client.issueProviderGrant(tenantId, "discord", providerUserId, "dsh-discord-control", [capability], 300);
+        const grant = await client!.issueProviderGrant(tenantId, "discord", providerUserId, "dsh-discord-control", [capability], 300);
         const scheme = grant.credential.metadata.authorizationScheme ?? "Bot";
         if (scheme !== "Bot" && scheme !== "Bearer") throw new Error("Discord grant authorization scheme is invalid");
         return { authorization: `${scheme} ${grant.credential.accessToken}`, expiresAt: grant.expiresAt };
       } };
       const liveDiscord = new DshDiscordApi(grants, options.fetchImpl);
-      this.client=client;this.liveDiscord=liveDiscord;
-      if(options.databasePath&&this.config){this.voidwalkerRewards=new DshVoidwalkerRewardWorker(client,liveDiscord,new SqliteDshVoidwalkerRewardStore(options.databasePath),this.config.tenants, this.now, options.operationMode==="read-only");this.voidwalkerRewards.start();}
+      if(client)this.client=client;this.liveDiscord=liveDiscord;
+      if(client&&options.databasePath&&this.config){this.voidwalkerRewards=new DshVoidwalkerRewardWorker(client,liveDiscord,new SqliteDshVoidwalkerRewardStore(options.databasePath),this.config.tenants, this.now, options.operationMode==="read-only");this.voidwalkerRewards.start();}
       if(this.forumForwardingStore)this.forumForwarding=new DshForumForwardingService(this.forumForwardingStore,liveDiscord,this.now);
-      this.discord = new DshSimulationRoomDiscordTransport(liveDiscord, client, { guildIds: (tenantId) => this.config?.tenants.find((tenant) => tenant.tenantId === tenantId)?.discordGuildIds ?? [], now: this.now, liveWrites: options.operationMode !== "read-only" });
-      if(this.calendar&&this.messages){this.sync=new DshCalendarSync(options.databasePath!,this.calendar,this.discord,this.now,options.publicOrigin);if(this.config&&options.publicOrigin)this.onboarding=new DshOnboardingPanel(this.calendar,this.messages,this.discord,client,this.config,options.publicOrigin,this.now);if(this.config)this.partners=new DshPartnerSchedules(this.calendar,this.messages,client,this.config,this.discord,options.fetchImpl,this.now,(tenant,guild)=>this.members(tenant,guild));this.delivery=new DshCalendarDelivery(this.calendar,this.messages,this.discord,this.now,client,options.operationMode==="read-only");}
+      this.discord = client ? new DshSimulationRoomDiscordTransport(liveDiscord, client, { guildIds: (tenantId) => this.config?.tenants.find((tenant) => tenant.tenantId === tenantId)?.discordGuildIds ?? [], now: this.now, liveWrites: options.operationMode !== "read-only" }) : undefined;
+      if(client&&this.discord&&this.calendar&&this.messages){this.sync=new DshCalendarSync(options.databasePath!,this.calendar,this.discord,this.now,options.publicOrigin);if(this.config&&options.publicOrigin)this.onboarding=new DshOnboardingPanel(this.calendar,this.messages,this.discord,client,this.config,options.publicOrigin,this.now);if(this.config)this.partners=new DshPartnerSchedules(this.calendar,this.messages,client,this.config,this.discord,options.fetchImpl,this.now,(tenant,guild)=>this.members(tenant,guild));this.delivery=new DshCalendarDelivery(this.calendar,this.messages,this.discord,this.now,client,options.operationMode==="read-only");}
     }
   }
 
