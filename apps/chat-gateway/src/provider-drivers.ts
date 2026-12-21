@@ -298,7 +298,7 @@ export function parseDiscordChatEnvelope(value: unknown, c: ProviderConnectionCo
   const m = record(value);
   if (!m) return;
   const guildId = scalarString(m.guild_id), channelId = scalarString(m.channel_id);
-  const directMessage = !guildId && numberValue(m.type) === 1;
+  const directMessage = !guildId && numberValue(m.channel_type) === 1;
   // Guild-wide shared connection: channelId is the guild marker, so any
   // channel in that guild is accepted on the one gateway session.
   if (!channelId || (directMessage ? !/^[0-9]{15,22}$/.test(channelId) : channelId !== c.channelId && guildId !== c.channelId)) return;
