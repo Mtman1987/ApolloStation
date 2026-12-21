@@ -81,11 +81,13 @@ const APP_DOCK_NAVIGATION: Readonly<Record<string, readonly AppDockItemV1[]>> = 
     { label: "Evidence", description: "Recent scoped operational evidence.", icon: "pulse", target: ".spmt-account-section" },
     { label: "Coder", description: "Prepare and inspect Coder work.", icon: "rocket", target: "[data-coder-form]" },
   ],
+  // Nebula runs cross-origin on Node 2, so dock items navigate the iframe
+  // by view URL instead of reaching into its document (contentDocument is
+  // null cross-origin, which made selector targets dead).
   "nebula-arcade": [
-    { label: "Games", description: "Browse every equal game title.", icon: "grid", target: "#games" },
-    { label: "Play", description: "Open the selected game console.", icon: "rocket", target: "#game-console" },
-    { label: "Scores", description: "View the active game leaderboard.", icon: "pulse", target: "#leaderboard-panel" },
-    { label: "Settings", description: "Edit Nebula Arcade through the canonical workspace.", icon: "settings", target: "#open-settings" },
+    { label: "Games", description: "Browse every equal game title.", icon: "grid", target: "?view=games&surface=shell" },
+    { label: "Play", description: "Open Bingo and Quackverse controls.", icon: "rocket", target: "?view=controls&surface=shell" },
+    { label: "Scores", description: "View the active game leaderboard.", icon: "pulse", target: "?view=stats&surface=shell" },
   ],
 };
 
@@ -716,9 +718,15 @@ export class SpaceMountainShellUi {
   private openAppDockTarget(target: string) {
     if (!target) return;
     const frame = this.options.root.querySelector<HTMLIFrameElement>("[data-shell-app-frame]");
-    const embedded = frame?.contentDocument?.querySelector<HTMLElement>(target);
+    if (target.startsWith("?view=") && frame?.src) {
+      // Cross-origin app (Nebula on Node 2): navigate its iframe by URL,
+      // keeping the app's own origin/path and the shell surface.
+      try { frame.src = new URL(target, frame.src).toString(); return; } catch { /* fall through to selector handling */ }
+    }
+    let embedded: HTMLElement | null | undefined;
+    try { embedded = frame?.contentDocument?.querySelector<HTMLElement>(target); } catch { embedded = undefined; }
     if (embedded) {
-      if (target === "#open-settings") embedded.click(); else embedded.scrollIntoView({ behavior: "smooth", block: "start" });
+      embedded.scrollIntoView({ behavior: "smooth", block: "start" });
       return;
     }
     const control = this.options.root.querySelector<HTMLElement>(target);

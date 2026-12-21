@@ -124,7 +124,7 @@ export function createNebulaArcadeSandboxHost(options: NebulaArcadeSandboxHostOp
       }
       if(request.method==="GET"&&url.pathname==="/assets/nebula-arcade/control.js")return javascript(response,NEBULA_CONTROL_JS);
       if(request.method==="GET"&&url.pathname==="/assets/nebula-arcade/mosaic-library.js")return javascript(response,NEBULA_MOSAIC_LIBRARY_JS);
-      if(request.method==="GET"&&url.pathname===APP_PATH&&( ["controls","stats","art","mosaic"].includes(url.searchParams.get("view")||"") || url.searchParams.get("view")==="game"&&["bingo","quackverse"].includes(url.searchParams.get("game")||"")))return html(response,200,renderNebulaControlPage(url.searchParams.get("view")||"game",url.searchParams.get("game")||"quackverse"));
+      if(request.method==="GET"&&url.pathname===APP_PATH&&( ["controls","stats","art","mosaic"].includes(url.searchParams.get("view")||"") || url.searchParams.get("view")==="game"&&["bingo","quackverse"].includes(url.searchParams.get("game")||"")))return html(response,200,renderNebulaControlPage(url.searchParams.get("view")||"game",url.searchParams.get("game")||"quackverse",url.searchParams.get("surface")==="shell"));
       if (request.method === "GET" && url.pathname === "/assets/nebula-arcade/widgets/thirdparty/three.min.js") { response.writeHead(200, { "content-type":"text/javascript; charset=utf-8", "cache-control":"public,max-age=86400", "access-control-allow-origin":"*" }); response.end(nebulaThreeJs()); return; }
       if (request.method === "GET" && url.pathname === "/assets/nebula-arcade/mosaic-overlay.js") return javascript(response, NEBULA_MOSAIC_OVERLAY_JS);
       if (request.method === "GET" && url.pathname === "/overlay/mosaic") {
@@ -257,14 +257,14 @@ async function handleAction(response: ServerResponse, body: Record<string, unkno
   if ((checked.action === "start" || checked.action === "stop") && !canControl) throw new NebulaHostError(403, "Only the streamer or a moderator can start or stop a game");
   const now = new Date();
   const active=resolveNebulaChannelGameIds(await runtime.get(options.tenantId),channel);
-  if(!["start","stop"].includes(checked.action)&&gameId!=="tag"&&!active.includes(gameId))throw new NebulaHostError(409,`${gameId} is not active in #${channel}`);
+  if(!["start","stop","leave"].includes(checked.action)&&gameId!=="tag"&&!active.includes(gameId))throw new NebulaHostError(409,`${gameId} is not active in #${channel}`);
   const message:NormalizedChatMessageV1={schemaVersion:1,tenantId:options.tenantId,provider:"twitch",connectionId:"nebula-app",channelId:channel,messageId:String(body.requestId||randomUUID()),text:`spmt ${gameId} ${checked.action} ${checked.args.join(" ")}`.trim(),occurredAt:now.toISOString(),actor:{providerUserId:userId,canonicalUserId:userId,username,displayName,isBot:false,roles:canControl?["moderator"]:["member"]},mentions:[]};
-  const tabletopAction=["bingo","quackverse"].includes(gameId)&&!["start","stop"].includes(checked.action)&&!(gameId==="bingo"&&checked.action==="leave");
+  const tabletopAction=["bingo","quackverse"].includes(gameId)&&!["start","stop","leave"].includes(checked.action);
   const result=tabletopAction?await tabletop.execute(message):undefined;
   if(tabletopAction&&!await tabletop.succeeded(message))throw new NebulaHostError(400,result||"Invalid game action");
   const updated = await runtime.update(options.tenantId, (state) => {
     if (checked.action === "start" || checked.action === "stop") setNebulaChannelGameRunning(state, channel, gameId, checked.action === "start", now);
-    else { const active = resolveNebulaChannelGameIds(state, channel); if (gameId !== "tag" && !active.includes(gameId)) throw new NebulaHostError(409, `${gameId} is not active in #${channel}`); if (checked.action === "leave") leaveNebulaGame(state, normalizeNebulaPlayerId(userId, username), gameId, now); else joinNebulaGame(state, { userId, username, displayName, gameId }, now); }
+    else { const active = resolveNebulaChannelGameIds(state, channel); if (gameId !== "tag" && checked.action !== "leave" && !active.includes(gameId)) throw new NebulaHostError(409, `${gameId} is not active in #${channel}`); if (checked.action === "leave") leaveNebulaGame(state, normalizeNebulaPlayerId(userId, username), gameId, now); else joinNebulaGame(state, { userId, username, displayName, gameId }, now); }
     return getNebulaGameStats(state, gameId);
   }, "default", now);
   const action = await actions.record({ tenantId: options.tenantId, channel, gameId, actorId: userId, username, displayName, action: checked.action, args: checked.args, message: String(body.message ?? "").slice(0,500), occurredAt: now.toISOString() });
