@@ -255,6 +255,56 @@ export interface ResolvedDmLaneConfig {
   blacklist: string[];
 }
 
+/**
+ * Strict-free rule (MT 2026-12-21: "if it isn't free take it out").
+ * Paid, top-up, trial-only, or production-banned providers never enter
+ * a DM pool, even if config JSON names them. Adult lane = AI Horde
+ * (volunteer, $0) only; Venice is paid per token and stays out.
+ */
+export const DM_BANNED_PROVIDERS: ReadonlySet<string> = new Set([
+  "venice", "cohere", "sambanova", "nvidia", "nvidia-nim",
+  "anthropic", "openai", "edenai", "eden", "together", "cerebras",
+  "mistral", "novita", "ollama-cloud", "aion", "aion-labs",
+]);
+
+export function isDmProviderBanned(provider: string): boolean {
+  return DM_BANNED_PROVIDERS.has(provider.trim().toLowerCase());
+}
+
+/**
+ * MT's strict-free chat rotation, in order (round-robin weighted by
+ * config batch; every entry $0, no card, no top-up, no trial clock).
+ * Keys live in Actions secrets and sync to Node 2 runtime via
+ * hostless-env-sync.yml; Pollinations Classic + OVH anonymous are
+ * keyless overflow. Adapters resolve keys by provider name at call
+ * time; a missing key degrades that slot, never the lane.
+ */
+export const STRICT_FREE_DM_CHAT_PROVIDERS: readonly DmProviderConfig[] = [
+  { id: "gemini:gemini-3.5-flash-lite", provider: "gemini", model: "gemini-3.5-flash-lite", tier: "free" },
+  { id: "gemini:gemini-3.8-flash", provider: "gemini", model: "gemini-3.8-flash", tier: "free" },
+  { id: "cloudflare:@cf/google/gemma-4-26b-a4b-it", provider: "cloudflare", model: "@cf/google/gemma-4-26b-a4b-it", tier: "free" },
+  { id: "groq:openai/gpt-oss-120b", provider: "groq", model: "openai/gpt-oss-120b", tier: "free" },
+  { id: "zai:glm-4.7-flash", provider: "zai", model: "glm-4.7-flash", tier: "free" },
+  { id: "openrouter:free", provider: "openrouter", model: "openrouter/free", tier: "free" },
+  { id: "pollinations:classic", provider: "pollinations", model: "openai-fast", tier: "free" },
+  { id: "ovh:gpt-oss-120b", provider: "ovh", model: "gpt-oss-120b", tier: "free" },
+  { id: "ai-horde:text", provider: "ai-horde", tier: "free" },
+];
+
+/** Adult-capable DM lane: AI Horde only (free volunteer network). */
+export const STRICT_FREE_DM_ADULT_PROVIDERS: readonly DmProviderConfig[] = [
+  { id: "ai-horde:text", provider: "ai-horde", tier: "free" },
+];
+
+export function strictFreeDmChainConfig(): DmChainConfig {
+  return {
+    public: {
+      chat: { providers: [...STRICT_FREE_DM_CHAT_PROVIDERS] },
+      image: { providers: [{ id: "ai-horde:image", provider: "ai-horde", tier: "free" }] },
+    },
+  };
+}
+
 export const DEFAULT_DM_BENCH_MS = 7 * 24 * 60 * 60 * 1000;
 export const DEFAULT_ROTATION_BATCH_SIZE = 1;
 const MAX_PROVIDERS_PER_LANE = 12;
@@ -296,7 +346,9 @@ export function resolveDmLaneConfig(
   const base = chain.public[lane];
   const override = surface === "dm" ? chain.dm?.[lane] : undefined;
   const providers = normalizeProviders(override?.providers ?? base?.providers)
-    .filter((entry) => entry.tier !== "paid"); // free-first, no paid overflow
+    // Strict-free: paid entries and banned paid/trial providers are
+    // dropped, never used as overflow (MT 2026-12-21).
+    .filter((entry) => entry.tier !== "paid" && !isDmProviderBanned(entry.provider));
   const blacklist = [...new Set([
     ...(base?.blacklist ?? []),
     ...(override?.blacklist ?? []),
