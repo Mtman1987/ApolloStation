@@ -7,7 +7,9 @@ import {
   classifyProviderFailure, DEFAULT_DM_BENCH_MS, devStoreRotationPersistence,
   DmLaneRotation, DmLaneUnavailableError, DmProviderHttpError, dmAccessDecision,
   dmFooterLabel, dmStateKeyForUser, normalizeDmRotationState, parseDmChainConfigJson,
-  parseProviderResetAt, resolveDmLaneConfig, routeDmIntent, routeDmIntentWithClassifier,
+  isDmProviderBanned, parseProviderResetAt, resolveDmLaneConfig, routeDmIntent,
+  routeDmIntentWithClassifier, STRICT_FREE_DM_ADULT_PROVIDERS,
+  STRICT_FREE_DM_CHAT_PROVIDERS, strictFreeDmChainConfig,
 } from "../apps/streamweaver/dist/dm-lane-router.js";
 import { DiscordDmAdultModeAssistant } from "../apps/chat-gateway/dist/discord-dm-adult-mode.js";
 
@@ -459,4 +461,28 @@ test("all-benched lane replies honestly with reset time, chat still works", asyn
     await f.assistant.handle(dm("hello again", { messageId: "1416041303707353124" }));
     assert.equal(f.embeds()[1].description, "Chat answer.");
   } finally { await f.close(); }
+});
+
+test("strict-free: banned paid/trial providers dropped even if configured", () => {
+  const chain = { public: { chat: { providers: [
+    { provider: "venice", model: "venice-uncensored-1-2" },
+    { provider: "Cohere" }, { provider: "sambanova" },
+    { provider: "nvidia-nim" }, { provider: "groq", model: "openai/gpt-oss-120b" },
+  ] } } };
+  assert.deepEqual(
+    resolveDmLaneConfig(chain, "chat").providers.map((p) => p.provider), ["groq"]);
+  assert.equal(isDmProviderBanned("Venice"), true);
+  assert.equal(isDmProviderBanned("ai-horde"), false);
+});
+
+test("strict-free chat pool: $0 rotation with keyless overflow, adult = AI Horde only", () => {
+  const providers = resolveDmLaneConfig(strictFreeDmChainConfig(), "chat").providers;
+  assert.deepEqual(providers.map((p) => p.provider), [
+    "gemini", "gemini", "cloudflare", "groq", "zai",
+    "openrouter", "pollinations", "ovh", "ai-horde",
+  ]);
+  assert.ok(providers.every((p) => p.tier === "free"));
+  assert.deepEqual(
+    STRICT_FREE_DM_ADULT_PROVIDERS.map((p) => p.provider), ["ai-horde"]);
+  assert.ok(STRICT_FREE_DM_CHAT_PROVIDERS.every((p) => !isDmProviderBanned(p.provider)));
 });
