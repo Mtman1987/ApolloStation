@@ -135,6 +135,19 @@ jobs:
           # empty values are skipped by ensure-node-app, never blanked.
           APOLLO_RUNTIME_NODE1_STREAMELEMENTS_TOKEN: ${{ secrets.STREAMELEMENTS_TOKEN }}
           APOLLO_RUNTIME_NODE1_STREAMELEMENTS_CHANNEL_ID: ${{ secrets.STREAMELEMENTS_CHANNEL_ID }}
+          # Strict-free DM AI chat rotation (MT 2026-12-21: $0 only, no
+          # paid overflow). MT pastes keys into Actions secrets (single
+          # place); this syncs them to Node 2 runtime where the DM lane
+          # runs. Missing/empty secrets are skipped by ensure-node-app
+          # (never blanked, never fail the sync for other secrets).
+          # Pollinations Classic + OVH anonymous are keyless overflow.
+          APOLLO_RUNTIME_NODE2_GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          APOLLO_RUNTIME_NODE2_CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          APOLLO_RUNTIME_NODE2_CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          APOLLO_RUNTIME_NODE2_GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          APOLLO_RUNTIME_NODE2_ZAI_API_KEY: ${{ secrets.ZAI_API_KEY }}
+          APOLLO_RUNTIME_NODE2_OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          APOLLO_RUNTIME_NODE2_AI_HORDE_API_KEY: ${{ secrets.AI_HORDE_API_KEY }}
         run: |
           set +e
           node scripts/hostless/ensure-node-app.mjs "${{ inputs.node }}" "${GITHUB_SHA}" > /tmp/sync.log 2>&1
