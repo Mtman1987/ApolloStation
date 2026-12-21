@@ -6,6 +6,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createIntegratedSpaceMountainWebHost as createBaseIntegratedHost, type IntegratedSpaceMountainWebHostOptions as BaseIntegratedSpaceMountainWebHostOptions } from "./integrated-server-base.js";
 import { validateIntegratedWebEnvironment } from "./server.js";
+import { handleDiscordInteractionsRouter } from "./discord-interactions-router.js";
 
 const SPMT_OVERLAY=/^\/v1\/overlay(?:\/|$)/;
 const SPMT_API=/^\/v1(?:\/|$)/;
@@ -16,6 +17,7 @@ type GreenAppId=typeof GREEN_APP_IDS[number];
 export interface IntegratedSpaceMountainWebHostOptions extends BaseIntegratedSpaceMountainWebHostOptions {
   greenAppOrigins?:Partial<Record<GreenAppId,string>>;
   hearMeOutActivityClientId?:string;
+  discordPublicKeyHex?:string;
 }
 
 export async function authorizeBulletinRequest(
@@ -126,6 +128,11 @@ export function createIntegratedSpaceMountainWebHost(options:IntegratedSpaceMoun
     // origin itself before it issues the browser session cookie.
     if(request.method==="POST"&&url.pathname==="/v1/auth/browser-login")return proxyDirect(request,response,options.spmtOrigin,url.pathname+url.search,false);
     if(SPMT_API.test(url.pathname))return proxyDirect(request,response,options.spmtOrigin,url.pathname+url.search,true);
+    // One Discord Interactions Endpoint URL per app: verify once here and
+    // dispatch HearMeOut (Node 2) vs DiscordStreamHub (Node 1) by command /
+    // custom_id. Unconfigured (no valid DISCORD_PUBLIC_KEY) falls through to
+    // the legacy HearMeOut forwarding below.
+    if(url.pathname==='/api/discord/interactions'&&await handleDiscordInteractionsRouter(request,response,url,{publicKeyHex:options.discordPublicKeyHex,hearMeOutOrigin:options.greenAppOrigins?.hearmeout,discordStreamHubOrigin:options.greenAppOrigins?.['discord-stream-hub'],...(options.fetchImpl?{fetchImpl:options.fetchImpl}:{})}))return;
     const activityPath = url.pathname === '/activity' || url.pathname === '/activity-lite' || url.pathname === '/watch' || url.pathname === '/lounge-media/player' || url.pathname === '/spotlight-media' || url.pathname.startsWith('/spotlight-media/') || url.pathname.startsWith('/api/spotlight-media/') || url.pathname === '/api/watch' || url.pathname.startsWith('/api/watch/') || url.pathname === '/api/internal/watch' || url.pathname.startsWith('/api/internal/watch/') || (url.pathname === '/' && url.searchParams.has('frame_id')) || /^\/api\/watch\/sessions\/[^/]+\/(?:state|broadcast\/[^/]+|screen\/[a-f0-9-]{36}\/[^/]+)$/.test(url.pathname) || url.pathname === '/api/discord/interactions';
     const app=activityPath?'hearmeout':greenAppForPath(url.pathname);if(app&&options.greenAppOrigins?.[app]){
       const path=url.pathname===`/health/${app}`?"/health/ready":url.pathname+url.search;
@@ -218,4 +225,4 @@ function proxyInner(request:IncomingMessage,response:ServerResponse,port:number)
 }
 function listen(server:ReturnType<typeof createServer>,port:number,host:string){return new Promise<void>((done,reject)=>{server.once("error",reject);server.listen(port,host,()=>{server.off("error",reject);done();});});}function close(server:ReturnType<typeof createServer>){return new Promise<void>((done,reject)=>server.close((error)=>error?reject(error):done()));}function json(response:ServerResponse,status:number,value:unknown){const body=Buffer.from(JSON.stringify(value));response.writeHead(status,{"content-type":"application/json; charset=utf-8","content-length":String(body.byteLength),"cache-control":"no-store"});response.end(body);}
 
-if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){const checked=validateIntegratedWebEnvironment(process.env);const host=createIntegratedSpaceMountainWebHost({spmtOrigin:checked.spmtOrigin,port:Number(process.env.PORT??8080),host:process.env.HOST??"0.0.0.0",buildSha:process.env.BUILD_SHA??"dev",...(process.env.HEARMEOUT_ACTIVITY_CLIENT_ID?{hearMeOutActivityClientId:process.env.HEARMEOUT_ACTIVITY_CLIENT_ID}:{}),...(checked.nebulaArcadeOrigin?{nebulaArcadeOrigin:checked.nebulaArcadeOrigin}:{}),...(checked.greenAppOrigins?{greenAppOrigins:checked.greenAppOrigins}:{}),...(checked.candidateManifest?{candidateManifest:checked.candidateManifest}:{})});await host.listen();}
+if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){const checked=validateIntegratedWebEnvironment(process.env);const host=createIntegratedSpaceMountainWebHost({spmtOrigin:checked.spmtOrigin,port:Number(process.env.PORT??8080),host:process.env.HOST??"0.0.0.0",buildSha:process.env.BUILD_SHA??"dev",...(process.env.HEARMEOUT_ACTIVITY_CLIENT_ID?{hearMeOutActivityClientId:process.env.HEARMEOUT_ACTIVITY_CLIENT_ID}:{}),...((process.env.DISCORD_PUBLIC_KEY??process.env.DSH_DISCORD_PUBLIC_KEY)?{discordPublicKeyHex:(process.env.DISCORD_PUBLIC_KEY??process.env.DSH_DISCORD_PUBLIC_KEY)!}:{}),...(checked.nebulaArcadeOrigin?{nebulaArcadeOrigin:checked.nebulaArcadeOrigin}:{}),...(checked.greenAppOrigins?{greenAppOrigins:checked.greenAppOrigins}:{}),...(checked.candidateManifest?{candidateManifest:checked.candidateManifest}:{})});await host.listen();}
