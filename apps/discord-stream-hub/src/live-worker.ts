@@ -48,7 +48,7 @@ import { DshForumForwardingStore, DshForumForwardingWorker } from "./forum-forwa
 
 export interface DshLiveRuntimeTenantV1 {
   tenantId: string;
-  twitchProviderUserId: string;
+  twitchProviderUserId?: string;
   discordProviderUserId: string;
   discordGuildIds?: string[];
   branding: { communityMemberName: string; spotlightChannelId?: string; onboardingCustomId?: string; embedTemplates?: DshEmbedTemplates };
@@ -73,6 +73,7 @@ export interface DshLiveWorkerEnvironmentV1 {
   workerId: string;
   executionTarget?: ExecutionTargetV1;
   applicationInteractionsReady: boolean;
+  discordBotToken?: string;
   config: DshLiveRuntimeConfigV1;
 }
 
@@ -108,7 +109,7 @@ export function validateDshLiveWorkerEnvironment(environment: NodeJS.ProcessEnv)
     if (config.tenants.length && !liveIngressEnabled) throw new Error("Sandbox DSH rejects live provider tenants unless SPMT_LIVE_INGRESS_MODE=enabled");
   }
   if (liveIngressEnabled && operationMode !== "read-only") throw new Error("Live ingress requires SPMT_OUTBOUND_MODE=disabled");
-  return { runtimeMode, operationMode, liveIngressEnabled, spmtOrigin, ...(environment.SPMT_PUBLIC_ORIGIN?{publicOrigin:environment.SPMT_PUBLIC_ORIGIN}:{}), databasePath, configPath, credential, workerId, applicationInteractionsReady: Boolean(environment.DSH_DISCORD_PUBLIC_KEY && environment.SPMT_PUBLIC_ORIGIN), config };
+  const publicOrigin=environment.SPMT_PUBLIC_ORIGIN??environment.SPMT_PUBLIC_URL; return { runtimeMode, operationMode, liveIngressEnabled, spmtOrigin, ...(publicOrigin?{publicOrigin}:{}), databasePath, configPath, credential, workerId, applicationInteractionsReady: Boolean((environment.DSH_DISCORD_PUBLIC_KEY??environment.DISCORD_PUBLIC_KEY) && publicOrigin), ...(environment.DISCORD_BOT_TOKEN?.trim()?{discordBotToken:environment.DISCORD_BOT_TOKEN.trim()}:{}), config };
 }
 
 /** Authenticates DSH without sharing Chat Gateway's service credential. */
@@ -139,13 +140,14 @@ export class ConfigDirectory implements DshLiveMemberDirectoryV1, DshDiscordBran
   members(tenantId: string, guild?: string) { this.require(tenantId); return this.memberDirectory?.members(tenantId, guild) ?? structuredClone(this.require(tenantId).members); }
   getBranding(tenantId: string) { const saved = this.settings?.read(tenantId), base = structuredClone(this.require(tenantId).branding); return { ...base, ...(saved?.spotlightChannelId ? { spotlightChannelId: saved.spotlightChannelId } : {}), ...(saved?.embedTemplates ? { embedTemplates: saved.embedTemplates } : {}), ...(saved ? { spotlightEnabled: saved.spotlightEnabled, groupChannels: saved.groupChannels } : {}) }; }
   getPollSettings(tenantId: string) { const saved = this.settings?.read(tenantId); return { intervalSeconds: saved?.revision ? saved.pollIntervalSeconds : this.config.pollIntervalSeconds, revision: saved?.revision ?? 0, spotlightEnabled: saved?.spotlightEnabled ?? true }; }
-  providerUserId(tenantId: string, provider: "twitch" | "discord") { const tenant = this.require(tenantId); return provider === "twitch" ? tenant.twitchProviderUserId : tenant.discordProviderUserId; }
+  providerUserId(tenantId: string, provider: "twitch" | "discord") { const tenant = this.require(tenantId); return provider === "twitch" ? tenant.twitchProviderUserId ?? "" : tenant.discordProviderUserId; }
   private require(tenantId: string) { const value = this.tenants.get(tenantId); if (!value) throw new Error(`DSH tenant ${tenantId} is not configured`); return value; }
 }
 
 export class SpmtDshTwitchGrantSource implements DshTwitchGrantSourceV1 {
   constructor(private readonly client: SpmtClient, private readonly directory: ConfigDirectory) {}
   async getClipGrant(tenantId:string){
+    if(!this.directory.providerUserId(tenantId,"twitch"))return {status:"unavailable" as const,reason:"Twitch is not connected for Discord Stream Hub"};
     try{
       const grant=await this.client.issueProviderGrant(tenantId,"twitch",this.directory.providerUserId(tenantId,"twitch"),"dsh-clip-media",["clips:read"],300);
       const clientId=grant.credential.metadata.clientId;
@@ -158,6 +160,7 @@ export class SpmtDshTwitchGrantSource implements DshTwitchGrantSourceV1 {
     }
   }
   async getGrant(tenantId: string) {
+    if(!this.directory.providerUserId(tenantId,"twitch"))return { status: "unavailable" as const, reason: "Twitch is not connected for Discord Stream Hub" };
     try {
       const grant = await this.client.issueProviderGrant(tenantId, "twitch", this.directory.providerUserId(tenantId, "twitch"), "dsh-live-monitor", ["streams:read"], 300);
       const clientId = grant.credential.metadata.clientId;
@@ -168,6 +171,14 @@ export class SpmtDshTwitchGrantSource implements DshTwitchGrantSourceV1 {
       if (error instanceof SpmtApiError && error.status === 503) return { status: "unavailable" as const, reason: "SPMT could not issue a current Twitch grant" };
       throw error;
     }
+  }
+}
+
+/** Discord-forward parity: the one proven shared bot token, no Twitch OAuth. */
+export class BotTokenDshDiscordGrantSource implements DshDiscordGrantSourceV1 {
+  constructor(private readonly token: string) { if (!token.trim()) throw new Error("DISCORD_BOT_TOKEN is required"); }
+  async getGrant(_input: { tenantId: string; capability: "messages:write" | "channels:read" | "guilds:read" | "guilds:write" | "events:read" | "events:write" }) {
+    return { authorization: `Bot ${this.token.trim()}`, expiresAt: new Date(Date.now() + 300_000).toISOString() };
   }
 }
 
@@ -247,7 +258,7 @@ export class SupervisedDshLiveService {
     this.raidPile=raidPileMode==="turso"?new AsyncDshRaidPileStore({mode:"turso",url:process.env.DSH_TURSO_DATABASE_URL!,authToken:process.env.DSH_TURSO_AUTH_TOKEN!,settings:raidPileSettings,now}):new DshRaidPileStore(options.databasePath,raidPileSettings,now);
     this.raidPileReady=this.raidPile instanceof AsyncDshRaidPileStore?this.raidPile.initialize():Promise.resolve();
     this.messages = new SqliteDshDiscordMessageStore(options.databasePath);
-    const liveDiscord = this.liveDiscord = new DshDiscordApi(new SpmtDshDiscordGrantSource(this.client, directory), fetchImpl);
+    const liveDiscord = this.liveDiscord = new DshDiscordApi(options.discordBotToken ? new BotTokenDshDiscordGrantSource(options.discordBotToken) : new SpmtDshDiscordGrantSource(this.client, directory), fetchImpl);
     const mtFixItMode=process.env.DSH_MTFIXIT_STORE??"sqlite";
     if(mtFixItMode!=="sqlite"&&mtFixItMode!=="turso")throw new Error("DSH_MTFIXIT_STORE must be sqlite or turso");
     if(mtFixItMode==="turso"&&(!process.env.DSH_TURSO_DATABASE_URL||!process.env.DSH_TURSO_AUTH_TOKEN))throw new Error("DSH_MTFIXIT_STORE=turso requires DSH_TURSO_DATABASE_URL and DSH_TURSO_AUTH_TOKEN");
@@ -445,7 +456,7 @@ function validateRuntimeConfig(value: unknown): DshLiveRuntimeConfigV1 {
       users.add(normalized.canonicalUserId); logins.add(normalized.twitchLogin); return normalized;
     });
     const discordGuildIds = tenant.discordGuildIds === undefined ? undefined : (() => { if (!Array.isArray(tenant.discordGuildIds) || tenant.discordGuildIds.length > 100) throw new Error("discordGuildIds must be an array of at most 100 Discord ids"); const values = [...new Set(tenant.discordGuildIds.map((value) => snowflake(value, "discordGuildId")))]; return values; })();
-    return { tenantId, twitchProviderUserId: identifier(tenant.twitchProviderUserId, "twitchProviderUserId"), discordProviderUserId: identifier(tenant.discordProviderUserId, "discordProviderUserId"), ...(discordGuildIds ? { discordGuildIds } : {}), branding: { communityMemberName, ...(embedTemplates?{embedTemplates}:{}), ...(spotlightChannelId ? { spotlightChannelId } : {}), ...(onboardingCustomId ? { onboardingCustomId } : {}) }, members };
+    return { tenantId, ...(tenant.twitchProviderUserId===undefined?{}:{twitchProviderUserId: identifier(tenant.twitchProviderUserId, "twitchProviderUserId")}), discordProviderUserId: identifier(tenant.discordProviderUserId, "discordProviderUserId"), ...(discordGuildIds ? { discordGuildIds } : {}), branding: { communityMemberName, ...(embedTemplates?{embedTemplates}:{}), ...(spotlightChannelId ? { spotlightChannelId } : {}), ...(onboardingCustomId ? { onboardingCustomId } : {}) }, members };
   });
   return { schemaVersion: 1, pollIntervalSeconds: Number(root.pollIntervalSeconds), tenants };
 }
