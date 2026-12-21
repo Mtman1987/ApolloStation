@@ -4,6 +4,10 @@ import type { ChatGatewayRuntime, ProviderChatEnvelopeV1 } from "./index.js";
 
 export type ProviderConnectionStateV1 = "pending" | "connecting" | "connected" | "backoff" | "reauthorization-required" | "stopped";
 
+/** The one shared-bot Discord connection: channelId is the guild marker,
+ * so a single gateway session serves every channel in the home guild. */
+export const SHARED_DISCORD_CONNECTION_ID = "apollo-shared-discord-bot";
+
 export interface ProviderConnectionConfigV1 {
   schemaVersion: 1;
   tenantId: string;
@@ -200,7 +204,7 @@ export class ChatProviderConnectionSupervisor {
           grantExpiresAt: grant.expiresAt,
           grantMetadata: grant.metadata ?? {},
           ...(projection.cursor ? { resumeCursor: projection.cursor } : {}),
-          onMutation: async (mutation) => { if(mutation.tenantId!==connection.tenantId||mutation.provider!==connection.provider||mutation.connectionId!==connection.connectionId||mutation.channelId!==connection.channelId)throw Error("Chat correction crossed its connection boundary");return this.gateway.mutate(mutation); },
+          onMutation: async (mutation) => { if(mutation.tenantId!==connection.tenantId||mutation.provider!==connection.provider||mutation.connectionId!==connection.connectionId||(mutation.channelId!==connection.channelId&&connection.connectionId!==SHARED_DISCORD_CONNECTION_ID))throw Error("Chat correction crossed its connection boundary");return this.gateway.mutate(mutation); },
           onEnvelope: async (envelope) => { const accepted = await this.beforeIngest?.(envelope); if (accepted !== false) await this.gateway.ingest(envelope); },
           onCursor: (cursor) => this.store.saveCursor(connection, this.owner, cursor, new Date().toISOString()),
           onDisconnect: (failure) => {

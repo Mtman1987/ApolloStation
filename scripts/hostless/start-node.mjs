@@ -109,6 +109,26 @@ const node2 = [];
 let nebulaConfigForServer;
 let sharedBotChannelForServer;
 let sharedBotTenantIdForServer;
+// Nebula Discord-forward parity (like DSH #802): the proven shared bot +
+// home guild self-provisions one guild-wide Discord connection. No Twitch
+// connect is required; Twitch stays optional and shares the same game
+// state when present. Absent bot/guild/credential degrades with a warning,
+// never a crash loop. Existing env names only; no new secrets.
+const nebulaDiscordGuildId = /^\d{5,30}$/.test(process.env.DISCORD_GUILD_ID ?? "") ? process.env.DISCORD_GUILD_ID : "";
+const nebulaDiscordReady = Boolean(process.env.DISCORD_BOT_TOKEN?.trim() && nebulaDiscordGuildId);
+if (role === "node2" && !process.env.SPMT_ORIGIN?.trim()) {
+  process.env.SPMT_ORIGIN = "https://apollo-node-1.hostless.app";
+}
+if (role === "node2" && nebulaDiscordReady &&
+    process.env.NEBULA_ARCADE_PROVIDER_RUNTIME_ENABLED !== "0" &&
+    (process.env.NEBULA_ARCADE_WORKER_CREDENTIAL ?? "").length >= 32) {
+  if (process.env.NEBULA_ARCADE_PROVIDER_RUNTIME_ENABLED === undefined) {
+    process.env.NEBULA_ARCADE_PROVIDER_RUNTIME_ENABLED = "1";
+  }
+  process.env.NEBULA_ARCADE_DATABASE_PATH ||= "/tmp/apollo-nebula-arcade.sqlite";
+} else if (role === "node2" && process.env.NEBULA_ARCADE_PROVIDER_RUNTIME_ENABLED === "1" && !nebulaDiscordReady) {
+  console.warn("[nebula-arcade] Discord forward deferred: DISCORD_BOT_TOKEN/DISCORD_GUILD_ID not provisioned on Node 2; other lanes stay up.");
+}
 const nebulaConfigRequested = Boolean(
   process.env.NEBULA_ARCADE_RUNTIME_CONFIG_JSON ||
   process.env.NEBULA_ARCADE_RUNTIME_CONFIG_PATH ||
@@ -128,7 +148,7 @@ if (nebulaConfigRequested) {
   const sharedBotUsername = (process.env.TWITCH_BOT_USERNAME || "spacemountainlive").trim().toLowerCase();
   sharedBotChannelForServer = sharedBotChannel;
   const existingChannel = nebulaConnections.find(connection => connection?.provider === "twitch" && String(connection.channelId || "").replace(/^#/, "").toLowerCase() === sharedBotChannel);
-  sharedBotTenantIdForServer = existingChannel?.tenantId || "spacemountainlive";
+  sharedBotTenantIdForServer = existingChannel?.tenantId || process.env.NEBULA_ARCADE_TENANT_ID?.trim() || "spacemountainlive";
   if (sharedBotToken && /^[a-z0-9_]{1,25}$/.test(sharedBotChannel)) {
     const existing = nebulaConnections.find(connection => connection?.provider === "twitch" && String(connection.channelId || "").replace(/^#/, "").toLowerCase() === sharedBotChannel && String(connection.providerAccountId || "").toLowerCase() === sharedBotUsername);
     if (!existing) {
@@ -141,6 +161,32 @@ if (nebulaConfigRequested) {
     }
     process.env.CHAT_GATEWAY_CONNECTIONS = JSON.stringify(nebulaConnections);
     console.info("[chat-gateway] Production Twitch watcher configured for #" + sharedBotChannel + " as " + sharedBotUsername + ".");
+  }
+  // One guild-wide gateway session on the shared bot (channelId is the
+  // guild marker; play works in every guild channel, replies land in the
+  // originating channel). Skipped when a Discord connection is already
+  // provisioned for the tenant, so there is never a second session.
+  // MT choice pending: dashboard channel vs guild-wide only. Default is
+  // guild-wide play with the dashboard deferred; setting the existing
+  // NEBULA_ARCADE_CHANNEL_ID to a channel id adds the dashboard there
+  // without restricting play.
+  const nebulaDashboardChannelId = /^\d{5,30}$/.test(process.env.NEBULA_ARCADE_CHANNEL_ID ?? "") &&
+    process.env.NEBULA_ARCADE_CHANNEL_ID !== nebulaDiscordGuildId
+    ? process.env.NEBULA_ARCADE_CHANNEL_ID : undefined;
+  if (nebulaDiscordReady &&
+      !nebulaConnections.some(connection => connection?.provider === "discord" && connection.desired === true && connection.tenantId === sharedBotTenantIdForServer)) {
+    nebulaConnections.push({
+      schemaVersion: 1,
+      tenantId: sharedBotTenantIdForServer,
+      provider: "discord",
+      connectionId: "apollo-shared-discord-bot",
+      channelId: nebulaDiscordGuildId,
+      providerAccountId: /^\d{5,30}$/.test(process.env.DISCORD_CLIENT_ID ?? "") ? process.env.DISCORD_CLIENT_ID : nebulaDiscordGuildId,
+      desired: true,
+    });
+    process.env.CHAT_GATEWAY_CONNECTIONS = JSON.stringify(nebulaConnections);
+    console.info("[chat-gateway] Shared Discord bot configured guild-wide for Nebula Arcade" +
+      (nebulaDashboardChannelId ? " with dashboard channel." : "; dashboard deferred until NEBULA_ARCADE_CHANNEL_ID is set."));
   }
   const supportedProviders = new Set(["twitch", "discord", "kick", "youtube"]);
   const tenantsById = new Map();
@@ -155,11 +201,15 @@ if (nebulaConfigRequested) {
       tenant = { tenantId: connection.tenantId, channels: [] };
       tenantsById.set(connection.tenantId, tenant);
     }
+    const sharedDiscord = connection.provider === "discord" && connection.connectionId === "apollo-shared-discord-bot";
     tenant.channels.push({
       provider: connection.provider,
       connectionId: connection.connectionId,
       channelId: connection.channelId,
-      stateChannelId: connection.stateChannelId || connection.channelId,
+      // Shared Discord+Twitch game state: the Discord lane keys state by
+      // the Twitch channel name, so both transports play one game.
+      stateChannelId: sharedDiscord ? sharedBotChannel : (connection.stateChannelId || connection.channelId),
+      ...(sharedDiscord ? { guildWide: true, ...(nebulaDashboardChannelId ? { dashboardChannelId: nebulaDashboardChannelId } : {}) } : {}),
       enabledGameIds: ["tag","quackverse","bingo","chaosmode","chatgarden","chatwars","chickenroyale","colorsymphony","colorwars","dancingparade","emojirain","emojitower","memorylane","petrace","phraseguess","pixelbattle","rhythmpulse","treasurehunt","wordchain","wordstorm"],
     });
   }
@@ -407,13 +457,13 @@ node2.push(
   ["scripts/hostless/node2-ingress.mjs", { PORT: hostlessPort || "8000" }, { restartOnExit: true, nodeArgs: ["--max-old-space-size=64"] }],
 );
 
-// Derive the public Nebula game server from the same live Twitch connection
-// used by Chat Gateway. The donor's existing system tenant is spacemountainlive;
-// the Twitch channel itself is also the state channel, so no extra workspace,
+// Derive the public Nebula game server from the live Twitch connection
+// when present, otherwise from the shared Discord guild connection
+// (Discord-only target; state channel is shared either way). The donor's
+// existing system tenant is spacemountainlive, so no extra workspace,
 // state-channel, or tenant provisioning is required.
 if (nebulaConfigForServer && process.env.NEBULA_ARCADE_PROVIDER_RUNTIME_ENABLED === "1" &&
-    process.env.NEBULA_ARCADE_WORKER_CREDENTIAL && process.env.NEBULA_ARCADE_DATABASE_PATH &&
-    process.env.SPMT_ORIGIN) {
+    process.env.NEBULA_ARCADE_WORKER_CREDENTIAL && process.env.NEBULA_ARCADE_DATABASE_PATH) {
   const target = resolveNebulaServerTarget(
     nebulaConfigForServer.config,
     sharedBotTenantIdForServer,

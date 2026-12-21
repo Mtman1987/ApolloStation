@@ -16,13 +16,18 @@ export function mergeNebulaRuntimeConfig(saved, discovered) {
       tenant = { ...incoming, channels: [] };
       tenants.set(incoming.tenantId, tenant);
     }
-    const keys = new Set(tenant.channels.map((channel) =>
-      [channel.provider, channel.connectionId, channel.channelId].join("\\0")));
+    const byKey = new Map(tenant.channels.map((channel) =>
+      [[channel.provider, channel.connectionId, channel.channelId].join("\\0"), channel]));
     for (const channel of incoming.channels) {
       const key = [channel.provider, channel.connectionId, channel.channelId].join("\\0");
-      if (!keys.has(key)) {
+      const existing = byKey.get(key);
+      if (!existing) {
         tenant.channels.push(channel);
-        keys.add(key);
+        byKey.set(key, channel);
+      } else {
+        // Fill only missing Discord-forward fields; saved settings still win.
+        if (existing.guildWide === undefined && channel.guildWide !== undefined) existing.guildWide = channel.guildWide;
+        if (existing.dashboardChannelId === undefined && channel.dashboardChannelId !== undefined) existing.dashboardChannelId = channel.dashboardChannelId;
       }
     }
   }
@@ -52,6 +57,17 @@ export function resolveNebulaServerTarget(config, fallbackTenantId, fallbackChan
   const channel = tenant?.channels?.find(item => item.provider === "twitch" && item.channelId === fallbackChannelId) ??
     tenant?.channels?.find(item => item.provider === "twitch");
   if (tenant && channel) return { tenantId: tenant.tenantId, channelId: channel.channelId };
+  // Discord-forward: no Twitch connection needed. The public server keys
+  // game state by stateChannelId, which the shared Discord channel shares
+  // with Twitch when it joins, so Discord-only still serves the same state.
+  const discordTenant = config.tenants.find(item => item.tenantId === fallbackTenantId &&
+      Array.isArray(item.channels) && item.channels.some(channel => channel.provider === "discord")) ??
+    config.tenants.find(item => Array.isArray(item.channels) &&
+      item.channels.some(channel => channel.provider === "discord"));
+  const discordChannel = discordTenant?.channels?.find(item => item.provider === "discord");
+  if (discordTenant && discordChannel) {
+    return { tenantId: discordTenant.tenantId, channelId: discordChannel.stateChannelId || discordChannel.channelId };
+  }
   if (typeof fallbackTenantId === "string" && fallbackTenantId.trim() &&
       typeof fallbackChannelId === "string" && fallbackChannelId.trim()) {
     return { tenantId: fallbackTenantId, channelId: fallbackChannelId };

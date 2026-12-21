@@ -2,7 +2,7 @@ import { YouTubeLiveChatDriver } from "./youtube-driver.js";
 import type { OutboundChatMessageV1 } from "@spmt/contracts";
 import type { NebulaDiscordDashboardPublishV1, NebulaDiscordDashboardResultV1 } from "@spmt/nebula-arcade";
 import type { ChatProviderSenderV1, ProviderChatEnvelopeV1 } from "./index.js";
-import type { ProviderConnectionConfigV1, ProviderConnectionDriverV1, ProviderConnectionHandleV1 } from "./connection-supervisor.js";
+import { SHARED_DISCORD_CONNECTION_ID, type ProviderConnectionConfigV1, type ProviderConnectionDriverV1, type ProviderConnectionHandleV1 } from "./connection-supervisor.js";
 
 export const TWITCH_IRC_WEBSOCKET_URL = "wss://irc-ws.chat.twitch.tv:443";
 export const DISCORD_GATEWAY_URL = "wss://gateway.discord.gg/?v=10&encoding=json";
@@ -113,7 +113,7 @@ export class DiscordGatewayProviderDriver implements ProviderConnectionDriverV1,
   async upsertDiscordDashboard(message: NebulaDiscordDashboardPublishV1): Promise<NebulaDiscordDashboardResultV1> {
     if (message.schemaVersion !== 1 || !/^\d{5,30}$/.test(message.channelId) || (message.threadId !== undefined && !/^\d{5,30}$/.test(message.threadId))) throw new Error("Nebula Discord dashboard target is invalid");
     const active = this.active.get(connectionKey({ tenantId: message.tenantId, provider: "discord", connectionId: message.connectionId }));
-    if (!active || active.connection.channelId !== message.channelId) throw new Error("Discord dashboard connection is unavailable");
+    if (!active || !discordTargetAllowed(active, message.channelId)) throw new Error("Discord dashboard connection is unavailable");
     const targetChannelId = message.threadId ?? message.channelId;
     if (message.threadId) await this.assertForumThreadTarget(active, message.channelId, message.threadId);
     const threadQuery = message.threadId ? `?thread_id=${encodeURIComponent(message.threadId)}` : "";
@@ -121,7 +121,7 @@ export class DiscordGatewayProviderDriver implements ProviderConnectionDriverV1,
     const avatarUrl = message.avatarUrl ? cleanHttpsUrl(message.avatarUrl, "Discord dashboard avatar") : undefined;
     const prior = message.previousMessageId && /^\d{5,30}$/.test(message.previousMessageId) ? message.previousMessageId : undefined;
     if (prior && (message.previousTransport === "webhook" || message.previousTransport === undefined)) {
-      const webhook = await this.getOrCreateWebhook(active, webhookName).catch(() => undefined);
+      const webhook = await this.getOrCreateWebhook(active, webhookName, message.channelId).catch(() => undefined);
       if (webhook) {
         const response = await this.fetchImpl(`${DISCORD_API_ORIGIN}/webhooks/${webhook.id}/${webhook.token}/messages/${prior}${threadQuery}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: webhookName, ...(avatarUrl ? { avatar_url: avatarUrl } : {}), ...message.payload }) });
         if (response.ok) return { providerMessageId: prior, transport: "webhook" };
@@ -133,7 +133,7 @@ export class DiscordGatewayProviderDriver implements ProviderConnectionDriverV1,
       if (response.ok) return { providerMessageId: prior, transport: "bot" };
       if (response.status !== 404) throw new Error(`Discord message update failed (${response.status})`);
     }
-    const webhook = await this.getOrCreateWebhook(active, webhookName).catch(() => undefined);
+    const webhook = await this.getOrCreateWebhook(active, webhookName, message.channelId).catch(() => undefined);
     if (webhook) {
       const response = await this.fetchImpl(`${DISCORD_API_ORIGIN}/webhooks/${webhook.id}/${webhook.token}?wait=true${message.threadId ? `&thread_id=${encodeURIComponent(message.threadId)}` : ""}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: webhookName, ...(avatarUrl ? { avatar_url: avatarUrl } : {}), ...message.payload }) });
       if (response.ok) {
@@ -151,7 +151,7 @@ export class DiscordGatewayProviderDriver implements ProviderConnectionDriverV1,
   async createDiscordForumThread(input:{tenantId:string;connectionId:string;channelId:string;name:string;content:string;idempotencyMarker?:string}):Promise<{threadId:string;messageId:string}>{
     if(!/^[0-9]{5,30}$/.test(input.channelId))throw new Error("Discord forum parent channel is invalid");
     const active=this.active.get(connectionKey({...input,provider:"discord"}));
-    if(!active||active.connection.channelId!==input.channelId)throw new Error("Discord forum connection is unavailable");
+    if(!active||!discordTargetAllowed(active,input.channelId))throw new Error("Discord forum connection is unavailable");
     const parentResponse=await this.fetchImpl(DISCORD_API_ORIGIN+"/channels/"+encodeURIComponent(input.channelId),{method:"GET",headers:{Authorization:"Bot "+active.accessToken}});
     if(!parentResponse.ok)throw new Error("Discord forum parent lookup failed ("+parentResponse.status+")");
     const parent=record(await parentResponse.json());
@@ -208,7 +208,7 @@ export class DiscordGatewayProviderDriver implements ProviderConnectionDriverV1,
   async setDiscordForumThreadArchived(input:{tenantId:string;connectionId:string;channelId:string;threadId:string;archived:boolean}):Promise<void>{
     if(!/^\\d{5,30}$/.test(input.channelId)||!/^\\d{5,30}$/.test(input.threadId))throw new Error("Discord forum archive target is invalid");
     const active=this.active.get(connectionKey({...input,provider:"discord"}));
-    if(!active||active.connection.channelId!==input.channelId)throw new Error("Discord forum connection is unavailable");
+    if(!active||!discordTargetAllowed(active,input.channelId))throw new Error("Discord forum connection is unavailable");
     await this.assertForumThreadTarget(active,input.channelId,input.threadId);
     const response=await this.fetchImpl(`${DISCORD_API_ORIGIN}/channels/${encodeURIComponent(input.threadId)}`,{method:"PATCH",headers:{Authorization:`Bot ${active.accessToken}`,"Content-Type":"application/json"},body:JSON.stringify({archived:input.archived})});
     if(!response.ok)throw new Error(`Discord forum thread archive update failed (${response.status})`);
@@ -216,10 +216,10 @@ export class DiscordGatewayProviderDriver implements ProviderConnectionDriverV1,
 
   async deleteDiscordMessage(input:{tenantId:string;connectionId:string;channelId:string;threadId?:string;messageId:string;transport:"webhook"|"bot"}){
     if(!/^\d{5,30}$/.test(input.messageId)||!/^\d{5,30}$/.test(input.channelId)||(input.threadId!==undefined&&!/^\d{5,30}$/.test(input.threadId)))throw new Error("Invalid Discord media message");
-    const active=this.active.get(connectionKey({...input,provider:"discord"}));if(!active||active.connection.channelId!==input.channelId)throw new Error("Discord connection unavailable");
+    const active=this.active.get(connectionKey({...input,provider:"discord"}));if(!active||!discordTargetAllowed(active,input.channelId))throw new Error("Discord connection unavailable");
     if(input.threadId)await this.assertForumThreadTarget(active,input.channelId,input.threadId);
     const targetChannelId=input.threadId??input.channelId;
-    const webhook=input.transport==="webhook"?await this.getOrCreateWebhook(active,"Nebula Arcade"):undefined;
+    const webhook=input.transport==="webhook"?await this.getOrCreateWebhook(active,"Nebula Arcade",input.channelId):undefined;
     const url=webhook?`${DISCORD_API_ORIGIN}/webhooks/${webhook.id}/${webhook.token}/messages/${input.messageId}${input.threadId?`?thread_id=${encodeURIComponent(input.threadId)}`:""}`:`${DISCORD_API_ORIGIN}/channels/${targetChannelId}/messages/${input.messageId}`;
     let response=await this.fetchImpl(url,{method:"DELETE",headers:webhook?{}:{Authorization:`Bot ${active.accessToken}`}});
     if(webhook&&response.status===404)response=await this.fetchImpl(`${DISCORD_API_ORIGIN}/channels/${targetChannelId}/messages/${input.messageId}`,{method:"DELETE",headers:{Authorization:`Bot ${active.accessToken}`}});
@@ -231,12 +231,12 @@ export class DiscordGatewayProviderDriver implements ProviderConnectionDriverV1,
     const thread = record(await response.json());
     if (stringValue(thread?.parent_id) !== parentChannelId || ![10, 11, 12].includes(numberValue(thread?.type) ?? -1)) throw new Error("Discord thread is not beneath the configured parent channel");
   }
-  private async getOrCreateWebhook(active: ActiveConnection, webhookName: string) {
-    const key = connectionKey(active.connection);
+  private async getOrCreateWebhook(active: ActiveConnection, webhookName: string, channelId = active.connection.channelId) {
+    const key = connectionKey(active.connection) + "\0" + channelId;
     const cached = this.webhooks.get(key);
     if (cached?.name === webhookName) return cached;
     const headers = { Authorization: `Bot ${active.accessToken}`, "Content-Type": "application/json" };
-    const listed = await this.fetchImpl(`${DISCORD_API_ORIGIN}/channels/${encodeURIComponent(active.connection.channelId)}/webhooks`, { method: "GET", headers });
+    const listed = await this.fetchImpl(`${DISCORD_API_ORIGIN}/channels/${encodeURIComponent(channelId)}/webhooks`, { method: "GET", headers });
     if (listed.ok) {
       const values = await listed.json();
       const candidates = Array.isArray(values) ? values : [];
@@ -247,7 +247,7 @@ export class DiscordGatewayProviderDriver implements ProviderConnectionDriverV1,
         this.webhooks.set(key, value); return value;
       }
     } else await listed.text().catch(() => "");
-    const created = await this.fetchImpl(`${DISCORD_API_ORIGIN}/channels/${encodeURIComponent(active.connection.channelId)}/webhooks`, { method: "POST", headers, body: JSON.stringify({ name: webhookName }) });
+    const created = await this.fetchImpl(`${DISCORD_API_ORIGIN}/channels/${encodeURIComponent(channelId)}/webhooks`, { method: "POST", headers, body: JSON.stringify({ name: webhookName }) });
     if (!created.ok) throw new Error(`Discord webhook provisioning failed with status ${created.status}`);
     const body = record(await created.json()), id = scalarString(body?.id), token = stringValue(body?.token);
     if (!id || !token) throw new Error("Discord webhook provisioning returned no execution credential");
@@ -288,18 +288,20 @@ function parseDiscordRich(message:Record<string,unknown>,eventType:"message"|"ed
  return attachments!==undefined||embeds!==undefined?{source:"discord",eventType,...(attachments!==undefined?{attachments}:{}),...(embeds!==undefined?{embeds}:{})}:undefined;
 }
 function parseDiscordMutations(type:string,value:unknown,c:ProviderConnectionConfigV1,now=new Date()):import("@spmt/contracts").CommlinkProviderMutationV1[]{
- const m=record(value);if(!["MESSAGE_UPDATE","MESSAGE_DELETE","MESSAGE_DELETE_BULK"].includes(type)||!m||c.provider!=="discord"||scalarString(m.channel_id)!==c.channelId)return [];
+ const m=record(value);const mutationChannelId=scalarString(m?.channel_id);if(!["MESSAGE_UPDATE","MESSAGE_DELETE","MESSAGE_DELETE_BULK"].includes(type)||!m||c.provider!=="discord"||!mutationChannelId||(mutationChannelId!==c.channelId&&scalarString(m.guild_id)!==c.channelId))return [];
  const operation=type==="MESSAGE_UPDATE"?"edit":"delete",ids=type==="MESSAGE_DELETE_BULK"&&Array.isArray(m.ids)?m.ids.slice(0,100):[m.id],rich=operation==="edit"?parseDiscordRich(m,"edit"):undefined;
  if(operation==="edit"&&typeof m.content!=="string"&&!rich)return [];
  const edited=typeof m.edited_timestamp==="string"&&Number.isFinite(Date.parse(m.edited_timestamp))?new Date(m.edited_timestamp).toISOString():now.toISOString();
- return ids.flatMap(id=>typeof id==="string"&&/^[0-9]{1,30}$/.test(id)?[{schemaVersion:1 as const,tenantId:c.tenantId,provider:"discord" as const,connectionId:c.connectionId,channelId:c.channelId,messageId:id,operation,occurredAt:edited,...(operation==="edit"&&typeof m.content==="string"?{text:m.content.slice(0,8000)}:{}),...(operation==="edit"&&rich?{rich}:{})}]:[]);
+ return ids.flatMap(id=>typeof id==="string"&&/^[0-9]{1,30}$/.test(id)?[{schemaVersion:1 as const,tenantId:c.tenantId,provider:"discord" as const,connectionId:c.connectionId,channelId:mutationChannelId,messageId:id,operation,occurredAt:edited,...(operation==="edit"&&typeof m.content==="string"?{text:m.content.slice(0,8000)}:{}),...(operation==="edit"&&rich?{rich}:{})}]:[]);
 }
 export function parseDiscordChatEnvelope(value: unknown, c: ProviderConnectionConfigV1): ProviderChatEnvelopeV1 | undefined {
   const m = record(value);
   if (!m) return;
   const guildId = scalarString(m.guild_id), channelId = scalarString(m.channel_id);
   const directMessage = !guildId && numberValue(m.type) === 1;
-  if (!channelId || (directMessage ? !/^[0-9]{15,22}$/.test(channelId) : channelId !== c.channelId)) return;
+  // Guild-wide shared connection: channelId is the guild marker, so any
+  // channel in that guild is accepted on the one gateway session.
+  if (!channelId || (directMessage ? !/^[0-9]{15,22}$/.test(channelId) : channelId !== c.channelId && guildId !== c.channelId)) return;
   const rich=parseDiscordRich(m,"message");
   const embedText=rich?.embeds?.slice(0,4).flatMap(item=>[item.title,item.description].filter(Boolean)).join("\n").slice(0,2000)??"";
   const content = stringValue(m.content)||embedText||((rich?.attachments?.length??0)?"[Attachment]":(rich?.embeds?.length??0)?"[Embed]":undefined), id = scalarString(m.id), author = record(m.author), providerUserId = scalarString(author?.id), username = stringValue(author?.username), timestamp = stringValue(m.timestamp);
@@ -315,6 +317,9 @@ export function parseDiscordChatEnvelope(value: unknown, c: ProviderConnectionCo
   const avatarHash = stringValue(author?.avatar);
   const avatarUrl = avatarHash && /^[A-Za-z0-9_]+$/.test(avatarHash) ? `https://cdn.discordapp.com/avatars/${providerUserId}/${avatarHash}.${avatarHash.startsWith("a_") ? "gif" : "webp"}?size=256` : undefined;
   return { schemaVersion: 1, tenantId: c.tenantId, provider: "discord", connectionId: c.connectionId, channelId, ...(guildId?{guildId}:{}), messageId: id, text: content,...(rich?{rich}:{}), occurredAt: new Date(timestamp).toISOString(), providerUserId, username, ...(stringValue(author?.global_name) ? { displayName: stringValue(author?.global_name)! } : {}), ...(avatarUrl ? { avatarUrl } : {}), isBot: author?.bot === true, roles: discordRoles, mentions };
+}
+function discordTargetAllowed(active: ActiveConnection, channelId: string): boolean {
+  return active.connection.channelId === channelId || active.connection.connectionId === SHARED_DISCORD_CONNECTION_ID;
 }
 function parseKick(value: unknown, c: ProviderConnectionConfigV1, now: Date): ProviderChatEnvelopeV1 | undefined { const m = record(value), sender = record(m?.sender), id = scalarString(m?.id), content = stringValue(m?.content), providerUserId = scalarString(sender?.id) ?? scalarString(sender?.user_id), username = stringValue(sender?.slug) ?? stringValue(sender?.username); if (!id || !content || !providerUserId || !username) return; const badges = new Set<string>(), identity = record(sender?.identity); if (Array.isArray(identity?.badges)) for (const b of identity.badges) { const type = stringValue(record(b)?.type); if (type) badges.add(type); } const roles: Array<"broadcaster"|"moderator"|"member"> = ["member"]; if (badges.has("broadcaster")) roles.unshift("broadcaster"); else if (badges.has("moderator")) roles.unshift("moderator"); const created = stringValue(m?.created_at), occurredAt = created && Number.isFinite(Date.parse(created)) ? new Date(created).toISOString() : now.toISOString(); const avatarCandidate = stringValue(sender?.profile_picture) ?? stringValue(sender?.profile_pic); let avatarUrl: string | undefined; try { if (avatarCandidate) avatarUrl = cleanHttpsUrl(avatarCandidate, "Kick sender avatar"); } catch {} return { schemaVersion: 1, tenantId: c.tenantId, provider: "kick", connectionId: c.connectionId, channelId: c.channelId, messageId: id, text: content, occurredAt, providerUserId, username, ...(stringValue(sender?.username) ? { displayName: stringValue(sender?.username)! } : {}), ...(avatarUrl ? { avatarUrl } : {}), isBot: badges.has("bot"), roles, mentions: [] }; }
 
