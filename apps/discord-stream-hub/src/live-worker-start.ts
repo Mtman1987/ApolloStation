@@ -19,6 +19,6 @@ process.stdout.write(`Discord Stream Hub worker ${ready.workerId} started with $
 try {
   const lanes: Array<[string, Promise<unknown>]> = [["live", service.run(controller.signal)], ["suite-actions", service.runSuiteActions(controller.signal)], ["calendar", service.runCalendar(controller.signal)], ["nebula-media", service.runNebulaMedia(controller.signal)]];
   const results = await Promise.allSettled(lanes.map(([, lane]) => lane));
-  results.forEach((result, index) => { if (result.status === "rejected") console.warn(`DSH ${lanes[index][0]} lane deferred:`, result.reason instanceof Error ? result.reason.message : String(result.reason)); });
+  results.forEach((result, index) => { if (result.status === "rejected") console.warn(`DSH ${lanes[index]![0]} lane deferred:`, result.reason instanceof Error ? result.reason.message : String(result.reason)); });
 }
 finally { await shutdown(); }
