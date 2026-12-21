@@ -31,19 +31,33 @@ export function createDevStoreClient(options = {}) {
   const enabled = Boolean(token && userId);
   const status = { enabled, lastSaveAt: null, lastSaveKey: null, lastError: null, lastLoadAt: null, lastFlushAt: null };
   const messageCache = new Map(); // key -> message {id, attachments}
+  const negativeCache = new Map(); // key -> timestamp of last not-found search
   const pending = new Map(); // key -> {value, timer}
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
   async function discord(path, init = {}) {
-    const res = await fetchImpl(API + path, {
-      ...init,
-      headers: { authorization: `Bot ${token}`, "user-agent": "DiscordBot (https://spacemountain.live, 1.0)", ...(init.headers || {}) },
-    });
-    if (!res.ok) {
+    // Discord rate-limits DM history reads (429) when several processes
+    // paginate at boot. Honor retry_after with bounded retries instead of
+    // failing the load (a failed load blocks persist by design).
+    for (let attempt = 0; ; attempt += 1) {
+      const res = await fetchImpl(API + path, {
+        ...init,
+        headers: { authorization: `Bot ${token}`, "user-agent": "DiscordBot (https://spacemountain.live, 1.0)", ...(init.headers || {}) },
+      });
+      if (res.ok) return res.status === 204 ? null : res.json();
+      if (res.status === 429 && attempt < 4) {
+        let retryAfterMs = 1000;
+        try {
+          const body = await res.json();
+          if (Number(body?.retry_after) > 0) retryAfterMs = Number(body.retry_after) * 1000;
+        } catch {}
+        await sleep(Math.min(retryAfterMs, 10000) + attempt * 250);
+        continue;
+      }
       const error = new Error(`discord ${path} HTTP ${res.status}`);
       error.status = res.status;
       throw error;
     }
-    return res.status === 204 ? null : res.json();
   }
 
   async function dmChannel() {
@@ -64,6 +78,9 @@ export function createDevStoreClient(options = {}) {
   // and the next save fork a duplicate message.
   async function findMessage(key, { fresh = false } = {}) {
     if (!fresh && messageCache.has(key)) return messageCache.get(key);
+    // Negative cache: a not-yet-created store file would otherwise trigger
+    // a full DM-history pagination on every load/persist re-read.
+    if (!fresh && Date.now() - (negativeCache.get(key) ?? 0) < 30000) return null;
     const channel = await dmChannel();
     let before = "";
     for (let page = 0; page < MAX_FIND_PAGES; page += 1) {
@@ -73,12 +90,15 @@ export function createDevStoreClient(options = {}) {
       const found = messages.find((m) => m.content === marker(key) && m.attachments?.length);
       if (found) {
         messageCache.set(key, found);
+        negativeCache.delete(key);
         return found;
       }
       if (messages.length < 100) break;
       before = messages[messages.length - 1].id;
+      await sleep(200); // pace pagination under Discord rate limits
     }
     messageCache.delete(key);
+    negativeCache.set(key, Date.now());
     return null;
   }
 
@@ -144,6 +164,7 @@ export function createDevStoreClient(options = {}) {
         : await discord(`/channels/${channel}/messages`, { method: "POST", body: buildForm() });
     }
     messageCache.set(key, message);
+    negativeCache.delete(key);
     status.lastSaveAt = new Date().toISOString();
     status.lastSaveKey = key;
     status.lastError = null;

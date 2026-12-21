@@ -191,3 +191,19 @@ test("client flush writes debounced saves immediately", async () => {
   assert.deepEqual(writes, ["POST"]);
   assert.ok(client.status.lastFlushAt);
 });
+
+test("client retries Discord 429 with retry_after instead of failing load", async () => {
+  let calls = 0;
+  const fetchImpl = async (url) => {
+    if (String(url).includes("/messages?")) {
+      calls += 1;
+      if (calls === 1) return { ok: false, status: 429, json: async () => ({ retry_after: 0.01 }) };
+      return { ok: true, status: 200, json: async () => [{ id: "1", content: "spacemountain-dev-store:k", attachments: [{ url: "https://cdn.example/a" }] }] };
+    }
+    const buf = gzipSync(Buffer.from(JSON.stringify({ v: 3 }), "utf8"));
+    return { ok: true, status: 200, arrayBuffer: async () => buf };
+  };
+  const client = createDevStoreClient({ token: "t", userId: "u", channelId: "c", fetchImpl });
+  assert.deepEqual(await client.load("k"), { v: 3 });
+  assert.equal(calls, 2);
+});
