@@ -6,7 +6,7 @@ const NS="bic-state";
 type Mutation=Omit<StreamWeaverBicMutationV1,"duplicate">;
 interface TenantState { tenantId:string; total:number; victims:Record<string,{displayName:string;count:number}>; blacklist:string[]; operations:Record<string,Mutation|{imported:number}>; }
 const empty=(tenantId:string):TenantState=>({tenantId,total:0,victims:{},blacklist:[],operations:{}});
-export interface AsyncStreamWeaverBicStoreOptions { databasePath?:string; mode?:"sqlite"|"turso"; url?:string; authToken?:string; }
+export interface AsyncStreamWeaverBicStoreOptions { databasePath?:string; mode?:"sqlite"|"turso"|"dev-store"; url?:string; authToken?:string; }
 export class AsyncStreamWeaverBicStore {
  private readonly records:AsyncJsonRecordStore;
  constructor(options:AsyncStreamWeaverBicStoreOptions={}){this.records=createAsyncJsonRecordStore({service:"streamweaver",...(options.databasePath?{databasePath:options.databasePath}:{}),...(options.mode?{mode:options.mode}:{}),...(options.url?{url:options.url}:{}),...(options.authToken?{authToken:options.authToken}:{})});}

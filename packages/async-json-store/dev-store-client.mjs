@@ -1,0 +1,222 @@
+// Discord dev-store client: MT's dev-override persistence while Turso writes
+// are quota-blocked. One DM message per store key in MT's inbox carries a
+// gzipped JSON file attachment; edits replace the file in place (stable
+// message ID, no inbox pile-up). Bot token stays server-side only, never in
+// the browser. Sandbox scope: MT + Lainee only — both store messages live in
+// MT's DMs (Lainee has no Discord); no other users. Later this becomes the
+// user-opted-in data transparency/recovery export: same mechanism, per-user
+// DM, code-verified ownership.
+//
+// Canonical home is this package so Nebula/StreamWeaver (via the async
+// record-store factory) and scripts/hostless (Movie Night, Lounge) share one
+// client instead of drifting copies.
+import { gzipSync, gunzipSync } from "node:zlib";
+
+const API = "https://discord.com/api/v10";
+const MT_USER_ID = "767875979561009173"; // MT, dev sandbox owner (not a secret)
+const MT_DM_CHANNEL_ID = "1416041303707353119"; // MT's DM with the bot (not a secret)
+const MAX_FIND_PAGES = 50; // 50 pages x 100 = 5000 DM messages searched
+
+export function createDevStoreClient(options = {}) {
+  const token = options.token ?? process.env.DISCORD_BOT_TOKEN ?? "";
+  const userId = options.userId ?? process.env.DEV_STORE_DISCORD_USER_ID ?? MT_USER_ID;
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const debounceMs = options.debounceMs ?? 3000;
+  // Channel safety: the hardcoded channel is MT's DM and is only used for the
+  // default MT sandbox. If DEV_STORE_DISCORD_USER_ID is explicitly set (e.g. a
+  // bot-own store for round-trip tests), never fall back to MT's channel —
+  // open that user's DM instead, unless a channel is explicitly given.
+  let channelId = options.channelId ?? process.env.DEV_STORE_CHANNEL_ID
+    ?? (process.env.DEV_STORE_DISCORD_USER_ID ? "" : MT_DM_CHANNEL_ID);
+  const enabled = Boolean(token && userId);
+  const status = { enabled, lastSaveAt: null, lastSaveKey: null, lastError: null, lastLoadAt: null, lastFlushAt: null };
+  const messageCache = new Map(); // key -> message {id, attachments}
+  const pending = new Map(); // key -> {value, timer}
+
+  async function discord(path, init = {}) {
+    const res = await fetchImpl(API + path, {
+      ...init,
+      headers: { authorization: `Bot ${token}`, "user-agent": "DiscordBot (https://spacemountain.live, 1.0)", ...(init.headers || {}) },
+    });
+    if (!res.ok) {
+      const error = new Error(`discord ${path} HTTP ${res.status}`);
+      error.status = res.status;
+      throw error;
+    }
+    return res.status === 204 ? null : res.json();
+  }
+
+  async function dmChannel() {
+    if (channelId) return channelId;
+    const channel = await discord("/users/@me/channels", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ recipient_id: userId }),
+    });
+    channelId = channel.id;
+    return channelId;
+  }
+
+  const marker = (key) => `spacemountain-dev-store:${key}`;
+
+  // Paginated search: the old limit=50 lookup silently missed store messages
+  // once MT's DM history grew past 50 messages, which made loads return null
+  // and the next save fork a duplicate message.
+  async function findMessage(key, { fresh = false } = {}) {
+    if (!fresh && messageCache.has(key)) return messageCache.get(key);
+    const channel = await dmChannel();
+    let before = "";
+    for (let page = 0; page < MAX_FIND_PAGES; page += 1) {
+      const query = before ? `?limit=100&before=${before}` : "?limit=100";
+      const messages = await discord(`/channels/${channel}/messages${query}`);
+      if (!Array.isArray(messages) || messages.length === 0) break;
+      const found = messages.find((m) => m.content === marker(key) && m.attachments?.length);
+      if (found) {
+        messageCache.set(key, found);
+        return found;
+      }
+      if (messages.length < 100) break;
+      before = messages[messages.length - 1].id;
+    }
+    messageCache.delete(key);
+    return null;
+  }
+
+  async function download(message) {
+    const res = await fetchImpl(message.attachments[0].url);
+    if (!res.ok) {
+      const error = new Error("dev-store download HTTP " + res.status);
+      error.status = res.status;
+      throw error;
+    }
+    const buf = Buffer.from(await res.arrayBuffer());
+    return JSON.parse(gunzipSync(buf).toString("utf8"));
+  }
+
+  // Returns the stored value, or null when no store message exists yet.
+  // Throws on any Discord/download failure so callers can refuse to
+  // overwrite a store they could not read (load-failure overwrite guard).
+  async function load(key) {
+    if (!enabled) return null;
+    let message = await findMessage(key);
+    if (!message) return null;
+    try {
+      const value = await download(message);
+      status.lastLoadAt = new Date().toISOString();
+      return value;
+    } catch (error) {
+      // Stale cache: Discord attachment URLs are signed and expire, and the
+      // message may have been edited/replaced since it was cached. Evict,
+      // re-find fresh, and retry exactly once before giving up.
+      messageCache.delete(key);
+      message = await findMessage(key, { fresh: true });
+      if (!message) return null;
+      const value = await download(message);
+      status.lastLoadAt = new Date().toISOString();
+      return value;
+    }
+  }
+
+  async function write(key, value) {
+    const channel = await dmChannel();
+    const filename = `${key.replace(/[^a-z0-9-]/gi, "-")}.json.gz`;
+    const buildForm = () => {
+      const file = gzipSync(Buffer.from(JSON.stringify(value), "utf8"));
+      const form = new FormData();
+      form.append("payload_json", JSON.stringify({ content: marker(key), attachments: [{ id: 0, filename }] }));
+      form.append("files[0]", new Blob([file], { type: "application/gzip" }), filename);
+      return form;
+    };
+    let existing = await findMessage(key);
+    let message;
+    try {
+      message = existing
+        ? await discord(`/channels/${channel}/messages/${existing.id}`, { method: "PATCH", body: buildForm() })
+        : await discord(`/channels/${channel}/messages`, { method: "POST", body: buildForm() });
+    } catch (error) {
+      // Cached message was deleted (or never existed): evict and post fresh
+      // instead of failing every save forever on a stale message ID.
+      if (!existing || error.status !== 404) throw error;
+      messageCache.delete(key);
+      existing = await findMessage(key, { fresh: true });
+      message = existing
+        ? await discord(`/channels/${channel}/messages/${existing.id}`, { method: "PATCH", body: buildForm() })
+        : await discord(`/channels/${channel}/messages`, { method: "POST", body: buildForm() });
+    }
+    messageCache.set(key, message);
+    status.lastSaveAt = new Date().toISOString();
+    status.lastSaveKey = key;
+    status.lastError = null;
+    console.log("[dev-store] saved " + key + " message " + message.id);
+    return message.id;
+  }
+
+  // Debounced save: coalesce bursts into one edit.
+  function save(key, value) {
+    if (!enabled) return;
+    const prior = pending.get(key);
+    if (prior) clearTimeout(prior.timer);
+    const timer = setTimeout(() => {
+      pending.delete(key);
+      write(key, value).catch((error) => {
+        status.lastError = error.message;
+        console.error("[dev-store] save failed for " + key + ": " + error.message);
+      });
+    }, debounceMs);
+    timer.unref?.();
+    pending.set(key, { value, timer });
+  }
+
+  // Immediate save (no debounce) for snapshot writers and round-trip tests.
+  // Returns the Discord message id; throws on failure so callers can log it.
+  async function saveNow(key, value) {
+    if (!enabled) throw new Error("dev-store is not enabled (DISCORD_BOT_TOKEN missing)");
+    const prior = pending.get(key);
+    if (prior) {
+      clearTimeout(prior.timer);
+      pending.delete(key);
+    }
+    try {
+      return await write(key, value);
+    } catch (error) {
+      status.lastError = error.message;
+      throw error;
+    }
+  }
+
+  // Flush every debounced save now (shutdown / redeploy drain). Attempts all
+  // keys, then throws the first error so callers know a write was lost.
+  async function flush() {
+    const entries = [...pending.entries()];
+    pending.clear();
+    let firstError = null;
+    for (const [key, entry] of entries) {
+      clearTimeout(entry.timer);
+      try {
+        await write(key, entry.value);
+      } catch (error) {
+        status.lastError = error.message;
+        firstError ??= error;
+      }
+    }
+    status.lastFlushAt = new Date().toISOString();
+    if (firstError) throw firstError;
+  }
+
+  return { enabled, status, load, save, saveNow, flush, findMessage };
+}
+
+const defaultClient = createDevStoreClient();
+export const devStoreEnabled = defaultClient.enabled;
+export const devStoreStatus = defaultClient.status;
+export const devStoreLoad = (key) => defaultClient.load(key);
+export const devStoreSave = (key, value) => defaultClient.save(key, value);
+export const devStoreSaveNow = (key, value) => defaultClient.saveNow(key, value);
+export const devStoreFlush = () => defaultClient.flush();
+export const devStoreBackend = {
+  enabled: defaultClient.enabled,
+  load: (key) => defaultClient.load(key),
+  save: (key, value) => defaultClient.save(key, value),
+  saveNow: (key, value) => defaultClient.saveNow(key, value),
+  flush: () => defaultClient.flush(),
+};

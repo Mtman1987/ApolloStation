@@ -13,6 +13,12 @@
     "./factory": {
       "types": "./factory.d.ts",
       "default": "./factory.mjs"
+    },
+    "./dev-store": {
+      "default": "./dev-store.mjs"
+    },
+    "./dev-store-client": {
+      "default": "./dev-store-client.mjs"
     }
   },
   "dependencies": {

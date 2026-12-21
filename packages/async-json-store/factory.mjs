@@ -1,5 +1,6 @@
 import { SqliteJsonRecordStore, TursoJsonRecordStore } from "./index.mjs";
 import { TursoHttpAdapter } from "@spmt/turso-http";
+import { DevStoreJsonRecordStore } from "./dev-store.mjs";
 
 function required(value, name) {
   if (typeof value !== "string" || !value.trim()) throw new Error(`${name} is required`);
@@ -27,12 +28,16 @@ export function scopeAsyncJsonRecordStore(store, service) {
     ...view(store),
     transaction: (work) => store.transaction((tx) => work(view(tx))),
     close: () => store.close(),
+    ...(typeof store.flush === "function" ? { flush: () => store.flush() } : {}),
   };
 }
 
 /**
  * Runtime factory. SQLite remains the development/test default. Production
  * must explicitly opt into Turso and supply server-side credentials.
+ * "dev-store" is MT's sandbox persistence while Turso writes are
+ * quota-blocked: records live as gzipped JSON in MT's Discord DMs
+ * (MT + Lainee only, bot token server-side). See dev-store.mjs.
  */
 export function createAsyncJsonRecordStore(options = {}) {
   const service = serviceKey(options.service);
@@ -40,12 +45,14 @@ export function createAsyncJsonRecordStore(options = {}) {
   let store;
   if (mode === "sqlite") {
     store = new SqliteJsonRecordStore(required(options.databasePath ?? process.env.DATABASE_PATH, "DATABASE_PATH"));
+  } else if (mode === "dev-store") {
+    store = new DevStoreJsonRecordStore(options.devStoreBackend, options.devStoreOptions);
   } else if (mode === "turso") {
     const url = required(options.url ?? process.env.TURSO_DATABASE_URL, "TURSO_DATABASE_URL");
     const authToken = required(options.authToken ?? process.env.TURSO_AUTH_TOKEN, "TURSO_AUTH_TOKEN");
     store = new TursoJsonRecordStore(new TursoHttpAdapter({ url, authToken }));
   } else {
-    throw new Error("APOLLO_DATABASE_MODE must be sqlite or turso");
+    throw new Error("APOLLO_DATABASE_MODE must be sqlite, turso or dev-store");
   }
   return scopeAsyncJsonRecordStore(store, service);
 }

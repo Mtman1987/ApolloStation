@@ -4,7 +4,7 @@ import type { AsyncJsonRecordStore } from "@spmt/async-json-store";
 import { NEBULA_ARCADE_GAMES } from "./game-hub.js";
 import type { NebulaGameActionV1 } from "./game-actions.js";
 
-export interface AsyncNebulaGameActionStoreOptions { databasePath?: string; mode?: "sqlite" | "turso"; url?: string; authToken?: string; }
+export interface AsyncNebulaGameActionStoreOptions { databasePath?: string; mode?: "sqlite" | "turso" | "dev-store"; url?: string; authToken?: string; }
 
 /** Async transactional action history store; shares the nebula-arcade service namespace. */
 export class AsyncNebulaGameActionStore {

@@ -4,7 +4,7 @@ import { NEBULA_ARCADE_GAMES } from "./game-hub.js";
 
 export interface AsyncNebulaNetworkOptions {
   databasePath?: string;
-  mode?: "sqlite" | "turso";
+  mode?: "sqlite" | "turso" | "dev-store";
   url?: string;
   authToken?: string;
 }

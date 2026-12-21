@@ -18,7 +18,7 @@ const RECORDS="bot-action-replies",TENANTS="bot-action-reply-tenants";
 export class AsyncStreamWeaverBotActionReplies {
   private readonly records:AsyncJsonRecordStore;
   private running=false;
-  constructor(options:{databasePath?:string;mode?:"sqlite"|"turso";url?:string;authToken?:string;now?:()=>number}={}) {
+  constructor(options:{databasePath?:string;mode?:"sqlite"|"turso"|"dev-store";url?:string;authToken?:string;now?:()=>number}={}) {
     this.now=options.now??Date.now;
     this.records=createAsyncJsonRecordStore({service:"streamweaver",...(options.databasePath?{databasePath:options.databasePath}:{}),...(options.mode?{mode:options.mode}:{}),...(options.url?{url:options.url}:{}),...(options.authToken?{authToken:options.authToken}:{})});
   }

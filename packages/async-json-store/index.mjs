@@ -187,3 +187,5 @@ export class SqliteJsonRecordStore {
   }
   async close() { await this.mutex.run(() => this.db.close()); }
 }
+
+export { DevStoreJsonRecordStore } from "./dev-store.mjs";
