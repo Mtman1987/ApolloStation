@@ -38,7 +38,7 @@ jobs:
             https://generativelanguage.googleapis.com/v1beta/models || echo 000)
             report GEMINI_API_KEY "$code"; fi
           bearer CLOUDFLARE_API_TOKEN \
-            https://api.cloudflare.com/client/v4/user/tokens/verify \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/tokens/verify" \
             "$CLOUDFLARE_API_TOKEN"
           if [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
             report CLOUDFLARE_ACCOUNT_ID absent
