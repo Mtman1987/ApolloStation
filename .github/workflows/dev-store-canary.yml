@@ -35,10 +35,11 @@ jobs:
           CANARY_ACTION: ${{ inputs.action }}
         run: |
           node --input-type=module - <<'NODE'
-          # Direct dev-store import: the factory also imports @spmt/turso-http,
-          # which needs workspace install; the canary job stays dependency-free.
+          // Direct dev-store import: the factory also imports @spmt/turso-http,
+          // which needs workspace install; the canary job stays dependency-free.
           import { DevStoreJsonRecordStore } from "./packages/async-json-store/dev-store.mjs";
 
+          try {
           const action = process.env.CANARY_ACTION || "write";
           const nonce = `canary-${Date.now()}`;
           for (const service of ["nebula-arcade", "streamweaver"]) {
@@ -66,4 +67,5 @@ jobs:
             }
           }
           console.log(`::notice::dev-store canary ${action} OK for nebula-arcade + streamweaver`);
+          } catch (error) { console.error(`::error::canary failed: ${error?.message || error}`); process.exit(1); }
           NODE
