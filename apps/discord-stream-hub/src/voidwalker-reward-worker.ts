@@ -54,7 +54,7 @@ export class DshVoidwalkerRewardWorker {
   async drain() {
     if(this.running||this.readOnly)return;
     this.running=true;
-    try { for(const tenant of this.tenants) await this.drainTenant(tenant); }
+    try { for(const tenant of this.tenants) { try { await this.drainTenant(tenant); } catch(error) { console.warn("DSH voidwalker rewards deferred for tenant", tenant.tenantId, error instanceof Error ? error.message : String(error)); } } }
     finally { this.running=false; }
   }
   private async drainTenant(tenant:Tenant) {
