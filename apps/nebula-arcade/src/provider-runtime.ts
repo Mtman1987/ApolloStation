@@ -32,6 +32,11 @@ export interface NebulaArcadeProviderChannelV1 {
   channelId: string;
   stateChannelId: string;
   enabledGameIds: string[];
+  /** Shared-bot Discord: channelId is the guild marker and play is
+   * guild-wide on one gateway session; replies use the origin channel. */
+  guildWide?: boolean;
+  /** Optional dashboard/announcement channel; play stays guild-wide. */
+  dashboardChannelId?: string;
 }
 export interface NebulaArcadeProviderTenantV1 { tenantId: string; pinUserId?: string; channels: NebulaArcadeProviderChannelV1[]; supportChannelId?:string; packChannelId?:string; autoJoinLivePlayers?:boolean; }
 export interface NebulaArcadeProviderConfigV1 { schemaVersion: 1; revision: string; tenants: NebulaArcadeProviderTenantV1[]; }
@@ -151,7 +156,7 @@ export class NebulaArcadeProviderRuntime {
     }
     this.consumers = [{
       id: "nebula.arcade.provider-ingress" as const,
-      accepts: (message: NormalizedChatMessageV1) => !message.actor.isBot && this.channels.has(messageKey(message)),
+      accepts: (message: NormalizedChatMessageV1) => !message.actor.isBot && Boolean(this.resolveChannel(message)),
       deliver: (delivery: NormalizedChatDeliveryV1) => this.deliver(delivery),
     }];
   }
@@ -171,6 +176,9 @@ export class NebulaArcadeProviderRuntime {
       this.options.config.tenants.push(tenant);
       this.experiences.set(tenantId,new NebulaTagExperienceService(this.tagRuntime,this.experienceStore,"",this.options.now));
     }
+    // A guild-wide channel already covers every origin channel on this
+    // connection; registering per-channel would fork the shared state.
+    if(tenant.channels.some(channel=>channel.provider===connection.provider&&channel.connectionId===connection.connectionId&&channel.guildWide))return;
     const existing=tenant.channels.find(channel=>channel.provider===connection.provider&&channel.connectionId===connection.connectionId&&channel.channelId===connection.channelId);
     const channel:NebulaArcadeProviderChannelV1=existing??{
       provider:connection.provider,connectionId:connection.connectionId,channelId:connection.channelId,
@@ -195,7 +203,7 @@ export class NebulaArcadeProviderRuntime {
     const delivery = { attempted: 0, delivered: 0, failed: 0 };
     for (const tenant of this.options.config.tenants) {
       await this.flushAnnouncements(tenant.tenantId);
-      await this.media.flush(tenant.tenantId,tenant.channels,tenant.supportChannelId,tenant.packChannelId);
+      await this.media.flush(tenant.tenantId,tenant.channels.flatMap(channel=>channel.guildWide?(channel.dashboardChannelId?[{...channel,channelId:channel.dashboardChannelId}]:[]):[channel]),tenant.supportChannelId,tenant.packChannelId);
       const report = await this.tagRuntime.flushPending(tenant.tenantId);
       delivery.attempted += report.attempted; delivery.delivered += report.delivered; delivery.failed += report.failed;
     }
@@ -230,7 +238,7 @@ export class NebulaArcadeProviderRuntime {
   private async deliver(delivery: NormalizedChatDeliveryV1) {
     await Promise.all([this.mosaicReady, this.tagReady, this.gameStoreReady, this.actionStoreReady, this.activityReady, this.inputStoreReady, this.tabletopReady]);
     if (this.closed) throw new Error("Nebula Arcade provider runtime is closed");
-    const message=delivery.message, channel=this.channels.get(messageKey(message)), experience=this.experiences.get(message.tenantId);
+    const message=delivery.message, channel=this.resolveChannel(message), experience=this.experiences.get(message.tenantId);
     if (!channel || !experience || message.actor.isBot) return;
     const channelIds=[...new Set([message.sourceChannelId??message.channelId,message.channelId,channel.stateChannelId])];
     if (isNebulaChannelOptedOut(this.experienceStore,message.tenantId,...channelIds)) return;
@@ -348,14 +356,14 @@ export class NebulaArcadeProviderRuntime {
   async announce(tenantId:string,id:string,text:string,sourceChannel?:string){
     await this.gameStoreReady;
     const tenant=this.options.config.tenants.find(tenant=>tenant.tenantId===tenantId);if(!tenant)return;
-    for(const channel of tenant.channels){if(channel.channelId===sourceChannel||isNebulaChannelOptedOut(this.experienceStore,tenantId,channel.channelId,channel.stateChannelId)||!resolveNebulaChannelGameIds(await this.gameStore.get(tenantId),channel.stateChannelId,channel.enabledGameIds).includes('tag'))continue;
-      const key=`nebula-announcement:${id}:${channel.provider}:${channel.connectionId}:${channel.channelId}`;
-      this.network.enqueue(tenantId,key,'announcement',{channel,code:id,text:text.slice(0,440)},this.options.now?.());
+    for(const channel of tenant.channels){const targetChannelId=channel.dashboardChannelId??(channel.guildWide?undefined:channel.channelId);if(!targetChannelId||targetChannelId===sourceChannel||isNebulaChannelOptedOut(this.experienceStore,tenantId,targetChannelId,channel.stateChannelId)||!resolveNebulaChannelGameIds(await this.gameStore.get(tenantId),channel.stateChannelId,channel.enabledGameIds).includes('tag'))continue;
+      const key=`nebula-announcement:${id}:${channel.provider}:${channel.connectionId}:${targetChannelId}`;
+      this.network.enqueue(tenantId,key,'announcement',{channel:{...channel,channelId:targetChannelId},code:id,text:text.slice(0,440)},this.options.now?.());
     }
     await this.flushAnnouncements(tenantId);
   }
   private async flushAnnouncements(tenantId:string){for(const item of this.network.pending(tenantId,'announcement')){const {channel,code,text}=item.body,now=this.options.now?.()??new Date().toISOString();if(item.body.retryAt&&item.body.retryAt>now)continue;
-    try{if(!isNebulaChannelOptedOut(this.experienceStore,tenantId,channel.channelId,channel.stateChannelId)&&this.channels.has(channelKey(tenantId,channel.provider,channel.connectionId,channel.channelId))){if(this.experienceStore.getChannelSettings(tenantId,channel.channelId).overlayMode)this.experienceStore.enqueueOverlayMessage({tenantId,channelId:channel.channelId,code,text,createdAt:now});else await this.options.egress.send({schemaVersion:1,tenantId,provider:channel.provider,connectionId:channel.connectionId,channelId:channel.channelId,text,idempotencyKey:item.id});}this.network.updateJob(tenantId,item.id,'done',item.body,now);}catch{this.network.updateJob(tenantId,item.id,'pending',{...item.body,retryAt:new Date(Date.parse(now)+15000).toISOString()},now);}
+    try{if(!isNebulaChannelOptedOut(this.experienceStore,tenantId,channel.channelId,channel.stateChannelId)&&(this.channels.has(channelKey(tenantId,channel.provider,channel.connectionId,channel.channelId))||[...this.channels.values()].some(registered=>registered.provider===channel.provider&&registered.connectionId===channel.connectionId&&registered.guildWide))){if(this.experienceStore.getChannelSettings(tenantId,channel.channelId).overlayMode)this.experienceStore.enqueueOverlayMessage({tenantId,channelId:channel.channelId,code,text,createdAt:now});else await this.options.egress.send({schemaVersion:1,tenantId,provider:channel.provider,connectionId:channel.connectionId,channelId:channel.channelId,text,idempotencyKey:item.id});}this.network.updateJob(tenantId,item.id,'done',item.body,now);}catch{this.network.updateJob(tenantId,item.id,'pending',{...item.body,retryAt:new Date(Date.parse(now)+15000).toISOString()},now);}
   }}
   private async applyTarget(message: NormalizedChatMessageV1, deliveryId: string, channel: NebulaArcadeProviderChannelV1, target: NebulaCommandTargetV1): Promise<string> {
     if (target.command === "status") { const stats = getNebulaGameStats(await this.gameStore.get(message.tenantId), target.gameId); return `${gameName(target.gameId)}: ${stats.players.length} active players. ${stats.leaderboard.slice(0,3).map(player=>`${player.displayName}: ${player.score}`).join(" · ")}`; }
@@ -407,11 +415,18 @@ export class NebulaArcadeProviderRuntime {
       occurredAt: this.options.now?.() ?? new Date().toISOString(),
     }, `nebula-simulation:${deliveryId}:${code}`).catch(() => undefined);
   }
+  private resolveChannel(message: NormalizedChatMessageV1): NebulaArcadeProviderChannelV1 | undefined {
+    return this.channels.get(messageKey(message)) ??
+      [...this.channels.values()].find(channel =>
+        channel.guildWide && channel.provider === message.provider && channel.connectionId === message.connectionId &&
+        this.options.config.tenants.some(tenant => tenant.tenantId === message.tenantId && tenant.channels.includes(channel)));
+  }
   private async publishDashboards(force: boolean) {
     const report = { attempted: 0, delivered: 0, failed: 0 };
     if (!this.options.discordDashboard || !this.dashboardStore) return report;
     for (const tenant of this.options.config.tenants) for (const channel of tenant.channels) {
       if (channel.provider !== "discord") continue;
+      if (channel.guildWide && !channel.dashboardChannelId) continue;
       report.attempted += 1;
       try { const changed = await this.publishDashboard(tenant.tenantId, channel, force); if (changed) report.delivered += 1; }
       catch { report.failed += 1; }
@@ -421,7 +436,9 @@ export class NebulaArcadeProviderRuntime {
   private async publishDashboard(tenantId: string, channel: NebulaArcadeProviderChannelV1, force: boolean) {
     await Promise.all([this.mosaicReady, this.gameStoreReady]);
     if (!this.options.discordDashboard || !this.dashboardStore || channel.provider !== "discord") return false;
-    if (isNebulaChannelOptedOut(this.experienceStore,tenantId,channel.channelId,channel.stateChannelId)) return false;
+    const dashboardChannelId = channel.dashboardChannelId ?? (channel.guildWide ? undefined : channel.channelId);
+    if (!dashboardChannelId) return false;
+    if (isNebulaChannelOptedOut(this.experienceStore,tenantId,dashboardChannelId,channel.stateChannelId)) return false;
     await this.tagReady;
     const state = (await this.tagRuntime.getState(tenantId)).state;
     const generatedAt = this.options.now?.() ?? new Date().toISOString();
@@ -430,10 +447,10 @@ export class NebulaArcadeProviderRuntime {
     const signature = nebulaDiscordDashboardSignature(state, Date.parse(generatedAt), mosaic);
     const key = channelKey(tenantId, channel.provider, channel.connectionId, channel.channelId);
     if (!force && this.dashboardSignatures.get(key) === signature) return false;
-    const existing = this.dashboardStore.get(tenantId, channel.connectionId, channel.channelId);
+    const existing = this.dashboardStore.get(tenantId, channel.connectionId, dashboardChannelId);
     const built = buildNebulaDiscordDashboard(state, { publicOrigin: this.options.discordDashboard.publicOrigin, generatedAt, ...(this.options.discordDashboard.gameplayOrigin ? { gameplayOrigin: this.options.discordDashboard.gameplayOrigin } : {}), ...(this.options.discordDashboard.webhookName ? { webhookName: this.options.discordDashboard.webhookName } : {}), ...(this.options.discordDashboard.avatarUrl ? { avatarUrl: this.options.discordDashboard.avatarUrl } : {}), ...(mosaic ? { mosaic, mosaicChannel: channel.stateChannelId } : {}) });
-    const result = await this.options.discordDashboard.egress.upsertDiscordDashboard({ schemaVersion: 1, tenantId, connectionId: channel.connectionId, channelId: channel.channelId, webhookName: built.webhookName, ...(built.avatarUrl ? { avatarUrl: built.avatarUrl } : {}), ...(existing ? { previousMessageId: existing.messageId, previousTransport: existing.transport } : {}), payload: built.payload });
-    this.dashboardStore.put({ tenantId, connectionId: channel.connectionId, channelId: channel.channelId, messageId: result.providerMessageId, transport: result.transport, updatedAt: this.options.now?.() ?? new Date().toISOString() });
+    const result = await this.options.discordDashboard.egress.upsertDiscordDashboard({ schemaVersion: 1, tenantId, connectionId: channel.connectionId, channelId: dashboardChannelId, webhookName: built.webhookName, ...(built.avatarUrl ? { avatarUrl: built.avatarUrl } : {}), ...(existing ? { previousMessageId: existing.messageId, previousTransport: existing.transport } : {}), payload: built.payload });
+    this.dashboardStore.put({ tenantId, connectionId: channel.connectionId, channelId: dashboardChannelId, messageId: result.providerMessageId, transport: result.transport, updatedAt: this.options.now?.() ?? new Date().toISOString() });
     this.dashboardSignatures.set(key, signature);
     return true;
   }
@@ -450,7 +467,7 @@ export function validateNebulaArcadeProviderConfig(value: unknown): NebulaArcade
     const tenantId=identifier(tenant.tenantId,"tenantId"),pinUserId=tenant.pinUserId===undefined?"":identifier(tenant.pinUserId,"pinUserId");
     if(tenantKeys.has(tenantId))throw new Error("Nebula Arcade provider config contains a duplicate tenant");tenantKeys.add(tenantId);
     if(!Array.isArray(tenant.channels)||tenant.channels.length>100)throw new Error("Nebula Arcade provider channels must be an array of at most 100 entries");
-    const channels=tenant.channels.map((rawChannel,channelIndex)=>{const item=object(rawChannel,`channels[${channelIndex}]`);exact(item,["provider","connectionId","channelId","stateChannelId","enabledGameIds"],`channels[${channelIndex}]`);const provider=String(item.provider) as NebulaArcadeProviderChannelV1["provider"];if(!["twitch","discord","kick"].includes(provider))throw new Error("Nebula Arcade provider is invalid");const connectionId=identifier(item.connectionId,"connectionId"),channelId=identifier(item.channelId,"channelId"),stateChannelId=identifier(item.stateChannelId,"stateChannelId");if(!Array.isArray(item.enabledGameIds)||!item.enabledGameIds.length)throw new Error("Nebula Arcade enabledGameIds must not be empty");const enabledGameIds=[...new Set(item.enabledGameIds.map((gameId)=>String(gameId).trim().toLowerCase()))];if(enabledGameIds.some((gameId)=>!GAME_IDS.has(gameId)))throw new Error("Nebula Arcade enabledGameIds contains an unknown game");if(provider==="twitch"&&!enabledGameIds.includes("quackverse"))enabledGameIds.push("quackverse");const key=channelKey(tenantId,provider,connectionId,channelId);if(channelKeys.has(key))throw new Error("Nebula Arcade provider config contains a duplicate channel");channelKeys.add(key);return{provider,connectionId,channelId,stateChannelId,enabledGameIds};});
+    const channels=tenant.channels.map((rawChannel,channelIndex)=>{const item=object(rawChannel,`channels[${channelIndex}]`);exact(Object.fromEntries(Object.entries(item).filter(([key])=>!["guildWide","dashboardChannelId"].includes(key))),["provider","connectionId","channelId","stateChannelId","enabledGameIds"],`channels[${channelIndex}]`);if(item.guildWide!==undefined&&typeof item.guildWide!=="boolean")throw new Error("Nebula Arcade guildWide must be boolean");const dashboardChannelId=item.dashboardChannelId===undefined?undefined:identifier(item.dashboardChannelId,"dashboardChannelId");const provider=String(item.provider) as NebulaArcadeProviderChannelV1["provider"];if(!["twitch","discord","kick"].includes(provider))throw new Error("Nebula Arcade provider is invalid");const connectionId=identifier(item.connectionId,"connectionId"),channelId=identifier(item.channelId,"channelId"),stateChannelId=identifier(item.stateChannelId,"stateChannelId");if(!Array.isArray(item.enabledGameIds)||!item.enabledGameIds.length)throw new Error("Nebula Arcade enabledGameIds must not be empty");const enabledGameIds=[...new Set(item.enabledGameIds.map((gameId)=>String(gameId).trim().toLowerCase()))];if(enabledGameIds.some((gameId)=>!GAME_IDS.has(gameId)))throw new Error("Nebula Arcade enabledGameIds contains an unknown game");if(provider==="twitch"&&!enabledGameIds.includes("quackverse"))enabledGameIds.push("quackverse");const key=channelKey(tenantId,provider,connectionId,channelId);if(channelKeys.has(key))throw new Error("Nebula Arcade provider config contains a duplicate channel");channelKeys.add(key);return{provider,connectionId,channelId,stateChannelId,enabledGameIds,...(item.guildWide?{guildWide:true}:{}),...(dashboardChannelId?{dashboardChannelId}:{})};});
     if(tenant.autoJoinLivePlayers!==undefined&&typeof tenant.autoJoinLivePlayers!=="boolean")throw new Error("autoJoinLivePlayers must be boolean");
     return{tenantId,...(pinUserId?{pinUserId}:{}),channels,...(tenant.autoJoinLivePlayers===undefined?{}:{autoJoinLivePlayers:tenant.autoJoinLivePlayers}),...(tenant.supportChannelId?{supportChannelId:identifier(tenant.supportChannelId,"supportChannelId")}:{}),...(tenant.packChannelId?{packChannelId:identifier(tenant.packChannelId,"packChannelId")}:{} )};
   });

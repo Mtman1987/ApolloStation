@@ -9,7 +9,7 @@ import { PollinationsStreamWeaverImageProvider, CloudflareStreamWeaverImageProvi
 import { NebulaArcadeProviderRuntime, loadNebulaArcadeProviderConfig, type NebulaArcadeProviderConfigV1, type NebulaDiscordDashboardEgressV1 } from "@spmt/nebula-arcade";
 import { ChatGatewayRuntime, SqliteChatGatewayStore, createShadowChatProviderSenders, type ChatGatewayConsumerV1, type ChatProviderSenderV1 } from "./index.js";
 import { createLoungeCommandConsumer } from "./lounge-commands.js";
-import { ChatProviderConnectionSupervisor, SqliteProviderConnectionStore, type ProviderConnectionConfigV1 } from "./connection-supervisor.js";
+import { ChatProviderConnectionSupervisor, SHARED_DISCORD_CONNECTION_ID, SqliteProviderConnectionStore, type ProviderConnectionConfigV1, type ProviderGrantResultV1 } from "./connection-supervisor.js";
 import { createFirstPartyChatProviderAdapters } from "./provider-drivers.js";
 import { SpmtChatProviderGrantSource } from "./spmt-provider-grants.js";
 import { parseExecutionTargetV1, spmtSuiteActionDescriptor, type ExecutionTargetV1, type SpmtOperationModeV1 } from "@spmt/contracts";
@@ -48,6 +48,18 @@ export function validateChatGatewayWorkerEnvironment(environment: NodeJS.Process
   if (sharedTwitchToken && !hasSharedBot && /^[a-z0-9_]{1,25}$/.test(sharedBotChannel)) {
     connections.push({ schemaVersion: 1, tenantId: environment.NEBULA_ARCADE_TENANT_ID || "spacemountainlive", provider: "twitch", connectionId: "apollo-shared-spacemountain-bot", channelId: sharedBotChannel, providerAccountId: environment.TWITCH_BOT_USERNAME || "spacemountainlive", desired: true });
     console.info("[chat-gateway] Bootstrapping shared SpaceMountain Twitch bot transport.");
+  }
+  // Bootstrap the one shared Discord bot session guild-wide when SPMT has
+  // not provisioned a Discord connection for the tenant (Nebula
+  // Discord-forward; Twitch above stays optional). channelId is the guild
+  // marker. Sandbox never bootstraps a live session.
+  const sharedDiscordToken = environment.DISCORD_BOT_TOKEN?.trim();
+  const sharedDiscordGuildId = /^\d{5,30}$/.test(environment.DISCORD_GUILD_ID ?? "") ? environment.DISCORD_GUILD_ID! : "";
+  const sharedDiscordTenantId = environment.NEBULA_ARCADE_TENANT_ID || "spacemountainlive";
+  if (runtimeMode !== "sandbox" && sharedDiscordToken && sharedDiscordGuildId &&
+      !connections.some((connection) => connection.provider === "discord" && connection.desired && connection.tenantId === sharedDiscordTenantId)) {
+    connections.push({ schemaVersion: 1, tenantId: sharedDiscordTenantId, provider: "discord", connectionId: SHARED_DISCORD_CONNECTION_ID, channelId: sharedDiscordGuildId, providerAccountId: /^\d{5,30}$/.test(environment.DISCORD_CLIENT_ID ?? "") ? environment.DISCORD_CLIENT_ID! : sharedDiscordGuildId, desired: true });
+    console.info("[chat-gateway] Bootstrapping shared Discord bot transport (guild-wide).");
   }
   if (runtimeMode === "sandbox") {
     if (environment.SPMT_OUTBOUND_MODE !== "disabled") throw new Error("Sandbox Chat Gateway requires SPMT_OUTBOUND_MODE=disabled");
@@ -422,6 +434,8 @@ export class SupervisedChatGatewayService {
     const spmtGrantSource = new SpmtChatProviderGrantSource(client, options.operationMode === "read-only" ? { requiredScopes: { twitch: ["chat:read", "chat:edit"], discord: ["gateway", "messages:write"], kick: ["chat:read"] } } : {});
     const grantSource = {
       getGrant: async (connection: ProviderConnectionConfigV1) => {
+        const sharedDiscordGrant = sharedDiscordBotGrant(connection, process.env.DISCORD_BOT_TOKEN);
+        if (sharedDiscordGrant) return sharedDiscordGrant;
         if (!isSharedSpaceMountainTwitchConnection(connection)) return spmtGrantSource.getGrant(connection);
         const token = process.env.TWITCH_BOT_TOKEN?.trim().replace(/^oauth:/i, "");
         if (!token) return { status: "reauthorization-required" as const, reason: "The donor Twitch bot token is not configured." };
@@ -624,6 +638,20 @@ export class SupervisedChatGatewayService {
     }
   }
   async close() { await this.tiktok?.close();await this.supervisor.stop(); this.discordDmAssistant?.close(); await this.nebulaArcade?.close(); await this.streamweaver?.close(); await this.generationSettings?.close();this.streamweaverAvatarSettings?.close(); this.connectionStore.close(); this.chatStore.close(); }
+}
+
+export function isSharedSpaceMountainDiscordConnection(connection: ProviderConnectionConfigV1) {
+  return connection.provider === "discord" && connection.connectionId === SHARED_DISCORD_CONNECTION_ID;
+}
+
+/** Bot-token grant for the shared Discord session (DSH #802 pattern).
+ * Returns undefined for non-shared connections; a missing token degrades
+ * to unavailable (supervisor backoff), never a crash loop. */
+export function sharedDiscordBotGrant(connection: ProviderConnectionConfigV1, token: string | undefined, now = Date.now()): ProviderGrantResultV1 | undefined {
+  if (!isSharedSpaceMountainDiscordConnection(connection)) return undefined;
+  const trimmed = token?.trim();
+  if (!trimmed) return { status: "unavailable", reason: "The shared Discord bot token is not configured." };
+  return { status: "ready", accessToken: trimmed, expiresAt: new Date(now + 6 * 60 * 60 * 1000).toISOString(), metadata: { authorizationScheme: "Bot" } };
 }
 
 function isSharedSpaceMountainTwitchConnection(connection: ProviderConnectionConfigV1) {
