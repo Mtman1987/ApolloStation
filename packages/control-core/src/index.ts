@@ -193,6 +193,25 @@ export class ControlService {
     return this.store.listInstalls(tenantId);
   }
 
+  // Idempotent first-party provisioning: install only catalog apps that are
+  // active and have no install record yet. An existing record (including a
+  // disabled one) is never touched, so repeat calls write nothing.
+  ensureAppInstalls(tenantId: string, appIds: readonly string[]): AppInstallV1[] {
+    return this.store.transaction(() => {
+      const tenant = this.getTenant(tenantId);
+      if (tenant.status !== "active") return this.store.listInstalls(tenant.id);
+      const existing = new Set(this.store.listInstalls(tenant.id).map((install) => install.appId));
+      const now = this.now();
+      for (const appId of appIds) {
+        if (existing.has(appId)) continue;
+        const app = this.store.getApp(appId);
+        if (!app || app.status !== "active") continue;
+        this.store.putInstall({ tenantId: tenant.id, appId: app.appId, enabled: true, grantedScopes: [...app.allowedScopes], installedAt: now, updatedAt: now });
+      }
+      return this.store.listInstalls(tenant.id);
+    });
+  }
+
   setEntitlement(input: { tenantId: string; appId: string; key: string; value: string | number | boolean }): EntitlementV1 {
     return this.store.transaction(() => {
       this.getTenant(input.tenantId);

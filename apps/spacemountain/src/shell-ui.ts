@@ -96,7 +96,8 @@ export class SpaceMountainShellUi {
   updateWorkspace(workspace: Record<string, unknown>, tenantOutputs: SpaceMountainShellSnapshotV1["tenantOutputs"]) { if (workspace.revision === this.snapshot.workspace?.revision) return; this.snapshot = { ...this.snapshot, workspace, ...(tenantOutputs ? { tenantOutputs } : {}) }; this.base.updateWorkspace(workspace, tenantOutputs); this.overlayBay.update(this.snapshot); }
   update(snapshot: SpaceMountainShellSnapshotV1) { this.snapshot = snapshot; this.base.update(snapshot); this.overlayBay.update(snapshot); this.applyShellGeometry(); this.syncAppFrame(); this.applyAppSurfaceManifest(); }
   updateEvents(events: Array<Record<string, unknown>>) { this.snapshot = { ...this.snapshot, events }; this.base.updateEvents(events); }
-  updateForumPosts(forumPosts: object[]) { this.snapshot = { ...this.snapshot, forumPosts: forumPosts as Array<Record<string, unknown>> }; this.base.updateForumPosts(forumPosts); }
+  updateForumPosts(forumPosts: object[], force = false) { this.snapshot = { ...this.snapshot, forumPosts: forumPosts as Array<Record<string, unknown>> }; this.base.updateForumPosts(forumPosts, force); }
+  openAppId(appId: string) { this.base.openAppId(appId); }
   updatePersonalUsage(usage: SpaceMountainShellSnapshotV1["usage"]) { this.base.updatePersonalUsage(usage); if (usage) this.snapshot = { ...this.snapshot, usage }; this.appFrameHost?.sync(); }
   destroy() { this.observer?.disconnect(); this.observer = undefined; if (this.surfaceListener) window.removeEventListener("message", this.surfaceListener); this.surfaceListener = undefined; if (this.geometryListener) { window.removeEventListener("resize", this.geometryListener); window.visualViewport?.removeEventListener("resize", this.geometryListener); } this.geometryListener = undefined; this.stopAppFrame(); this.base.destroy(); }
 
@@ -235,10 +236,10 @@ export class SpaceMountainShellUi {
     const frame = this.options.root.querySelector<HTMLIFrameElement>("[data-shell-app-frame]") ?? undefined;
     if (!frame) { this.stopAppFrame(); return; }
     this.applyAppFramePresentation(frame);
+    if (frame === this.appFrame && this.appFrameHost) { this.appFrameHost.sync(); this.applyAppSurfaceManifest(); return; }
     const appId = this.options.root.dataset.spmtApp ?? "";
     const app = this.snapshot.apps.find((item) => item.appId === appId && item.installed && item.enabled && item.surfaces.includes("shell"));
     if (!app) { this.stopAppFrame(); return; }
-    if (frame === this.appFrame && this.appFrameHost) { this.appFrameHost.sync(); this.applyAppSurfaceManifest(); return; }
 
     this.stopAppFrame();
     const target = buildAppFrameTarget(app, this.snapshot.tenantId, "shell", crypto.randomUUID());

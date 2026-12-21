@@ -62,6 +62,9 @@ const NAV: Array<{ id: SpaceMountainViewV1; label: string; description: string; 
 const SHARED_SERVICES = new Set(["commlink", "chat-gateway", "overlay-bay", "mission-control", "companion", "mountainview", "spacemountain", "spacemountain-web", "spmt-service", "reference-app"]);
 export function isListedApplication(app: { appId: string }) { return !SHARED_SERVICES.has(app.appId); }
 const SHELL_APP_RENDERERS = new Set(["commlink", "stellar-core", "mission-control"]);
+// Commlink is a shared service, not a Shipyard product: it must open for every
+// signed-in tenant even when it has no catalog card / install record.
+const COMMLINK_CARD: SpaceMountainAppCardV1 = { appId: "commlink", name: "Commlink", description: "Chat spaces, desks, mail, and community forums.", version: "", launchUrl: "/apps/commlink", surfaces: ["shell"], allowedScopes: [], installed: true, enabled: true, grantedScopes: [] };
 interface AppDockItemV1 { label: string; description: string; icon: IconName; target: string; }
 const APP_DOCK_NAVIGATION: Readonly<Record<string, readonly AppDockItemV1[]>> = {
   commlink: [
@@ -147,7 +150,7 @@ export class SpaceMountainShellUi {
       if (new URLSearchParams(window.location.search).get("surface") === "simulation") { this.workspaceOpen = true; this.workspaceExpanded = true; this.simulationRoomsOpen = true; }
       const requestedAppRaw = new URLSearchParams(window.location.search).get("app");
       const requestedApp = requestedAppRaw === "mission-control" ? "stellar-core" : requestedAppRaw;
-      if (requestedApp && this.shellApp(requestedApp)) this.activeAppId = requestedApp;
+      if (requestedApp && (requestedApp === "commlink" || this.shellApp(requestedApp))) this.activeAppId = requestedApp;
       const matchedApp = window.location.pathname.match(/^\/apps\/([^/]+)$/)?.[1];
       if (!this.activeAppId && matchedApp && SHELL_APP_RENDERERS.has(decodeURIComponent(matchedApp))) this.activeAppId = decodeURIComponent(matchedApp);
       if (this.activeAppId === "mission-control") this.activeAppId = "stellar-core";
@@ -179,9 +182,12 @@ export class SpaceMountainShellUi {
     else { this.simulationRoomsOpen = true; this.ensureSimulationRooms().open(roomId); }
     this.syncWorkspaceTray();
   }
-  update(snapshot: SpaceMountainShellSnapshotV1) { if (snapshot.tenantId !== this.snapshot.tenantId) { this.commlinkLocal.clear(); this.commlinkConversationId = ""; this.simulationRoomsUi?.destroy(); this.simulationRoomsUi = undefined; } this.snapshot = snapshot; this.commlinkDraft = undefined; if (this.activeAppId && !this.shellApp(this.activeAppId)) this.activeAppId = undefined; this.render(); }
-  updateEvents(events: Array<Record<string, unknown>>) { this.snapshot = { ...this.snapshot, events }; this.render(); }
-  updateForumPosts(forumPosts: object[]) { this.snapshot = { ...this.snapshot, forumPosts: forumPosts as Array<Record<string, unknown>> }; this.render(); }
+  update(snapshot: SpaceMountainShellSnapshotV1) { if (snapshot.tenantId !== this.snapshot.tenantId) { this.commlinkLocal.clear(); this.commlinkConversationId = ""; this.simulationRoomsUi?.destroy(); this.simulationRoomsUi = undefined; this.activeAppId = undefined; } this.snapshot = snapshot; this.commlinkDraft = undefined; if (this.activeAppId && this.activeAppId !== "commlink" && !this.shellApp(this.activeAppId)) this.activeAppId = undefined; this.render(); }
+  // Background polling must never reset an open app: while an embedded app (or
+  // Commlink, for forum data) is open, fold the data into the snapshot
+  // silently; it renders on the next navigation. Unchanged data never renders.
+  updateEvents(events: Array<Record<string, unknown>>) { if (JSON.stringify(events) === JSON.stringify(this.snapshot.events)) return; this.snapshot = { ...this.snapshot, events }; if (!this.activeAppId || this.activeAppId === "commlink") this.render(); }
+  updateForumPosts(forumPosts: object[], force = false) { if (!force && JSON.stringify(forumPosts) === JSON.stringify(this.snapshot.forumPosts ?? [])) return; this.snapshot = { ...this.snapshot, forumPosts: forumPosts as Array<Record<string, unknown>> }; if (force || !this.activeAppId) this.render(); }
   updateWorkspace(workspace: Record<string, unknown>, tenantOutputs: SpaceMountainShellSnapshotV1["tenantOutputs"]) {
     this.snapshot = { ...this.snapshot, workspace, ...(tenantOutputs ? { tenantOutputs } : {}) };
     this.dockCollapsed = recordBoolean(recordObject(workspace, "appearance"), "sidebarCollapsed", true);
@@ -201,7 +207,7 @@ export class SpaceMountainShellUi {
       if (this.commlinkRoomTimer === undefined || tenantId !== this.snapshot.tenantId || userId !== this.snapshot.userId) return;
       if (JSON.stringify([simulationRooms,simulationMessages]) === JSON.stringify([this.snapshot.simulationRooms,this.snapshot.simulationMessages])) return;
       this.snapshot = {...this.snapshot,simulationRooms,simulationMessages};
-      this.render();
+      if (!this.activeAppId || this.activeAppId === "commlink") this.render();
     } catch { /* Keep the last readable history and the user's draft during a brief disconnect. */ }
     finally { this.commlinkRoomsLoading = false; }
   }
@@ -221,7 +227,12 @@ export class SpaceMountainShellUi {
     this.render();
   }
 
+  openAppId(appId: string) { const app = appId === "commlink" ? this.commlinkCard() : this.snapshot.apps.find((item) => item.appId === appId); if (app) this.openApp(app); }
+
+  private commlinkCard(): SpaceMountainAppCardV1 { return this.snapshot.apps.find((app) => app.appId === "commlink") ?? COMMLINK_CARD; }
+
   private openApp(app: SpaceMountainAppCardV1) {
+    if (app.appId === "commlink") { this.activeAppId = "commlink"; if (typeof window !== "undefined") window.history.pushState(null, "", "/?app=commlink"); this.render(); return; }
     if (app.appId === "mission-control") { const stellar = this.shellApp("stellar-core"); if (stellar) { this.openApp(stellar); const panel = this.options.root.querySelector<HTMLDetailsElement>("[data-mission-control]"); if (panel) panel.open = true; } return; }
     if (app.appId === "companion" || app.appId === "mountainview") { window.location.assign(`/downloads/${app.appId}`); return; }
     if (!this.shellApp(app.appId)) return this.options.onLaunchApp?.(app);
@@ -245,6 +256,7 @@ export class SpaceMountainShellUi {
     root.dataset.workspaceSurface = this.workspacePopout ? "popout" : this.serviceEmbed ? "service" : "shell";
     this.personalOverlayVisible = recordBoolean(this.snapshot.workspace, "personalOverlayEnabled", true);
     this.captureCommlink();
+    const forumDrawerOpen = root.querySelector<HTMLElement>("[data-commlink-forum-drawer]")?.hidden === false;
     const appearance = recordObject(this.snapshot.workspace, "appearance");
     const accent = recordText(appearance, ["accent"]);
     const accentSecondary = recordText(appearance, ["accentSecondary", "accent_secondary"]);
@@ -283,8 +295,20 @@ export class SpaceMountainShellUi {
     style.textContent = `${PRODUCT_UI_CSS}${SPACE_MOUNTAIN_CSS}${POLISHED_SPACE_MOUNTAIN_CSS}${WORKSPACE_SETTINGS_CSS}${VISUAL_FINISH_CSS}${PERSONAL_OVERLAY_CSS}${COMMLINK_FORM_CSS}${COMMLINK_MAIL_CSS}${THEMED_SURFACE_CSS}${COMMLINK_LAYOUT_CSS}`;
     let shell = root.querySelector<HTMLDivElement>(":scope > .spmt-space-shell");
     if (!shell) { shell = document.createElement("div"); shell.className = "spmt-space-shell"; root.append(shell); }
-    shell.innerHTML = `${this.header()}${this.dock()}<main class="spmt-space-main">${this.body()}</main>`;
+    // Preserve the live embedded-app frame across shell re-renders (registry
+    // reloads, snapshot updates): replacing <main> would unload the iframe
+    // document and reset the app to its home page. Only header/dock swap.
+    const existingMain = shell.querySelector<HTMLElement>(":scope > .spmt-space-main");
+    const preserveFrame = Boolean(this.activeAppId && this.activeAppId !== "commlink" && this.activeAppId !== "stellar-core" && existingMain?.querySelector(`[data-shell-app-id="${CSS.escape(this.activeAppId)}"] iframe[data-shell-app-frame]`));
+    if (preserveFrame && existingMain) {
+      shell.querySelector(":scope > [data-spmt-shell-header]")?.remove();
+      shell.querySelector(":scope > .spmt-rocket-dock")?.remove();
+      existingMain.insertAdjacentHTML("beforebegin", `${this.header()}${this.dock()}`);
+    } else {
+      shell.innerHTML = `${this.header()}${this.dock()}<main class="spmt-space-main">${this.body()}</main>`;
+    }
     this.restoreCommlink();
+    if (forumDrawerOpen) { const drawer = root.querySelector<HTMLElement>("[data-commlink-forum-drawer]"); if (drawer) drawer.hidden = false; root.querySelector<HTMLElement>("[data-commlink-forum-toggle]")?.setAttribute("aria-expanded", "true"); }
     if (focusState) {
       const input = root.querySelector<HTMLInputElement|HTMLTextAreaElement>(`[data-commlink-local="${CSS.escape(focusState.key)}"] [name="${CSS.escape(focusState.name)}"]`);
       input?.focus({preventScroll:true});
@@ -302,7 +326,7 @@ export class SpaceMountainShellUi {
     root.querySelector<HTMLElement>("[data-account-open]")?.addEventListener("click", () => this.navigate("account"));
     root.querySelector<HTMLButtonElement>("[data-sign-out]")?.addEventListener("click", () => void this.options.onSignOut?.());
     root.querySelectorAll<HTMLElement>("[data-launch-app]").forEach((node) => node.addEventListener("click", () => {
-      const app = this.snapshot.apps.find((item) => item.appId === node.dataset.launchApp);
+      const app = this.snapshot.apps.find((item) => item.appId === node.dataset.launchApp) ?? (node.dataset.launchApp === "commlink" ? COMMLINK_CARD : undefined);
       if (app) this.openApp(app);
     }));
     root.querySelectorAll<HTMLElement>("[data-app-dock-target]").forEach((node) => node.addEventListener("click", () => this.openAppDockTarget(node.dataset.appDockTarget ?? "")));
@@ -726,7 +750,7 @@ export class SpaceMountainShellUi {
     const theme = resolveProductTheme(recordText(appearance, ["theme"]), recordText(appearance, ["accent"]));
     const navButtons = (items: typeof NAV) => items.map((item) => `<button data-spmt-product-nav="${item.id}" class="${!this.activeAppId && this.view === item.id ? "active" : ""}" title="${escapeHtml(`${item.label} — ${item.description}`)}" aria-label="${escapeHtml(`${item.label}: ${item.description}`)}">${coreNavIcon(theme.id, item.id)}<label>${item.label}</label></button>`).join("");
     const appButtons = apps.map((app) => { const themed = themedAppIconUrl(theme.id, app.appId); return `<button data-launch-app="${escapeHtml(app.appId)}" class="${this.activeAppId === app.appId ? "active" : ""}" title="${escapeHtml(`${app.name} — ${app.description || "SpaceMountain ecosystem application"}`)}" aria-label="${escapeHtml(`${app.name}: ${app.description || "SpaceMountain ecosystem application"}`)}"><i class="spmt-dock-app-icon">${themed ? `<img src="${escapeHtml(themed)}" alt="" loading="lazy">` : app.iconUrl ? `<img src="${escapeHtml(app.iconUrl)}" alt="" loading="lazy">` : escapeHtml(initials(app.name))}</i><label>${escapeHtml(app.name)}</label></button>`; }).join("");
-    const activeApp = this.activeAppId ? this.shellApp(this.activeAppId) : undefined;
+    const activeApp = this.activeAppId ? this.shellApp(this.activeAppId) ?? (this.activeAppId === "commlink" ? this.commlinkCard() : undefined) : undefined;
     const appNav: readonly AppDockItemV1[] | undefined = activeApp ? APP_DOCK_NAVIGATION[activeApp.appId] ?? [{ label: activeApp.name, description: activeApp.description || "Application overview.", icon: "grid", target: "body" }] : undefined;
     const appOwnedButtons = appNav?.filter((item) => item.target !== "[data-mission-control]" || this.snapshot.operations.canReadLogs || this.snapshot.operations.canReadCoder).map((item) => `<button data-app-dock-target="${escapeHtml(item.target)}" title="${escapeHtml(`${item.label} — ${item.description}`)}" aria-label="${escapeHtml(`${item.label}: ${item.description}`)}">${icon(item.icon)}<label>${escapeHtml(item.label)}</label></button>`).join("");
     const activeIcon = activeApp ? themedAppIconUrl(theme.id, activeApp.appId) : undefined;
@@ -735,12 +759,12 @@ export class SpaceMountainShellUi {
   }
 
   private body() {
-    if (this.activeAppId === "commlink" && this.shellApp("commlink")) return this.commlink();
+    if (this.activeAppId === "commlink") return this.commlink();
     if (this.activeAppId === "stellar-core" && this.shellApp("stellar-core")) return this.stellar();
 
     if (this.activeAppId) {
       const app = this.shellApp(this.activeAppId);
-      if (app) return `<section class="spmt-embedded-app-shell" aria-label="${escapeHtml(app.name)}"><iframe data-shell-app-frame title="${escapeHtml(app.name)}" src="${escapeHtml(this.shellLaunchUrl(app))}" loading="eager"></iframe></section>`;
+      if (app) return `<section class="spmt-embedded-app-shell" data-shell-app-id="${escapeHtml(app.appId)}" aria-label="${escapeHtml(app.name)}"><iframe data-shell-app-frame title="${escapeHtml(app.name)}" src="${escapeHtml(this.shellLaunchUrl(app))}" loading="eager"></iframe></section>`;
     }
     if (this.view === "apps") return this.shipyard();
     if (this.view === "workspace") return this.workspace();

@@ -161,7 +161,7 @@ export function createSpmtService(options: SpmtServiceOptions) {
   if (options.hearMeOutWorkerCredential) ensureHearMeOutIdentity(auth, options.hearMeOutWorkerCredential);
   const communityAssistant = options.communityAssistant ?? new StellarCommunityAssistantRuntime(executionJobs, { enabled: Boolean(options.stellarChatEnabled), executionTarget: stellarExecutionTarget, resolveRoute: (input) => resolveStellarRoute(control, executionJobs, input.tenantId, input.routingPreference ?? "automatic", stellarExecutionTarget) });
   const stellarPrivacy = new StellarDataPrivacyService(executionJobs, data, {assistantStore});
-  const operations = new PlatformOperations(auth, authority, control, data, communityAssistant, options.coderRuntime, executionJobs, stellarPrivacy, stellarExecutionTarget, (tenantId) => { ensureFirstPartyOverlayWidgets(control, tenantId, publicBaseUrl); });
+  const operations = new PlatformOperations(auth, authority, control, data, communityAssistant, options.coderRuntime, executionJobs, stellarPrivacy, stellarExecutionTarget, (tenantId) => { ensureFirstPartyOverlayWidgets(control, tenantId, publicBaseUrl); }, (tenantId) => { ensureFirstPartyInstalls(control, tenantId); });
   const api = new PlatformApiAdapter(operations);
   const publicPersonas=new PublicPersonaApi({path:options.databasePath,auth,authority,control,runtime:communityAssistant,accessToken});
   const socialStreamStore=new CommlinkSocialStreamStore(options.databasePath);
@@ -264,6 +264,7 @@ export function createSpmtService(options: SpmtServiceOptions) {
       // The profile gets a random password nobody holds, so password login stays closed for it.
       profile = data.registerUser({ userId, username: donorUsername, displayName: donor.username, password: randomBytes(32).toString("base64url"), tenantIds: [tenantId] });
       installSandboxApps(control, tenantId, options.sandboxApps ?? []);
+      ensureFirstPartyInstalls(control, tenantId);
     }
     if (!profile) return { ok: false, status: 403, body: { error: "workspace_not_linked", message: "No Apollo profile is linked to this SPMT account." } };
     let resolvedProfile = profile;
@@ -608,6 +609,7 @@ export function createSpmtService(options: SpmtServiceOptions) {
         authority.getOrCreateWorkspace(tenantId);
         const profile = data.registerUser({ userId, username, displayName, password, tenantIds: [tenantId] });
         installSandboxApps(control, tenantId, options.sandboxApps ?? []);
+        ensureFirstPartyInstalls(control, tenantId);
         if (options.sandboxFixtures) seedSandboxOperationsLog(data, tenantId);
         return json(response, 201, { profile, tenantId });
       }
@@ -1167,6 +1169,14 @@ function parseSandboxApps(source: string | undefined): AppCatalogRegistrationV1[
     try { return assertAppCatalogRegistrationV1(entry); }
     catch (error) { throw new Error(`SPMT_SANDBOX_APPS[${index}] is invalid: ${error instanceof Error ? error.message : "invalid manifest"}`); }
   });
+}
+
+// First-party apps every fresh tenant starts with. Commlink/chat-gateway are
+// shared services: they install only when present in the catalog, and stay
+// hidden from Shipyard either way.
+const FIRST_PARTY_APP_IDS = ["streamweaver", "nebula-arcade", "discord-stream-hub", "hearmeout", "stellar-core", "commlink", "chat-gateway"] as const;
+function ensureFirstPartyInstalls(control: ControlService, tenantId: string) {
+  control.ensureAppInstalls(tenantId, FIRST_PARTY_APP_IDS);
 }
 
 function seedSandboxApps(control: ControlService, tenants: Array<{ id: string }>, manifests: AppCatalogRegistrationV1[]) {
