@@ -298,7 +298,7 @@ test("Discord Gateway requests direct-message intent and normalizes owner DMs wi
   const handle = await pending;
   try {
     socket.message(JSON.stringify({op:0,t:"MESSAGE_CREATE",s:2,d:{
-      id:"1416041303707353120",channel_id:"1416041303707353119",type:1,content:"adult mode on",
+      id:"1416041303707353120",channel_id:"1416041303707353119",channel_type:1,type:0,content:"adult mode on",
       timestamp:"2026-11-23T00:00:00.000Z",author:{id:"767875979561009173",username:"mtman1987",bot:false},mentions:[]
     }}));
     assert.equal(opened.envelopes.length,1);
