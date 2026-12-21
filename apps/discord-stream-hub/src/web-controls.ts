@@ -72,7 +72,7 @@ export class DshWebControls {
   private readonly raidPile?:DshRaidPileStore;
   private readonly raidTrain?:DshRaidTrainStore;
   private readonly config?: DshLiveRuntimeConfigV1;
-  private readonly discord?: DshSimulationRoomDiscordTransport;
+  private readonly discord?: DshSimulationRoomDiscordTransport | undefined;
   private client?:SpmtClient;
   private sync?:DshCalendarSync;
   private partners?:DshPartnerSchedules;
@@ -113,7 +113,7 @@ export class DshWebControls {
         return { authorization: `${scheme} ${grant.credential.accessToken}`, expiresAt: grant.expiresAt };
       } };
       const liveDiscord = new DshDiscordApi(grants, options.fetchImpl);
-      this.client=client;this.liveDiscord=liveDiscord;
+      if(client)this.client=client;this.liveDiscord=liveDiscord;
       if(client&&options.databasePath&&this.config){this.voidwalkerRewards=new DshVoidwalkerRewardWorker(client,liveDiscord,new SqliteDshVoidwalkerRewardStore(options.databasePath),this.config.tenants, this.now, options.operationMode==="read-only");this.voidwalkerRewards.start();}
       if(this.forumForwardingStore)this.forumForwarding=new DshForumForwardingService(this.forumForwardingStore,liveDiscord,this.now);
       this.discord = client ? new DshSimulationRoomDiscordTransport(liveDiscord, client, { guildIds: (tenantId) => this.config?.tenants.find((tenant) => tenant.tenantId === tenantId)?.discordGuildIds ?? [], now: this.now, liveWrites: options.operationMode !== "read-only" }) : undefined;
