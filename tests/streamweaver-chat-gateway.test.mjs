@@ -69,7 +69,7 @@ test("gateway consumer persists summon scope and invokes the configured persona 
     store.close();
     const reopened = new SqliteStreamWeaverSummonStore(join(dir, "summons.db"));
     const active = reopened.get("tenant-a", "twitch", "guest-channel", "persona-athena");
-    assert.equal(active.expiresAt, at(10));
+    assert.equal(active.expiresAt, at(15)); // refreshed by the minute-5 interaction
     assert.equal(reopened.getReply("viewer-1").replyToMessageId, "viewer-1");
     reopened.close();
   } finally { try { store.close(); } catch {} rmSync(dir, { recursive: true, force: true }); }
