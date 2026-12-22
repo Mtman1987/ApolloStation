@@ -38,6 +38,23 @@ const MAX_VIDEO_BYTES = 25 * 1024 * 1024;
 const MAX_DOWNLOAD_BYTES = MAX_VIDEO_BYTES; // streamed to a temp file, never buffered in heap
 const MAX_GIF_BYTES = 8 * 1024 * 1024;
 
+/**
+ * Single-reply guard (MT 2026-12-21): raw-completion models happily
+ * continue the User:/Athena: transcript, inventing the user's next line
+ * and answering it in the same post. Cut everything from the first
+ * transcript label onward and strip a leading "Athena:" prefix, so one
+ * DM always gets exactly one Athena reply — and poisoned history turns
+ * are cleaned before they can teach the model to do it again.
+ */
+export function singleDmReply(text: string): string {
+  let out = String(text ?? "").trim().replace(/^(?:Athena|Assistant|AI)\s*:\s*/i, "");
+  const cut = out.search(/\n\s*(?:User|Human|MT|Athena|Assistant|AI)\s*:/i);
+  if (cut >= 0) out = out.slice(0, cut);
+  return out.trim();
+}
+const DM_SINGLE_REPLY_RULE =
+  "Reply with exactly one message as Athena only. Never write the user's lines, never continue a transcript, never prefix your reply with 'Athena:', and stop after your reply.";
+
 export class DiscordDmAdultModeStore {
   private readonly db: DatabaseSync;
   constructor(path: string) {
@@ -380,6 +397,7 @@ export class DiscordDmAdultModeAssistant {
       instructions: [
         "You are the owner's private Discord DM assistant.",
         "Answer the latest message directly and naturally. Do not mention internal model names, Qwen, local inference, or provider routing.",
+        DM_SINGLE_REPLY_RULE,
         "Adult Mode is disabled: keep the conversation within the standard assistant tone and boundaries.",
       ].join("\n"),
       memoryPolicy: "conversation" as const,
@@ -530,8 +548,8 @@ export class DiscordDmAdultModeAssistant {
     try {
       const history = this.settings.adultHistory(message.tenantId, userId);
       const prompt = [
-        "You are Athena, the owner's private Discord DM assistant. Adult Mode is ON: all participants are unambiguously 18+ and consenting; candid mature conversation is allowed within applicable safety rules. No minors, age ambiguity, coercion, or sexualized real people. Respect stop/safeword requests immediately.",
-        ...history.map((turn) => `${turn.role === "user" ? "User" : "Athena"}: ${turn.text}`),
+        "You are Athena, the owner's private Discord DM assistant. " + DM_SINGLE_REPLY_RULE + " Adult Mode is ON: all participants are unambiguously 18+ and consenting; candid mature conversation is allowed within applicable safety rules. No minors, age ambiguity, coercion, or sexualized real people. Respect stop/safeword requests immediately.",
+        ...history.map((turn) => `${turn.role === "user" ? "User" : "Athena"}: ${turn.role === "user" ? turn.text : singleDmReply(turn.text)}`),
         `User: ${message.text}`,
         "Athena:",
       ].join("\n\n").slice(-24000);
@@ -539,7 +557,7 @@ export class DiscordDmAdultModeAssistant {
       const submit = await fetchImpl("https://aihorde.net/api/v2/generate/text/async", {
         method: "POST",
         headers: { "content-type": "application/json", apikey: apiKey || "0000000000", "Client-Agent": "SpaceMountain:1.0:spacemountain.live" },
-        body: JSON.stringify({ prompt, params: { max_length: 512, temperature: 0.8, top_p: 0.95 }, models: [] }),
+        body: JSON.stringify({ prompt, params: { max_length: 512, temperature: 0.8, top_p: 0.95, stop_sequence: ["\nUser:", "\nAthena:", "\nHuman:", "\nAssistant:"] }, models: [] }),
         signal: AbortSignal.timeout(30_000),
       });
       if (!submit.ok) throw new Error(`AI Horde submit HTTP ${submit.status}`);
@@ -555,7 +573,7 @@ export class DiscordDmAdultModeAssistant {
         if (!check.ok) continue;
         const status = await check.json() as { done?: boolean; generations?: Array<{ text?: string; model?: string }> };
         if (!status.done) continue;
-        const answer = String(status.generations?.[0]?.text ?? "").trim();
+        const answer = singleDmReply(String(status.generations?.[0]?.text ?? ""));
         if (!answer) throw new Error("AI Horde returned an empty reply");
         this.settings.appendAdultTurn(message.tenantId, userId, message.text, answer);
         await this.reply(message, answer, `ai-horde${status.generations?.[0]?.model ? `/${status.generations[0].model}` : ""} · adult`);
@@ -586,7 +604,7 @@ export class DiscordDmAdultModeAssistant {
         console.info(`[discord-dm] job state=${job.state} attempt=${job.attempt ?? "?"} job=${jobId} message=${message.messageId}`);
       }
       if (job.state === "succeeded") {
-        const answer = String(job.result?.text ?? "").trim();
+        const answer = singleDmReply(String(job.result?.text ?? ""));
         const provider = dmFooterLabel({
           ...(typeof job.result?.provider === "string" ? { provider: job.result.provider } : {}),
           ...(typeof job.result?.model === "string" ? { model: job.result.model } : {}),
@@ -681,7 +699,7 @@ export class DiscordDmAdultModeAssistant {
         result = await executor(request, undefined);
       }
       const text = [
-        result.text?.trim(),
+        route.intent === "chat" && result.text ? singleDmReply(result.text) : result.text?.trim(),
         result.audioUrl ? `🎙️ ${result.audioUrl}` : undefined,
         result.videoUrl ? `🎬 ${result.videoUrl}` : undefined,
         gifNote,
