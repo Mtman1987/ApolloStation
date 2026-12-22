@@ -1,0 +1,133 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  cdnUrlFresh, mergeGalleryInto, normalizePrivateDmState,
+  resolveShownGif, savePrivateDmStatePatch,
+} from "../apps/streamweaver/dist/private-dm-controls.js";
+import {
+  enqueueLocalGpuJob, LocalGpuQueueWeb, parseLocalCommand,
+  signLocalGpuToken, verifyLocalGpuToken,
+} from "../apps/streamweaver/dist/local-gpu-queue.js";
+
+const CHANNEL = "1416041303707353119";
+const SECRET = "test-local-secret";
+const freshUrl = (name) =>
+  `https://cdn.discordapp.com/attachments/1/2/${name}?ex=${Math.floor(Date.now() / 1000 + 86400).toString(16)}&is=1&hm=x`;
+
+function memoryStore(initial) {
+  let value = initial;
+  return {
+    enabled: true,
+    load: async () => value,
+    save: (_key, next) => { value = next; },
+    saveNow: async (_key, next) => { value = next; },
+    read: () => value,
+  };
+}
+
+test("gallery union merge sorts newest first (new items never sink)", () => {
+  const stale = { gifEnabled: false, gallery: [
+    { id: "a", kind: "gif", messageId: "111111111111111111", createdAt: "2026-12-21T00:00:00.000Z" },
+    { id: "b", kind: "gif", messageId: "222222222222222222", createdAt: "2026-12-21T01:00:00.000Z" },
+  ] };
+  const fresh = { gifEnabled: false, gallery: [
+    { id: "c", kind: "gif", messageId: "333333333333333333", createdAt: "2026-12-22T08:00:00.000Z", url: freshUrl("c.gif") },
+  ] };
+  const merged = mergeGalleryInto(stale, fresh);
+  assert.equal(merged.gallery[0].messageId, "333333333333333333");
+  assert.equal(merged.gallery.length, 3);
+});
+
+test("cdnUrlFresh honors Discord ex expiry", () => {
+  assert.equal(cdnUrlFresh(freshUrl("a.gif")), true);
+  const expired = `https://cdn.discordapp.com/attachments/1/2/a.gif?ex=${Math.floor(Date.now() / 1000 - 60).toString(16)}`;
+  assert.equal(cdnUrlFresh(expired), false);
+  assert.equal(cdnUrlFresh(undefined), false);
+});
+
+test("resolveShownGif serves selected slot from stored URL, zero Discord calls", async () => {
+  let calls = 0;
+  const state = {
+    gifEnabled: true, gifMessageId: "111111111111111111", gifChannelId: CHANNEL,
+    gifUrl: freshUrl("picked.gif"),
+    gallery: [{ id: "n", kind: "gif", messageId: "999999999999999999", channelId: CHANNEL, url: freshUrl("newer.gif"), createdAt: "2026-12-22T08:00:00.000Z" }],
+  };
+  const resolved = await resolveShownGif("token", state, CHANNEL, async () => { calls++; throw new Error("no"); });
+  assert.equal(resolved.messageId, "111111111111111111");
+  assert.equal(calls, 0);
+});
+
+test("patch save sets selection without clobbering fresh gallery", async () => {
+  const store = memoryStore({
+    gifEnabled: false,
+    gallery: [{ id: "c", kind: "gif", messageId: "333333333333333333", createdAt: "2026-12-22T08:00:00.000Z" }],
+  });
+  const saved = await savePrivateDmStatePatch(store, {
+    gifMessageId: "333333333333333333", gifEnabled: true, gifUrl: freshUrl("c.gif"),
+  });
+  assert.equal(saved.gifMessageId, "333333333333333333");
+  assert.equal(saved.gallery.length, 1);
+  const cleared = await savePrivateDmStatePatch(store, {
+    gifMessageId: undefined, gifUrl: undefined, gifEnabled: false,
+  });
+  assert.equal(cleared.gifMessageId, undefined);
+});
+
+test("!local parses, token is scope/channel bound", () => {
+  assert.deepEqual(parseLocalCommand("!local a heeler runs"), { prompt: "a heeler runs" });
+  assert.deepEqual(parseLocalCommand("!local"), { prompt: "" });
+  assert.equal(parseLocalCommand("!vid cat"), undefined);
+  const token = signLocalGpuToken(CHANNEL, SECRET);
+  assert.equal(verifyLocalGpuToken(token, SECRET).c, CHANNEL);
+  assert.equal(verifyLocalGpuToken(token, "other"), undefined);
+  const { jobs, job } = enqueueLocalGpuJob(undefined, { prompt: "cat", channelId: CHANNEL });
+  assert.equal(jobs[0].id, job.id);
+  assert.equal(normalizePrivateDmState({ gifEnabled: false, localJobs: jobs }).localJobs[0].prompt, "cat");
+});
+
+test("local GPU claim -> complete posts DM clip and archives gallery", async () => {
+  const { jobs, job } = enqueueLocalGpuJob(undefined, { prompt: "heeler frisbee", channelId: CHANNEL });
+  const store = memoryStore({ gifEnabled: false, localJobs: jobs, gallery: [] });
+  const posts = [];
+  const fetchImpl = async (url, init) => {
+    posts.push({ url: String(url), init });
+    return new Response(JSON.stringify({
+      id: "444444444444444444",
+      attachments: [{ url: freshUrl("generated.mp4") }],
+    }), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  const web = new LocalGpuQueueWeb({
+    env: { DISCORD_BOT_TOKEN: "bot", BOT_SECRET_KEY: SECRET, DEV_STORE_CHANNEL_ID: CHANNEL },
+    fetchImpl, devStore: store,
+  });
+  const token = signLocalGpuToken(CHANNEL, SECRET);
+  const call = async (path, body, headers = {}) => {
+    let status = 0; let text = "";
+    const request = (async function* () { if (body) yield body; })();
+    request.method = "POST"; request.headers = headers;
+    const response = {
+      setHeader() {}, end(chunk) { text = String(chunk ?? ""); },
+      set statusCode(value) { status = value; }, get statusCode() { return status; },
+    };
+    await web.handle(request, response, new URL(`https://x${path}?k=${encodeURIComponent(token)}`));
+    return { status, body: JSON.parse(text) };
+  };
+  const claimed = await call("/api/local-gpu/claim");
+  assert.equal(claimed.body.job.id, job.id);
+  assert.equal(claimed.body.job.prompt, "heeler frisbee");
+  let status = 0; let text = "";
+  const request = (async function* () { yield Buffer.alloc(5000, 1); })();
+  request.method = "POST"; request.headers = { "content-type": "video/mp4" };
+  const response = {
+    setHeader() {}, end(chunk) { text = String(chunk ?? ""); },
+    set statusCode(value) { status = value; }, get statusCode() { return status; },
+  };
+  await web.handle(request, response,
+    new URL(`https://x/api/local-gpu/complete?k=${encodeURIComponent(token)}&job=${job.id}`));
+  assert.equal(status, 200, text);
+  const saved = normalizePrivateDmState(store.read());
+  assert.equal(saved.localJobs[0].status, "done");
+  assert.equal(saved.gallery[0].kind, "video");
+  assert.equal(saved.gallery[0].provider, "local-gpu/wan2.1-browser");
+  assert.equal(posts.length, 1);
+});

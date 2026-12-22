@@ -12,8 +12,9 @@ import type { SpmtClient } from "@spmt/sdk";
 import { resolveProviderIdentity } from "@spmt/sdk/provider-identity";
 import {
   applyGifToEmbed, archiveDmGalleryItem, attachControls, buildPersonaEmbed, buildControlField, chunkEmbedText,
-  dmGalleryUrl, generateDmImage, generateWanMimic, generateWanVideo,
-  parseImgCommand, parseMimicCommand, parseVidCommand, privateWanSpace, wanQuotaNote, WanVideoError,
+  dmGalleryUrl, enqueueLocalGpuJob, generateDmImage, generateWanMimic, generateWanVideo,
+  localGpuWorkerUrl, parseImgCommand, parseLocalCommand, parseMimicCommand, parseVidCommand,
+  privateWanSpace, wanQuotaNote, WanVideoError,
   synthesizeDmVoice, deleteDiscordMessage, patchEmbedMessage,
   devStoreRotationPersistence, discordRest, dmFooterLabel, DmLaneRotation,
   DmLaneUnavailableError, fetchGifAttachmentUrl, loadPrivateDmDevStore, resolveShownGif,
@@ -782,10 +783,14 @@ export class DiscordDmAdultModeAssistant {
     return this.state;
   }
 
-  private async persistState(): Promise<void> {
-    if (!this.state) return;
+  private async persistState(): Promise<boolean> {
+    if (!this.state) return false;
     const store = await this.store();
-    if (!store) return;
+    if (!store) return false;
+    // One retry: a single Discord blip during save used to lose a
+    // just-archived GIF/selection silently while the reply said
+    // "saved" (MT 2026-12-22 gallery items vanishing).
+    for (let attempt = 0; attempt < 2; attempt++) {
     try {
       // Merge over the fresh persisted record: fields this process
       // changed since its last load win, everything else (adult toggle,
@@ -813,9 +818,13 @@ export class DiscordDmAdultModeAssistant {
       }
       await savePrivateDmState(store, this.state, this.scope());
       this.stateSnapshot = JSON.stringify(this.state);
+      return true;
     } catch (error) {
-      console.error("[discord-dm] dev-store state save failed:", error instanceof Error ? error.message : "unknown error");
+      console.error(`[discord-dm] dev-store state save failed (attempt ${attempt + 1}):`, error instanceof Error ? error.message : "unknown error");
+      if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, 1500));
     }
+    }
+    return false;
   }
 
   private laneChain(): DmChainConfig {
@@ -917,6 +926,7 @@ export class DiscordDmAdultModeAssistant {
         + "• `!img <description>` — generate an image (saved to your private gallery). `!img` alone — gallery link (browse / set shown GIF / delete).\n"
         + "• `!vid <description>` — generate a still, then animate it into a real ~4s Wan video. Or attach an image + `!vid <motion>` to animate your image.\n"
         + "• `!mimic` + attach BOTH an image (who) and a video (the motion) in one message — the image performs that motion.\n"
+        + "• `!local <description>` — queue video for YOUR PC GPU (browser worker, no quota). Open the signed link I reply with, press Start DM worker, clip posts back here + gallery.\n"
         + "• Send any video/GIF alone — I convert + save it as your shown GIF (no looking, just saving).\n"
         + "• `adult on` / `adult off` (or 🔞/🔒 on a reply) — adult lane with isolated memory; adult images/video stay private-only.\n"
         + "• `voice on` / `voice off` (or 🔊/🔇) — every reply also spoken as a voice note.\n"
@@ -937,6 +947,11 @@ export class DiscordDmAdultModeAssistant {
     const mimicCommand = parseMimicCommand(message.text);
     if (mimicCommand) {
       await this.handleWanCommand(message, { kind: "mimic", prompt: mimicCommand.prompt }, enabled);
+      return;
+    }
+    const localCommand = parseLocalCommand(message.text);
+    if (localCommand) {
+      await this.handleLocalCommand(message, localCommand.prompt, enabled);
       return;
     }
     const voiceAction = voiceModeCommand(message.text);
@@ -1092,6 +1107,46 @@ export class DiscordDmAdultModeAssistant {
    * URL (generated images + archived GIFs, Set GIF, slideshow). Adult
    * Mode images are AI-Horde-only inside generateDmImage.
    */
+  /**
+   * !local (MT 2026-12-22): queue Wan text-to-video for MT's own PC
+   * browser worker. The reply carries the signed worker link (existing
+   * capability family, no new token); the page polls the queue,
+   * renders on his GPU, and the clip posts back here + gallery.
+   * Adult Mode prompts render only on MT's machine.
+   */
+  private async handleLocalCommand(message: DmMessage, prompt: string, adultMode: boolean): Promise<void> {
+    const secret = resolvePrivateDmControlSecret() || this.botToken() || "";
+    const baseUrl = this.options.controlBaseUrl ?? privateDmControlBaseUrl();
+    if (!secret) {
+      await this.reply(message, "🎬 Local GPU queue isn't available on this node yet (no control secret provisioned).");
+      return;
+    }
+    const workerLink = localGpuWorkerUrl(baseUrl, message.channelId, secret);
+    if (!prompt) {
+      await this.reply(message,
+        "🎬 **Local GPU worker** — open this on your PC (Chrome/Edge), press **Start DM worker**, keep the tab open:\n"
+        + `${workerLink}\n\nThen send \`!local <description>\` here and the clip renders on your GPU (no ZeroGPU quota) and posts back to this DM + gallery. Keep the link private — it is the worker key.`);
+      return;
+    }
+    const state = await this.loadState().catch(() => undefined);
+    if (!state) {
+      await this.reply(message, "🎬 Local GPU queue store isn't available right now, so that job wasn't queued.");
+      return;
+    }
+    const { jobs, job } = enqueueLocalGpuJob(state.localJobs, {
+      prompt, channelId: message.channelId, adultMode,
+    });
+    this.state = { ...state, localJobs: jobs };
+    const persisted = await this.persistState();
+    const queued = jobs.filter((entry) => entry.status === "queued" || entry.status === "claimed").length;
+    await this.reply(message, persisted
+      ? `🎬 Queued for your PC GPU (${queued} in line): ${prompt.slice(0, 300)}\n`
+        + `Worker page (keep open on PC, press Start DM worker if it isn't running):\n${workerLink}\n`
+        + "The clip posts back here + your gallery when it renders. No quota spent."
+      : "🎬 That local job didn't save to the queue store — send it again in a moment.");
+    console.info(`[local-gpu] job queued id=${job.id} adult=${adultMode} persisted=${persisted}`);
+  }
+
   private async handleImgCommand(message: DmMessage, prompt: string, adultMode: boolean): Promise<void> {
     const galleryLink = this.galleryLinkFor(message);
     if (!prompt) {

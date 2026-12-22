@@ -47,8 +47,26 @@ export interface PrivateDmControlPayload {
   g?: string; // special-GIF message id, when known
 }
 
+/** One !local job: DM prompt queued for MT's browser GPU worker page.
+ *  The page polls with the existing signed capability link (same secret
+ *  family as gallery/control tokens) — no new token or secret name. */
+export interface LocalGpuJob {
+  id: string;
+  prompt: string;
+  status: "queued" | "claimed" | "done" | "failed";
+  createdAt: number;
+  claimedAt?: number;
+  channelId: string;
+  adultMode?: boolean;
+}
+
 export interface PrivateDmState {
   lastKnownId?: string;
+  /** Last gallery recovery-scan time (epoch ms): throttles the scan so
+   *  every gallery refresh does not re-page 500 DM messages and burn
+   *  Discord rate-limit buckets (MT 2026-12-22 couldn't-load cards). */
+  galleryScanAt?: number;
+  localJobs?: LocalGpuJob[];
   /** !img gallery index (generated images + archived GIFs); see dm-image-gallery.ts. */
   gallery?: import("./dm-image-gallery.js").DmGalleryItem[];
   /** Tombstones: messageIds deleted from the gallery. Union merges
@@ -292,6 +310,29 @@ export function normalizePrivateDmState(value: unknown): PrivateDmState {
   const id = (item: unknown) => typeof item === "string" && /^\d{5,30}$/.test(item) ? item : undefined;
   const state: PrivateDmState = { gifEnabled: record.gifEnabled === true, adultMode: record.adultMode === true, voiceEnabled: record.voiceEnabled === true };
   const lastKnownId = id(record.lastKnownId); if (lastKnownId) state.lastKnownId = lastKnownId;
+  if (typeof record.galleryScanAt === "number" && Number.isFinite(record.galleryScanAt)) {
+    state.galleryScanAt = record.galleryScanAt;
+  }
+  if (Array.isArray(record.localJobs)) {
+    const jobs: LocalGpuJob[] = [];
+    for (const raw of record.localJobs) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+      const job = raw as Record<string, unknown>;
+      if (typeof job.id !== "string" || !/^[\w-]{1,80}$/.test(job.id)) continue;
+      if (typeof job.prompt !== "string" || !job.prompt) continue;
+      if (job.status !== "queued" && job.status !== "claimed" && job.status !== "done" && job.status !== "failed") continue;
+      if (typeof job.channelId !== "string" || !/^\d{5,30}$/.test(job.channelId)) continue;
+      jobs.push({
+        id: job.id, prompt: job.prompt.slice(0, 2000), status: job.status,
+        createdAt: typeof job.createdAt === "number" ? job.createdAt : 0,
+        ...(typeof job.claimedAt === "number" ? { claimedAt: job.claimedAt } : {}),
+        channelId: job.channelId,
+        ...(job.adultMode === true ? { adultMode: true } : {}),
+      });
+      if (jobs.length >= 20) break;
+    }
+    if (jobs.length) state.localJobs = jobs;
+  }
   const gifMessageId = id(record.gifMessageId); if (gifMessageId) state.gifMessageId = gifMessageId;
   const gifChannelId = id(record.gifChannelId);
   // "00000" is the public-gallery sentinel, never a real channel: a
@@ -372,6 +413,28 @@ export function mergeGalleryInto(primary: PrivateDmState, other: PrivateDmState)
     gallery.push(item);
     if (gallery.length >= 60) break;
   }
+  // Newest first, always: union order alone put a just-archived item
+  // AFTER every stale-primary entry, so new GIFs sank below a page of
+  // old cards and looked lost (MT 2026-12-22). createdAt desc, then
+  // Discord message id desc (snowflakes are time-ordered).
+  gallery.sort((a, b) => {
+    const byTime = Date.parse(b.createdAt) - Date.parse(a.createdAt);
+    if (byTime) return byTime;
+    return BigInt(b.messageId) > BigInt(a.messageId) ? 1 : -1;
+  });
+  // Local-GPU jobs union by id, furthest-along status wins, so a web
+  // claim/complete and a gateway enqueue can never clobber each other.
+  const jobRank = { queued: 0, claimed: 1, done: 2, failed: 2 } as const;
+  const jobsById = new Map<string, LocalGpuJob>();
+  for (const job of [...(primary.localJobs ?? []), ...(other.localJobs ?? [])]) {
+    const kept = jobsById.get(job.id);
+    if (!kept || jobRank[job.status] > jobRank[kept.status]
+      || (jobRank[job.status] === jobRank[kept.status] && (job.claimedAt ?? 0) > (kept.claimedAt ?? 0))) {
+      jobsById.set(job.id, job);
+    }
+  }
+  const localJobs = [...jobsById.values()]
+    .sort((a, b) => b.createdAt - a.createdAt).slice(0, 20);
   const pendingSeen = new Set<string>();
   const pendingDeletes = [...(primary.pendingDeletes ?? []), ...(other.pendingDeletes ?? [])]
     .filter((entry) => {
@@ -387,6 +450,8 @@ export function mergeGalleryInto(primary: PrivateDmState, other: PrivateDmState)
   };
   if (gallery.length) merged.gallery = gallery;
   else delete merged.gallery;
+  if (localJobs.length) merged.localJobs = localJobs;
+  else delete merged.localJobs;
   return merged;
 }
 
@@ -438,6 +503,51 @@ export async function savePrivateDmState(store: DevStoreLike, state: PrivateDmSt
   else store.save(key, value);
 }
 
+/**
+ * Patch-save: apply ONLY the named fields onto the freshest record,
+ * then read back and return what actually persisted. Whole-record
+ * saves from a stale snapshot are how a gallery Set-GIF selection got
+ * overwritten by a concurrent gateway persist (MT 2026-12-22:
+ * "selections don't stick"). Explicit `undefined` deletes the field.
+ */
+export async function savePrivateDmStatePatch(
+  store: DevStoreLike,
+  patch: Partial<PrivateDmState>,
+  scope: DiscordEmbedScope = "private",
+): Promise<PrivateDmState> {
+  const fresh = await loadPrivateDmState(store, scope);
+  const next: PrivateDmState = { ...fresh };
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined) delete (next as Record<string, unknown>)[key];
+    else (next as Record<string, unknown>)[key] = value;
+  }
+  const merged = mergeGalleryInto(next, fresh);
+  // mergeGalleryInto keeps primary scalars, but a patch that cleared
+  // the GIF slot must stay cleared even though fresh still has it.
+  for (const key of ["gifMessageId", "gifUrl", "gifChannelId"] as const) {
+    if (key in patch && patch[key] === undefined) delete merged[key];
+  }
+  const value = { ...merged, updatedAt: new Date().toISOString() };
+  const key = discordEmbedStateKey(scope);
+  if (store.saveNow) await store.saveNow(key, value);
+  else store.save(key, value);
+  return loadPrivateDmState(store, scope).catch(() => merged);
+}
+
+/** Discord CDN URLs are signed with an `ex` hex expiry. A stored URL
+ *  with time left is served as-is — re-fetching every gallery item on
+ *  every page load burned Discord rate-limit buckets until most cards
+ *  429'd into "couldn't load" placeholders (MT 2026-12-22). */
+export function cdnUrlFresh(url: string | undefined, nowMs: number = Date.now()): boolean {
+  if (!url || !url.startsWith("https://")) return false;
+  try {
+    const ex = new URL(url).searchParams.get("ex");
+    if (!ex) return true; // unsigned CDN/proxy URL: no expiry to check
+    const expiryMs = Number.parseInt(ex, 16) * 1000;
+    return Number.isFinite(expiryMs) && expiryMs > nowMs + 10 * 60_000;
+  } catch { return false; }
+}
+
 export interface DiscordRestResult { status: number; body: unknown }
 
 /** Bounded Discord REST call: honors 429 retry_after, never logs tokens. */
@@ -480,6 +590,27 @@ function recordOf(value: unknown): Record<string, unknown> | undefined {
     ? value as Record<string, unknown> : undefined;
 }
 
+/** Fresh attachment URL + HTTP status, so callers can tell a deleted
+ *  message (404, gone for good) from Discord rate-limiting (429) or a
+ *  transient failure — the old status-blind fetch rendered all three
+ *  as the same "couldn't load, may have been deleted" card. */
+export async function fetchAttachmentUrlResult(
+  token: string,
+  channelId: string,
+  messageId: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ url?: string; status: number }> {
+  const result = await discordRest(token, "GET", `/channels/${channelId}/messages/${messageId}`, undefined, fetchImpl);
+  if (result.status !== 200) return { status: result.status };
+  const attachments = recordOf(result.body)?.attachments;
+  if (!Array.isArray(attachments)) return { status: 200 };
+  for (const item of attachments) {
+    const url = recordOf(item)?.url;
+    if (typeof url === "string" && url.startsWith("https://")) return { url, status: 200 };
+  }
+  return { status: 200 };
+}
+
 /** Fresh attachment URL for the stored special-GIF message, if any. */
 export async function fetchGifAttachmentUrl(
   token: string,
@@ -487,15 +618,7 @@ export async function fetchGifAttachmentUrl(
   gifMessageId: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<string | undefined> {
-  const result = await discordRest(token, "GET", `/channels/${channelId}/messages/${gifMessageId}`, undefined, fetchImpl);
-  if (result.status !== 200) return undefined;
-  const attachments = recordOf(result.body)?.attachments;
-  if (!Array.isArray(attachments)) return undefined;
-  for (const item of attachments) {
-    const url = recordOf(item)?.url;
-    if (typeof url === "string" && url.startsWith("https://")) return url;
-  }
-  return undefined;
+  return (await fetchAttachmentUrlResult(token, channelId, gifMessageId, fetchImpl)).url;
 }
 
 export interface ResolvedShownGif { url: string; messageId: string; channelId: string }
@@ -516,27 +639,59 @@ export async function resolveShownGif(
   fallbackChannelId: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<ResolvedShownGif | undefined> {
-  const candidates: Array<{ channelId: string; messageId: string }> = [];
+  // The SELECTED slot wins without any Discord call when its stored
+  // CDN URL is still fresh. The old fetch-first order meant a 429 on
+  // the slot silently fell through to the newest archived GIF, so the
+  // reply showed a different GIF than MT picked — "selection doesn't
+  // stick" (2026-12-22) even though the slot itself was saved right.
+  if (state.gifMessageId && cdnUrlFresh(state.gifUrl)) {
+    return { url: state.gifUrl!, messageId: state.gifMessageId, channelId: state.gifChannelId ?? fallbackChannelId };
+  }
+  const slotItem = (state.gallery ?? []).find((item) => item.messageId === state.gifMessageId);
+  if (state.gifMessageId && slotItem && cdnUrlFresh(slotItem.url)) {
+    return { url: slotItem.url!, messageId: state.gifMessageId, channelId: slotItem.channelId ?? state.gifChannelId ?? fallbackChannelId };
+  }
+  const candidates: Array<{ channelId: string; messageId: string; isSlot: boolean }> = [];
   const seen = new Set<string>();
-  const add = (channelId: string | undefined, messageId: string | undefined) => {
+  const add = (channelId: string | undefined, messageId: string | undefined, isSlot = false) => {
     if (!channelId || !messageId || channelId === "00000") return;
     const key = `${channelId}/${messageId}`;
     if (seen.has(key)) return;
     seen.add(key);
-    candidates.push({ channelId, messageId });
+    candidates.push({ channelId, messageId, isSlot });
   };
-  add(state.gifChannelId, state.gifMessageId);
-  add(fallbackChannelId, state.gifMessageId);
+  add(state.gifChannelId, state.gifMessageId, true);
+  add(fallbackChannelId, state.gifMessageId, true);
   for (const item of state.gallery ?? []) {
     if (item.kind !== "gif") continue;
     if ((state.galleryDeleted ?? []).includes(item.messageId)) continue;
+    if (item.messageId === state.gifMessageId) continue;
+    // Archived GIF with a fresh stored URL needs no fetch either.
+    if (cdnUrlFresh(item.url)) {
+      candidates.push({ channelId: item.channelId ?? fallbackChannelId, messageId: item.messageId, isSlot: false });
+      seen.add(`${item.channelId ?? fallbackChannelId}/${item.messageId}`);
+      continue;
+    }
     add(item.channelId ?? fallbackChannelId, item.messageId);
     add(fallbackChannelId, item.messageId);
   }
+  const freshByMessage = new Map((state.gallery ?? [])
+    .filter((item) => cdnUrlFresh(item.url)).map((item) => [item.messageId, item.url!]));
+  let slotTransient = false;
   for (const candidate of candidates) {
-    const url = await fetchGifAttachmentUrl(token, candidate.channelId, candidate.messageId, fetchImpl)
-      .catch(() => undefined);
-    if (url) return { url, ...candidate };
+    const stored = freshByMessage.get(candidate.messageId);
+    if (stored && !candidate.isSlot) return { url: stored, channelId: candidate.channelId, messageId: candidate.messageId };
+    const result = await fetchAttachmentUrlResult(token, candidate.channelId, candidate.messageId, fetchImpl)
+      .catch(() => ({ status: 0 }));
+    if (result.url) return { url: result.url, channelId: candidate.channelId, messageId: candidate.messageId };
+    if (candidate.isSlot && result.status !== 404) slotTransient = true;
+    // Slot definitively gone (404 in both channels): fall through to
+    // archived GIFs. Slot merely rate-limited/unreachable: do NOT
+    // hijack the reply with a different GIF — serve the stored URL
+    // (Discord CDN often still answers past the signed expiry).
+    if (candidate.isSlot && slotTransient && state.gifUrl && state.gifMessageId) {
+      return { url: state.gifUrl, messageId: state.gifMessageId, channelId: state.gifChannelId ?? fallbackChannelId };
+    }
   }
   if (state.gifUrl && state.gifMessageId) {
     const alive = await fetchImpl(state.gifUrl, { method: "HEAD", signal: AbortSignal.timeout(10_000) })

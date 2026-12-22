@@ -31,7 +31,11 @@ button:disabled{opacity:.45;cursor:wait}video{width:100%;border-radius:14px;back
 <p><a id="download" hidden download="spacemountain-local-wan.mp4">Download MP4</a></p>
 <pre id="log"></pre>
 </section>
-<section><h2>What this proves</h2><p>Browser lane is text-to-video only. Image-to-video and motion-mimic belong to the local ComfyUI worker package. Nothing generated here uploads anywhere.</p></section>
+<section><h2>📩 DM worker</h2>
+<p>Opened from a signed <code>!local</code> DM link, this tab becomes the worker: it polls your DM queue, renders each prompt on this GPU, and posts the clip back to your DM + gallery. No token to paste — the link itself is the capability, so keep it private. Manual Generate above never uploads; worker mode uploads only finished DM jobs.</p>
+<p><button id="worker">▶ Start DM worker</button> <span id="worker-status">Worker off.</span></p>
+</section>
+<section><h2>What this proves</h2><p>Browser lane is text-to-video only. Image-to-video and motion-mimic belong to the local ComfyUI worker package.</p></section>
 </main>
 <script type="module">
 const $=id=>document.getElementById(id), logEl=$('log'), statusEl=$('status');
@@ -50,29 +54,78 @@ $('check').onclick=async()=>{try{
   setStatus(result.ok?'GPU check passed. Generate when ready — first run downloads ~6.7 GB.':'GPU check failed: '+(result.reason||'unknown'),result.ok?'ok':'warn');
 }catch(e){log('ERROR',e.stack||e.message);setStatus(e.message,'warn')}};
 $('cancel').onclick=()=>controller?.abort();
+async function generateBlob(promptText){
+  controller=new AbortController();
+  const {Generator,WanPipeline,export_to_video}=await loadLib();
+  if(!pipe){
+    setStatus('Loading Wan 2.1 — first run downloads ~6.7 GB…');
+    pipe=await WanPipeline.from_pretrained(MODEL,{progress_callback:p=>log('load',p)});
+    if($('offload').checked&&pipe.enable_model_cpu_offload){pipe.enable_model_cpu_offload();log('CPU offload enabled')}
+  }
+  const causvid=$('causvid').checked;
+  if(causvid&&!pipe.__causvid){await pipe.load_lora_weights('Kijai/WanVideo_comfy');pipe.__causvid=true;log('CausVid loaded (non-commercial)')}
+  const [width,height]=$('size').value.split('x').map(Number);
+  const steps=causvid?4:Number($('steps').value);
+  setStatus('Generating on your GPU… keep this tab open.');
+  const {frames}=await pipe({prompt:promptText,height,width,num_frames:Number($('frames').value),num_inference_steps:steps,guidance_scale:causvid?1:5,generator:new Generator().manual_seed(Number($('seed').value)||0),signal:controller.signal,progress_callback:p=>log('generate',p)});
+  return export_to_video(frames[0],undefined,16);
+}
 $('run').onclick=async()=>{
-  $('run').disabled=true;$('cancel').disabled=false;controller=new AbortController();
+  $('run').disabled=true;$('cancel').disabled=false;
   const started=performance.now();
   try{
-    const {Generator,WanPipeline,export_to_video}=await loadLib();
-    if(!pipe){
-      setStatus('Loading Wan 2.1 — first run downloads ~6.7 GB…');
-      pipe=await WanPipeline.from_pretrained(MODEL,{progress_callback:p=>log('load',p)});
-      if($('offload').checked&&pipe.enable_model_cpu_offload){pipe.enable_model_cpu_offload();log('CPU offload enabled')}
-    }
-    const causvid=$('causvid').checked;
-    if(causvid&&!pipe.__causvid){await pipe.load_lora_weights('Kijai/WanVideo_comfy');pipe.__causvid=true;log('CausVid loaded (non-commercial)')}
-    const [width,height]=$('size').value.split('x').map(Number);
-    const steps=causvid?4:Number($('steps').value);
-    setStatus('Generating on your GPU… keep this tab open.');
-    const {frames}=await pipe({prompt:$('prompt').value,height,width,num_frames:Number($('frames').value),num_inference_steps:steps,guidance_scale:causvid?1:5,generator:new Generator().manual_seed(Number($('seed').value)||0),signal:controller.signal,progress_callback:p=>log('generate',p)});
-    const blob=await export_to_video(frames[0],undefined,16);
+    const blob=await generateBlob($('prompt').value);
     const url=URL.createObjectURL(blob);$('video').src=url;const d=$('download');d.href=url;d.hidden=false;
     const secs=((performance.now()-started)/1000).toFixed(1);log('done seconds',secs,'bytes',blob.size);
     setStatus('Done in '+secs+'s — generated locally.','ok');
   }catch(e){log('ERROR',e.stack||e.message);setStatus(e.name==='AbortError'?'Cancelled.':e.message,'warn')}
   finally{$('run').disabled=false;$('cancel').disabled=true}
 };
+// DM worker: poll the signed queue, render, upload, repeat. The ?k=
+// capability comes from the !local DM link — nothing to paste.
+const workerKey=new URLSearchParams(location.search).get('k')||'';
+let workerOn=false;
+function setWorker(s){$('worker-status').textContent=s}
+async function workerLoop(){
+  while(workerOn){
+    try{
+      const claim=await fetch('/api/local-gpu/claim?k='+encodeURIComponent(workerKey),{method:'POST'});
+      const data=await claim.json().catch(()=>({}));
+      if(!claim.ok)throw new Error(data.error||('claim HTTP '+claim.status));
+      if(!data.job){setWorker('Worker on — waiting for !local jobs from your DM…');await new Promise(r=>setTimeout(r,5000));continue}
+      const job=data.job;
+      setWorker('Rendering DM job: '+job.prompt.slice(0,120));
+      log('worker job',job.id,job.prompt);
+      $('prompt').value=job.prompt;
+      try{
+        const blob=await generateBlob(job.prompt);
+        const url=URL.createObjectURL(blob);$('video').src=url;
+        setWorker('Uploading clip to your DM…');
+        const done=await fetch('/api/local-gpu/complete?k='+encodeURIComponent(workerKey)+'&job='+encodeURIComponent(job.id),{method:'POST',headers:{'content-type':blob.type||'video/mp4'},body:blob});
+        const doneData=await done.json().catch(()=>({}));
+        if(!done.ok)throw new Error(doneData.error||('complete HTTP '+done.status));
+        setWorker('Posted to DM + gallery. Waiting for next job…');
+        log('worker done',job.id,'bytes',blob.size);
+      }catch(e){
+        log('worker ERROR',e.stack||e.message);
+        await fetch('/api/local-gpu/fail?k='+encodeURIComponent(workerKey)+'&job='+encodeURIComponent(job.id),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({reason:String(e.message||e).slice(0,200)})}).catch(()=>{});
+        setWorker('Job failed (DM notified): '+e.message);
+        await new Promise(r=>setTimeout(r,5000));
+      }
+    }catch(e){
+      log('worker poll ERROR',e.message);setWorker('Worker poll error: '+e.message+' — retrying…');
+      await new Promise(r=>setTimeout(r,10000));
+    }
+  }
+  setWorker('Worker off.');
+}
+$('worker').onclick=()=>{
+  if(!workerKey){setWorker('No signed link — send !local <prompt> in your DM and open the link Athena replies with.');return}
+  workerOn=!workerOn;
+  $('worker').textContent=workerOn?'⏸ Stop DM worker':'▶ Start DM worker';
+  if(workerOn)workerLoop();
+};
+if(workerKey)setWorker('Signed DM link detected — press Start DM worker.');
 log('Ready. Check GPU first; no model downloads until Generate.');
 </script></body></html>
 `;
