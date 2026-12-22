@@ -4,7 +4,7 @@ name: ApolloStation fast folder deploy (prebuilt)
 # Hostless as a source upload, so Hostless skips npm ci + tsc entirely.
 # The archive carries a hostless.yaml whose build command is a no-op.
 # Requires HOSTLESS_NODE1_TOKEN / HOSTLESS_NODE2_TOKEN Actions secrets
-# (API keys with deployments:write, one per Hostless account/project).
+# (API keys with deployments:read + deployments:write, one per Hostless account/project).
 
 on:
   workflow_dispatch:
@@ -164,14 +164,14 @@ jobs:
           fi
           deployment_status=""
           for i in $(seq 1 30); do
-            status_response=$(curl --fail-with-body -sS \
+            status_response=$(curl --fail-with-body -sS --connect-timeout 5 --max-time 10 --retry 3 --retry-delay 2 --retry-max-time 15 \
               -H "Authorization: Bearer $HOSTLESS_TOKEN" \
               "https://api.hostless.cloud/v1/apps/${{ matrix.app }}/deployments/$deployment_id")
             deployment_status=$(printf '%s' "$status_response" | node -e 'let data="";process.stdin.on("data",chunk=>data+=chunk).on("end",()=>{try{const value=JSON.parse(data);process.stdout.write(value.deployment?.status || value.status || "")}catch{process.exit(2)}})')
             echo "deployment $deployment_id status: $deployment_status"
             if [ "$deployment_status" = "DEPLOYMENT_SUCCESSFUL" ]; then break; fi
             case "$deployment_status" in
-              DEPLOYMENT_FAILED|DEPLOYMENT_CANCELLED|DEPLOYMENT_SUPERSEDED|DEPLOYMENT_ERROR|DEPLOYMENT_TIMED_OUT)
+              DEPLOYMENT_FAILED|DEPLOYMENT_CANCELLED|DEPLOYMENT_SUPERSEDED|DEPLOYMENT_ERROR|DEPLOYMENT_TIMED_OUT|BUILD_FAILED|BUILD_ERROR|BUILD_CANCELLED|BUILD_TIMED_OUT|VALIDATE_HOSTLESS_FILE_FAILED)
                 echo "::error::Hostless deployment ended in $deployment_status"
                 exit 1
                 ;;
