@@ -213,11 +213,11 @@ import {
 } from "../apps/streamweaver/dist/local-gpu-queue.js";
 import { wanSpaceError, wanSpaceErrorDetail } from "../apps/streamweaver/dist/dm-wan-video.js";
 
-test("!vid routing: local first when worker online, HF otherwise, image/mimic/public stay HF", () => {
+test("!vid routing: local first when worker online, server GIF otherwise, mimic stays HF", () => {
   const base = { scope: "private", kind: "vid", hasImage: false, hasPrompt: true, workerOnline: true, hfConfigured: true };
   assert.equal(decideVidRoute(base), "local-first");
-  assert.equal(decideVidRoute({ ...base, workerOnline: false }), "hf");
-  assert.equal(decideVidRoute({ ...base, workerOnline: false, hfConfigured: false }), "local-queue");
+  assert.equal(decideVidRoute({ ...base, workerOnline: false }), "server-gif");
+  assert.equal(decideVidRoute({ ...base, workerOnline: false, hfConfigured: false }), "server-gif");
   assert.equal(decideVidRoute({ ...base, hasImage: true }), "hf");
   assert.equal(decideVidRoute({ ...base, kind: "mimic" }), "hf");
   assert.equal(decideVidRoute({ ...base, scope: "public" }), "hf");

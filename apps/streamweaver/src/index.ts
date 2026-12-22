@@ -76,6 +76,7 @@ export * from "./private-dm-controls.js";
 export * from "./dm-lane-router.js";
 export * from "./dm-image-gallery.js";
 export * from "./dm-wan-video.js";
+export * from "./dm-gif-lane.js";
 export * from "./local-gpu-test-page.js";
 export * from "./local-gpu-queue.js";
 export * from "./dm-voice.js";
