@@ -343,7 +343,10 @@ export async function listGuildChannels(client, guildId, cutoffMs, deadlineMs) {
     MESSAGE_CHANNEL_TYPES.has(channel.type) || THREAD_TYPES.has(channel.type));
 }
 
-async function deleteSafe(client, safe, { nowMs, maxDeletes, deadlineMs }) {
+export async function deleteSafe(client, safe, {
+  nowMs, maxDeletes, deadlineMs, channelMeta = new Map(),
+  oldSleepMs = 1500, fallbackSleepMs = 500,
+}) {
   const byChannel = new Map();
   for (const item of safe.slice(0, maxDeletes)) {
     if (!byChannel.has(item.channelId)) byChannel.set(item.channelId, []);
@@ -352,44 +355,87 @@ async function deleteSafe(client, safe, { nowMs, maxDeletes, deadlineMs }) {
   let deleted = 0;
   let failed = 0;
   let bulkBatches = 0;
+  const failedByChannel = {};
+  const failureStatuses = {};
+  const noteFailure = (channelId, status) => {
+    failed++;
+    failedByChannel[channelId] = (failedByChannel[channelId] ?? 0) + 1;
+    failureStatuses[status] = (failureStatuses[status] ?? 0) + 1;
+  };
   const bulkCutoff = nowMs - BULK_DELETE_MAX_AGE_MS + 3600_000; // 1h safety margin
   for (const [channelId, items] of byChannel) {
-    const recent = items.filter((item) => item.at > bulkCutoff);
-    const old = items.filter((item) => item.at <= bulkCutoff);
-    for (let i = 0; i < recent.length; i += 100) {
-      if (Date.now() > deadlineMs) return { deleted, failed, bulkBatches, incomplete: true };
-      const chunk = recent.slice(i, i + 100);
-      if (chunk.length === 1) {
-        const res = await client.request(
-          "DELETE", `/channels/${channelId}/messages/${chunk[0].messageId}`);
-        if (res.status === 204 || res.status === 404) deleted++; else failed++;
-        continue;
-      }
-      bulkBatches++;
-      const res = await client.request(
-        "POST", `/channels/${channelId}/messages/bulk-delete`,
-        { messages: chunk.map((item) => item.messageId) });
-      if (res.status === 204) deleted += chunk.length;
-      else {
-        // Fall back to single deletes for this chunk only.
-        for (const item of chunk) {
-          const single = await client.request(
-            "DELETE", `/channels/${channelId}/messages/${item.messageId}`);
-          if (single.status === 204 || single.status === 404) deleted++; else failed++;
-          await sleep(500);
+    // Archived threads are read-only: Discord refuses deletes in
+    // them (the 2026-12-22 all-bot run left 30 bot messages in two
+    // archived threads for exactly this reason). Unarchive a thread
+    // only for the delete, then restore its archived/locked state.
+    let restoreThread = null;
+    if (THREAD_TYPES.has(channelMeta.get(channelId)?.type)) {
+      const info = await client.request("GET", `/channels/${channelId}`);
+      const meta = info.body?.thread_metadata;
+      if (info.status === 200 && meta && (meta.archived === true || meta.locked === true)) {
+        const opened = await client.request("PATCH", `/channels/${channelId}`,
+          { archived: false, locked: false });
+        if (opened.status === 200) {
+          restoreThread = { archived: meta.archived === true, locked: meta.locked === true };
         }
       }
     }
-    for (const item of old) {
-      if (Date.now() > deadlineMs) return { deleted, failed, bulkBatches, incomplete: true };
-      const res = await client.request(
-        "DELETE", `/channels/${channelId}/messages/${item.messageId}`);
-      if (res.status === 204 || res.status === 404) deleted++; else failed++;
-      // Old deletes share a stricter bucket; stay under it.
-      await sleep(1500);
+    try {
+      const recent = items.filter((item) => item.at > bulkCutoff);
+      const old = items.filter((item) => item.at <= bulkCutoff);
+      for (let i = 0; i < recent.length; i += 100) {
+        if (Date.now() > deadlineMs) {
+          return { deleted, failed, bulkBatches, failedByChannel, failureStatuses, incomplete: true };
+        }
+        const chunk = recent.slice(i, i + 100);
+        if (chunk.length === 1) {
+          const res = await client.request(
+            "DELETE", `/channels/${channelId}/messages/${chunk[0].messageId}`);
+          if (res.status === 204 || res.status === 404) deleted++;
+          else noteFailure(channelId, res.status);
+          continue;
+        }
+        bulkBatches++;
+        const res = await client.request(
+          "POST", `/channels/${channelId}/messages/bulk-delete`,
+          { messages: chunk.map((item) => item.messageId) });
+        if (res.status === 204) deleted += chunk.length;
+        else {
+          // Fall back to single deletes for this chunk only.
+          for (const item of chunk) {
+            const single = await client.request(
+              "DELETE", `/channels/${channelId}/messages/${item.messageId}`);
+            if (single.status === 204 || single.status === 404) deleted++;
+            else noteFailure(channelId, single.status);
+            await sleep(fallbackSleepMs);
+          }
+        }
+      }
+      for (const item of old) {
+        if (Date.now() > deadlineMs) {
+          return { deleted, failed, bulkBatches, failedByChannel, failureStatuses, incomplete: true };
+        }
+        const res = await client.request(
+          "DELETE", `/channels/${channelId}/messages/${item.messageId}`);
+        if (res.status === 204 || res.status === 404) deleted++;
+        else noteFailure(channelId, res.status);
+        // Old deletes share a stricter bucket; stay under it.
+        await sleep(oldSleepMs);
+      }
+    } finally {
+      if (restoreThread) {
+        // Re-locking requires archived first in one patch is not
+        // accepted everywhere; restore archived, then locked.
+        await client.request("PATCH", `/channels/${channelId}`,
+          { archived: restoreThread.archived });
+        if (restoreThread.locked) {
+          await client.request("PATCH", `/channels/${channelId}`,
+            { archived: true, locked: true });
+        }
+      }
     }
   }
-  return { deleted, failed, bulkBatches, incomplete: false };
+  return { deleted, failed, bulkBatches, failedByChannel, failureStatuses, incomplete: false };
 }
 
 function argValue(name, fallback) {
@@ -516,7 +562,10 @@ async function main() {
       process.exitCode = 2;
     } else {
       console.log(`deleting up to ${Math.min(maxDeletes, safe.length)} messages scope=${scope}...`);
-      deletion = await deleteSafe(client, safe, { nowMs, maxDeletes, deadlineMs });
+      deletion = await deleteSafe(client, safe, {
+        nowMs, maxDeletes, deadlineMs,
+        channelMeta: new Map(results.map((stats) => [stats.channelId, stats])),
+      });
       console.log(`deleted=${deletion.deleted} failed=${deletion.failed} bulkBatches=${deletion.bulkBatches} incomplete=${deletion.incomplete}`);
     }
   }
