@@ -313,6 +313,70 @@ async function readSse(
   if (!reader) throw spaceError(space, "queue stream had no body");
   const decoder = new TextDecoder();
   let buffer = "";
+  // Modern Gradio call API frames results as SSE *events*:
+  //   event: complete\n data: [ ...outputs... ]
+  //   event: error\n    data: "message"
+  //   event: heartbeat\n data: null
+  // The legacy queue API instead sends bare `data: {"msg": ...}` lines.
+  // Ignoring the `event:` line (and skipping array payloads) discarded
+  // every real completion/error, so the stream then "ended before the
+  // clip finished" even when the Space had finished — MT's Animate
+  // failures while the Space stayed RUNNING.
+  let currentEvent = "";
+  const handleLine = (rawLine: string): SseOutcome | undefined => {
+    const line = rawLine.trim();
+    if (!line) { currentEvent = ""; return undefined; }
+    if (line.startsWith("event:")) {
+      currentEvent = line.slice(6).trim().toLowerCase();
+      return undefined;
+    }
+    if (!line.startsWith("data:")) return undefined;
+    let parsed: unknown;
+    try { parsed = JSON.parse(line.slice(5).trim()); }
+    catch { return undefined; }
+    if (currentEvent === "complete") {
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        && (parsed as Record<string, unknown>).error) {
+        return { error: String((parsed as Record<string, unknown>).error) };
+      }
+      return { data: parsed };
+    }
+    if (currentEvent === "error") {
+      if (typeof parsed === "string" && parsed) return { error: parsed };
+      if (parsed && typeof parsed === "object") {
+        const record = parsed as Record<string, unknown>;
+        const detail = record.message ?? record.error ?? record.detail;
+        if (detail) return { error: String(detail) };
+      }
+      return { error: "Space reported an error" };
+    }
+    if (currentEvent === "heartbeat" || currentEvent === "generating") {
+      return undefined;
+    }
+    // Legacy queue protocol + keepalives: literal `data: null` and bare
+    // scalars carry no result — dereferencing .msg on null was the live
+    // crash MT hit ("Cannot read properties of null (reading 'msg')").
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+    const event = parsed as Record<string, unknown>;
+    const kind = String(event.msg ?? event.event ?? "");
+    if (kind === "estimation" || kind === "queue_full" || typeof event.rank === "number") {
+      onStatus?.({
+        ...(typeof event.rank === "number" ? { spacePosition: event.rank } : {}),
+        ...(typeof event.rank_eta === "number" ? { spaceEtaSec: event.rank_eta } : {}),
+      });
+      if (kind === "queue_full") return { error: "the Space queue is full right now" };
+    }
+    if (kind === "process_completed" || kind === "complete") {
+      const output = (event.output && typeof event.output === "object"
+        ? event.output : {}) as Record<string, unknown>;
+      if (output.error) return { error: String(output.error) };
+      return { data: output.data ?? event.data };
+    }
+    if (kind === "error" || event.success === false) {
+      return { error: String(event.message ?? event.error ?? "Space reported an error") };
+    }
+    return undefined;
+  };
   try {
     for (;;) {
       const part = await reader.read();
@@ -320,36 +384,18 @@ async function readSse(
       buffer += decoder.decode(part.value, { stream: true });
       let newline = buffer.indexOf("\n");
       while (newline !== -1) {
-        const line = buffer.slice(0, newline).trim();
+        const line = buffer.slice(0, newline);
         buffer = buffer.slice(newline + 1);
         newline = buffer.indexOf("\n");
-        if (!line.startsWith("data:")) continue;
-        let parsed: unknown;
-        try { parsed = JSON.parse(line.slice(5).trim()); }
-        catch { continue; }
-        // Gradio/ZeroGPU streams emit literal `data: null` keepalives and
-        // bare scalars — dereferencing .msg on null was the live crash
-        // MT hit ("Cannot read properties of null (reading 'msg')").
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
-        const event = parsed as Record<string, unknown>;
-        const kind = String(event.msg ?? event.event ?? "");
-        if (kind === "estimation" || kind === "queue_full" || typeof event.rank === "number") {
-          onStatus?.({
-            ...(typeof event.rank === "number" ? { spacePosition: event.rank } : {}),
-            ...(typeof event.rank_eta === "number" ? { spaceEtaSec: event.rank_eta } : {}),
-          });
-          if (kind === "queue_full") return { error: "the Space queue is full right now" };
-        }
-        if (kind === "process_completed" || kind === "complete") {
-          const output = (event.output && typeof event.output === "object"
-            ? event.output : {}) as Record<string, unknown>;
-          if (output.error) return { error: String(output.error) };
-          return { data: output.data ?? event.data };
-        }
-        if (kind === "error" || event.success === false) {
-          return { error: String(event.message ?? event.error ?? "Space reported an error") };
-        }
+        const outcome = handleLine(line);
+        if (outcome) return outcome;
       }
+    }
+    // A final data line may arrive without a trailing newline.
+    buffer += decoder.decode();
+    if (buffer.trim()) {
+      const outcome = handleLine(buffer);
+      if (outcome) return outcome;
     }
   } finally { await reader.cancel().catch(() => undefined); }
   return { ended: true };
@@ -586,7 +632,7 @@ async function runWanJob(
   const space = priv || communitySpace;
   const base = resolveBase(priv ? wanSpaceBase(priv) : communityBase, options.spaceBaseUrl);
   const fetchImpl = options.fetchImpl ?? fetch;
-  const headers = { authorization: `Bearer ${token}` };
+  const headers = { "x-hf-authorization": `Bearer ${token}` };
   const queue = options.queue ?? sharedWanQueue;
   return queue.run(options.priority ?? "private", async () => {
     const schema = await fetchEndpointSchema(base, apiName, headers, fetchImpl);
@@ -722,7 +768,7 @@ export async function generatePrivateSpaceImage(
   const space = privateWanSpace("i2v", env);
   const base = resolveBase(wanSpaceBase(space), options.spaceBaseUrl);
   const fetchImpl = options.fetchImpl ?? fetch;
-  const headers = { authorization: `Bearer ${token}` };
+  const headers = { "x-hf-authorization": `Bearer ${token}` };
   const queue = options.queue ?? sharedWanQueue;
   const seed = Math.floor(Math.random() * 2_000_000_000);
   return queue.run(options.priority ?? "private", async () => {
