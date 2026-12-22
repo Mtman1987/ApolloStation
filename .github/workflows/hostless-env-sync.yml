@@ -148,6 +148,15 @@ jobs:
           APOLLO_RUNTIME_NODE2_ZAI_API_KEY: ${{ secrets.ZAI_API_KEY }}
           APOLLO_RUNTIME_NODE2_OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           APOLLO_RUNTIME_NODE2_AI_HORDE_API_KEY: ${{ secrets.AI_HORDE_API_KEY }}
+          # Stellar worker chain (Node 2): env-sync must be able to restore
+          # the whole chain on its own, not only via fast-deploy. Same names
+          # as hostless-node2-fast-deploy.yml; empty secrets are skipped.
+          APOLLO_RUNTIME_NODE2_STELLAR_WORKER_CREDENTIAL: ${{ secrets.STELLAR_WORKER_CREDENTIAL }}
+          APOLLO_RUNTIME_NODE2_VENICE_API_KEY: ${{ secrets.VENICE_API_KEY }}
+          APOLLO_RUNTIME_NODE2_OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          APOLLO_RUNTIME_NODE2_TOGETHER_API_KEY: ${{ secrets.TOGETHER_API_KEY }}
+          APOLLO_RUNTIME_NODE2_STELLAR_EXECUTION_TARGET: "hosted"
+          APOLLO_RUNTIME_NODE2_STELLAR_AI_CHAIN: "venice,gemini,openai,together,groq,openrouter,cloudflare"
         run: |
           set +e
           node scripts/hostless/ensure-node-app.mjs "${{ inputs.node }}" "${GITHUB_SHA}" > /tmp/sync.log 2>&1
