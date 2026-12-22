@@ -129,7 +129,8 @@ export class StellarChatWorker {
   private outputUnits = 0;
   private lastLatencyMs: number | undefined;
   private lastUnits = 0;
-  constructor(private readonly client: SpmtClient, private readonly provider: StellarChatProviderV1, options: { workerId: string; executionTarget: ExecutionTargetV1; research?:StellarResearchService }) { this.research=options.research??new StellarResearchService();this.workerId = required(options.workerId, "workerId"); this.executionTarget = options.executionTarget; }
+  private readonly onAuthError: (() => void) | undefined;
+  constructor(private readonly client: SpmtClient, private readonly provider: StellarChatProviderV1, options: { workerId: string; executionTarget: ExecutionTargetV1; research?:StellarResearchService; onAuthError?: () => void }) { this.research=options.research??new StellarResearchService();this.workerId = required(options.workerId, "workerId"); this.executionTarget = options.executionTarget; this.onAuthError = options.onAuthError; }
   async runOnce() {
     if (!await this.provider.healthy()) return undefined;
     const job = await this.client.claimAnyExecutionJob(this.workerId, this.executionTarget, { executionOwner: "stellar-core", capabilityIds: [STELLAR_CHAT_CAPABILITY_ID], leaseMs: 900_000 });
@@ -137,7 +138,22 @@ export class StellarChatWorker {
     await this.execute(job);
     return job.id;
   }
-  async run(signal: AbortSignal, pollMs = 1_000) { while (!signal.aborted) { const claimed = await this.runOnce(); if (!claimed) await pause(pollMs, signal); } }
+  async run(signal: AbortSignal, pollMs = 1_000) {
+    while (!signal.aborted) {
+      try {
+        const claimed = await this.runOnce();
+        if (!claimed) await pause(pollMs, signal);
+      } catch (error) {
+        // Node 1 restarts invalidate cached service tokens (403) and
+        // deploys briefly 502: drop the cached token, back off, keep
+        // polling instead of crash-looping the worker (2026-12-21).
+        const status = error instanceof SpmtApiError ? error.status : undefined;
+        if (status === 401 || status === 403) this.onAuthError?.();
+        console.error(`[stellar-worker] poll failed status=${status ?? "network"}, retrying: ${safeFailure(error)}`);
+        await pause(5_000, signal);
+      }
+    }
+  }
   metrics() { return { completedJobs: this.completedJobs, failedJobs: this.failedJobs, inputUnits: this.inputUnits, outputUnits: this.outputUnits, ...(this.lastLatencyMs === undefined ? {} : { lastLatencyMs: this.lastLatencyMs, throughputUnitsPerSecond: this.lastLatencyMs > 0 ? this.lastUnits / (this.lastLatencyMs / 1_000) : this.lastUnits }) }; }
   private async execute(job: ExecutionJobV1) {
     if (!job.leaseId) throw new Error("Claimed Stellar job has no lease");
@@ -174,7 +190,7 @@ export class StellarChatWorker {
 
 export function createStellarWorkerTokenProvider(options: { spmtOrigin: string; credential: string; fetchImpl?: typeof fetch }) {
   const origin = loopbackOrigin(options.spmtOrigin); let cached: { token: string; expiresAt: number } | undefined;
-  return async () => {
+  const provider = async () => {
     if (cached && cached.expiresAt - Date.now() > 60_000) return cached.token;
     const response = await (options.fetchImpl ?? fetch)(`${origin}/v1/auth/service-token`, { method: "POST", headers: { accept: "application/json", "content-type": "application/json" }, body: JSON.stringify({ serviceId: "stellar-core", credential: options.credential }), redirect: "manual", signal: AbortSignal.timeout(5_000) });
     if (!response.ok) throw new Error(`Stellar worker authentication failed (${response.status})`);
@@ -183,6 +199,8 @@ export function createStellarWorkerTokenProvider(options: { spmtOrigin: string; 
     cached = { token: value.accessToken, expiresAt: Date.parse(value.accessExpiresAt) };
     return cached.token;
   };
+  provider.invalidate = () => { cached = undefined; };
+  return provider;
 }
 
 export function buildStellarChatMessages(request: ReturnType<typeof stellarRequest>, context: Array<Record<string, unknown>>, jobs: ExecutionJobV1[]): StellarChatMessageV1[] {
