@@ -25,6 +25,7 @@ import { StreamWeaverWebControls, parseStreamWeaverWebConnections } from "./web-
 import { StreamWeaverSecureChoiceWeb } from "./secure-choice.js";
 import { PrivateDmControlWeb } from "./private-dm-controls.js";
 import { DmImageGalleryWeb } from "./dm-image-gallery.js";
+import { LocalGpuQueueWeb } from "./local-gpu-queue.js";
 import { LOCAL_GPU_TEST_HTML } from "./local-gpu-test-page.js";
 import { randomBytes } from "node:crypto";
 
@@ -78,6 +79,7 @@ export function createStreamWeaverWebServer(options: StreamWeaverWebServerOption
   const controls = new StreamWeaverWebControls({ ...options, connections: parseStreamWeaverWebConnections(options.connectionsJson) });
   const privateDmControl=new PrivateDmControlWeb({...(options.fetchImpl?{fetchImpl:options.fetchImpl}:{})});
   const dmGallery=new DmImageGalleryWeb({...(options.fetchImpl?{fetchImpl:options.fetchImpl}:{})});
+  const localGpuQueue=new LocalGpuQueueWeb({...(options.fetchImpl?{fetchImpl:options.fetchImpl}:{})});
   const secureChoice=options.databasePath?new StreamWeaverSecureChoiceWeb({databasePath:options.databasePath,spmtOrigin:options.spmtOrigin,publicOrigin:options.publicOrigin??process.env.STREAMWEAVER_PUBLIC_ORIGIN??options.spmtOrigin}):undefined;
   return createProductAppWebServer({ descriptor: STREAMWEAVER_WEB_DESCRIPTOR, trustedParentOrigins, port: options.port, host: options.host, buildSha: options.buildSha, extraCss: STREAMWEAVER_CONTROL_CSS + STREAMWEAVER_FLOW_CSS, browserJs: appSurfaceBrowserJs(SURFACE) + streamWeaverBrowserJs() + streamWeaverPublicPersonaBrowserJs() + streamWeaverMediaBrowserJs() + streamWeaverResearchBrowserJs() + streamWeaverAssetsBrowserJs() + streamWeaverAssistantBrowserJs() + streamWeaverPrivateAssistantBrowserJs() + streamWeaverPublicMemoryBrowserJs() + streamWeaverGenerationBrowserJs() + streamWeaverChatDeskBrowserJs() + streamWeaverPokemonBrowserJs() + streamWeaverPokemonCatalogBrowserJs() + streamWeaverOperationsBrowserJs() + streamWeaverCheckinRoleBrowserJs() + streamWeaverPointsRateBrowserJs() + streamWeaverTikTokBrowserJs(), handleApi: async (request, response, url) => {
     if (request.method === "GET" && ["/local-gpu", "/apps/streamweaver/local-gpu"].includes(url.pathname)) {
@@ -96,7 +98,7 @@ export function createStreamWeaverWebServer(options: StreamWeaverWebServerOption
       response.end(renderAvatarStudioPage(nonce));
       return true;
     }
-    return await dmGallery.handle(request,response,url) || await privateDmControl.handle(request,response,url) || await proxyAppMedia({appId:"streamweaver",spmtOrigin:options.spmtOrigin,request,response,url,...(options.fetchImpl?{fetchImpl:options.fetchImpl}:{})}) || await secureChoice?.handle(request,response,url) || await controls.handle(request, response, url) || await snapshot(request, response, url);
+    return await localGpuQueue.handle(request,response,url) || await dmGallery.handle(request,response,url) || await privateDmControl.handle(request,response,url) || await proxyAppMedia({appId:"streamweaver",spmtOrigin:options.spmtOrigin,request,response,url,...(options.fetchImpl?{fetchImpl:options.fetchImpl}:{})}) || await secureChoice?.handle(request,response,url) || await controls.handle(request, response, url) || await snapshot(request, response, url);
   }, close: async () => {secureChoice?.close();await controls.close();} });
 }
 
