@@ -296,3 +296,32 @@ test("painless worker: auto link, auto-start compact page, progress, auto-close"
   assert.match(LOCAL_GPU_TEST_HTML, /Keep window open/);
   assert.doesNotMatch(LOCAL_GPU_TEST_HTML, /press Start DM worker/);
 });
+
+import { discordRest } from "../apps/streamweaver/dist/private-dm-controls.js";
+test("discordRest honors full retry_after and surfaces bucket/scope", async () => {
+  let calls = 0;
+  const fetchImpl = async () => {
+    calls += 1;
+    if (calls === 1) {
+      return new Response(JSON.stringify({ retry_after: 0.05, global: false }), {
+        status: 429,
+        headers: { "x-ratelimit-bucket": "bucket-x", "x-ratelimit-scope": "user",
+          "x-ratelimit-remaining": "0", "x-ratelimit-reset-after": "0.05" },
+      });
+    }
+    return new Response(JSON.stringify({ id: "1" }), { status: 200 });
+  };
+  const result = await discordRest("t", "GET",
+    "/channels/1416041303707353119/messages/123456789012345678", undefined, fetchImpl);
+  assert.equal(result.status, 200);
+  assert.equal(calls, 2);
+  const alwaysLimited = async () => new Response(
+    JSON.stringify({ retry_after: 120, global: true }),
+    { status: 429, headers: { "x-ratelimit-bucket": "bucket-y", "x-ratelimit-scope": "global" } });
+  const limited = await discordRest("t", "GET",
+    "/channels/1416041303707353119/messages/123456789012345678", undefined, alwaysLimited);
+  assert.equal(limited.status, 429);
+  assert.equal(limited.retryAfterMs, 120000);
+  assert.equal(limited.bucket, "bucket-y");
+  assert.equal(limited.scope, "global");
+});

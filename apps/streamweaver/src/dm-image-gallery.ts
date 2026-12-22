@@ -858,8 +858,9 @@ export async function findMessageByAttachmentId(
 
 export class DmImageGalleryWeb {
   /** Negative fetch cache: a 429/transient failure per message is
-   *  remembered for 60s so refresh-spam cannot re-hammer Discord. */
-  private readonly fetchFailures = new Map<string, number>();
+   *  remembered until Discord's retry_after (min 60s) so refresh-spam
+   *  cannot re-hammer Discord and re-drain the bucket. */
+  private readonly fetchFailures = new Map<string, number>(); // messageId -> retry-at ms
   constructor(private readonly options: DmImageGalleryWebOptions = {}) {}
 
   async handle(request: IncomingMessage, response: ServerResponse, url: URL): Promise<boolean> {
@@ -1165,11 +1166,13 @@ export class DmImageGalleryWeb {
       // rate-limit buckets until cards 429'd into couldn't-load
       // placeholders and recovery only fired "randomly" when the
       // bucket refilled. Live captures archive immediately, so the
-      // scan is only a safety net: at most every 2 minutes, first
-      // page (newest 100) normally, deep 5-page scan hourly.
+      // scan is only a safety net: at most every 10 minutes, first
+      // page (newest 100) normally, deep 5-page scan hourly. Live
+      // capture archives with its CDN URL immediately, so a scan on
+      // every gallery visit only spends the channel bucket.
       const nowMs = Date.now();
       const lastScanAt = state.galleryScanAt ?? 0;
-      const scanDue = nowMs - lastScanAt >= 120_000;
+      const scanDue = nowMs - lastScanAt >= 600_000;
       const recoveryChannels = !scanDue ? []
         : scope === "private"
           ? [payload.c]
@@ -1205,49 +1208,55 @@ export class DmImageGalleryWeb {
       // Stored fresh CDN URL renders with ZERO Discord calls. Only
       // missing/expired URLs fetch, bounded to 4 at a time — the old
       // sequential fetch-every-item load was the rate-limit storm.
-      const resolved = new Map<string, { src?: string | undefined; status: number }>();
-      const needsFetch = items.filter((item) => !cdnUrlFresh(item.url)
-        && nowMs - (this.fetchFailures.get(item.messageId) ?? 0) >= 60_000);
-      for (const item of items) {
-        if (!cdnUrlFresh(item.url) && !needsFetch.includes(item)) {
-          resolved.set(item.messageId, { src: item.url, status: 429 });
-        }
-      }
-      for (let at = 0; at < needsFetch.length; at += 4) {
-        await Promise.all(needsFetch.slice(at, at + 4).map(async (item) => {
-          if (!botToken) { resolved.set(item.messageId, { src: item.url, status: 0 }); return; }
-          let result = await fetchAttachmentUrlResult(
-            botToken, item.channelId ?? payload.c, item.messageId, fetchImpl)
-            .catch((): { url?: string; status: number } => ({ status: 0 }));
-          if (!result.url && result.status === 404 && item.attachmentId) {
-            const found = await findMessageByAttachmentId(
-              botToken, item.channelId ?? payload.c, item.attachmentId, fetchImpl, 5)
-              .catch(() => undefined);
-            if (found?.messageId && found.url) {
-              item.messageId = found.messageId;
-              item.url = found.url;
-              urlsRefreshed = true;
-              result = { url: found.url, status: 200 };
-            } else {
-              this.fetchFailures.set(item.messageId, Date.now());
-            }
-          }
-          if (!result.url && result.status !== 404) this.fetchFailures.set(item.messageId, Date.now());
-          else this.fetchFailures.delete(item.messageId);
-          if (result.url && result.url !== item.url) {
-            item.url = result.url; // persist refreshed signed CDN URL below
+      const resolved = new Map<string, { src?: string | undefined; status: number; retryAfterMs?: number }>();
+      // Only items with NO stored URL truly need Discord to render.
+      // An expired-but-stored signed URL usually still serves from
+      // the CDN, so it renders as-is and refreshes lazily — fetching
+      // every expired item on every load was the storm. Fetches are
+      // sequential (never 4-parallel into one channel bucket) and
+      // capped per load; the rest heal on later visits.
+      const MAX_FETCH_PER_LOAD = 4;
+      const needsFetch = items.filter((item) => !item.url
+        && nowMs >= (this.fetchFailures.get(item.messageId) ?? 0))
+        .slice(0, MAX_FETCH_PER_LOAD);
+      for (const item of needsFetch) {
+        if (!botToken) { resolved.set(item.messageId, { src: item.url, status: 0 }); continue; }
+        let result = await fetchAttachmentUrlResult(
+          botToken, item.channelId ?? payload.c, item.messageId, fetchImpl)
+          .catch((): { url?: string; status: number; retryAfterMs?: number } => ({ status: 0 }));
+        if (!result.url && result.status === 404 && item.attachmentId) {
+          const found = await findMessageByAttachmentId(
+            botToken, item.channelId ?? payload.c, item.attachmentId, fetchImpl, 5)
+            .catch(() => undefined);
+          if (found?.messageId && found.url) {
+            item.messageId = found.messageId;
+            item.url = found.url;
             urlsRefreshed = true;
+            result = { url: found.url, status: 200 };
           }
-          resolved.set(item.messageId, {
-            src: result.url ?? (result.status === 404 ? undefined : item.url),
-            status: result.status,
-          });
-        }));
+        }
+        if (!result.url && result.status !== 404) {
+          this.fetchFailures.set(item.messageId,
+            Date.now() + Math.max(60_000, result.retryAfterMs ?? 0));
+          console.warn(`[dm-gallery] item fetch status=${result.status}`
+            + `${result.retryAfterMs ? ` retry_after=${(result.retryAfterMs / 1000).toFixed(2)}s` : ""}`
+            + ` message=${item.messageId} scope=${scope}`);
+        } else {
+          this.fetchFailures.delete(item.messageId);
+        }
+        if (result.url && result.url !== item.url) {
+          item.url = result.url; // persist refreshed signed CDN URL below
+          urlsRefreshed = true;
+        }
+        resolved.set(item.messageId, {
+          src: result.url ?? (result.status === 404 ? undefined : item.url),
+          status: result.status,
+          ...(result.retryAfterMs ? { retryAfterMs: result.retryAfterMs } : {}),
+        });
       }
       for (const item of items) {
-        const { src, status: fetchStatus } = cdnUrlFresh(item.url) && !resolved.has(item.messageId)
-          ? { src: item.url, status: 200 }
-          : resolved.get(item.messageId) ?? { src: item.url, status: 0 };
+        const { src, status: fetchStatus, retryAfterMs } = resolved.get(item.messageId)
+          ?? { src: item.url, status: item.url ? 200 : 429, retryAfterMs: undefined };
         const isShown = item.kind === "gif" && viewState.gifMessageId === item.messageId && viewState.gifEnabled;
         const caption = item.kind === "gif"
           ? (isShown ? "🎞️ Shown special GIF" : "Archived GIF")
@@ -1262,7 +1271,7 @@ export class DmImageGalleryWeb {
         const media = !src
           ? fetchStatus === 404
             ? `<div class="missing">⚠️ This ${item.kind} was deleted from Discord — delete this card to clear it.</div>`
-            : `<div class="missing">⏳ Discord is rate-limiting right now — this ${item.kind} is saved, refresh in a minute.</div>`
+            : `<div class="missing">⏳ Discord is rate-limiting this channel right now — this ${item.kind} is saved${retryAfterMs ? `, retry in ~${Math.max(1, Math.ceil(retryAfterMs / 1000))}s` : ", refresh in a minute"}. No paste needed; it heals itself.</div>`
           : item.kind === "video"
             ? `<video src="${esc(src)}" controls preload="metadata" playsinline></video>`
             : `<img src="${esc(src)}" alt="${caption}" loading="lazy">`;

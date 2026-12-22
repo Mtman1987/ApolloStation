@@ -33,6 +33,21 @@ export function createDevStoreClient(options = {}) {
   const messageCache = new Map(); // key -> message {id, attachments}
   const negativeCache = new Map(); // key -> timestamp of last not-found search
   const pending = new Map(); // key -> {value, timer}
+  // Burst cache (MT 2026-12-22 rate-limit storm): one user action used
+  // to load the same record 4-6 times (loadState -> persist load ->
+  // save load -> read-back), each a Discord REST call in the same DM
+  // channel, on top of every other dev-store consumer on both nodes.
+  // Loads within 1.5s of a load/write return the cached value, and
+  // concurrent loads of one key share a single flight. Cross-process
+  // edits land on the next load after the window.
+  const valueCache = new Map(); // key -> {value, atMs}
+  const loadFlights = new Map(); // key -> Promise
+  const VALUE_CACHE_MS = 1500;
+  // One history scan finds EVERY marker message: at boot each key used
+  // to paginate the DM history separately (up to 50 pages), and with
+  // frequent deploys that alone kept the channel bucket drained.
+  let markerScan = null; // {atMs, markers: Map<key, message>}
+  let markerScanFlight = null;
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
   async function discord(path, init = {}) {
@@ -45,14 +60,32 @@ export function createDevStoreClient(options = {}) {
         headers: { authorization: `Bot ${token}`, "user-agent": "DiscordBot (https://spacemountain.live, 1.0)", ...(init.headers || {}) },
       });
       if (res.ok) return res.status === 204 ? null : res.json();
-      if (res.status === 429 && attempt < 4) {
+      if (res.status === 429) {
         let retryAfterMs = 1000;
+        let global = false;
         try {
           const body = await res.json();
           if (Number(body?.retry_after) > 0) retryAfterMs = Number(body.retry_after) * 1000;
+          global = body?.global === true;
         } catch {}
-        await sleep(Math.min(retryAfterMs, 10000) + attempt * 250);
-        continue;
+        // Log WHICH bucket and HOW LONG (was silent): a limit that
+        // "never lifts" is usually us re-draining it — the old 10s
+        // cap retried before retry_after elapsed and earned a fresh
+        // 429 every time.
+        console.warn("[dev-store] discord 429 bucket="
+          + (res.headers.get("x-ratelimit-bucket") ?? "?")
+          + " scope=" + (res.headers.get("x-ratelimit-scope") ?? (global ? "global" : "?"))
+          + " retry_after=" + (retryAfterMs / 1000).toFixed(2) + "s route="
+          + (init.method ?? "GET") + " " + path.split("?")[0].replace(/\/\d{5,30}/g, "/:id")
+          + " attempt=" + (attempt + 1));
+        if (attempt < 4 && retryAfterMs <= 60000) {
+          await sleep(retryAfterMs + 100 + attempt * 250);
+          continue;
+        }
+        const error = new Error(`discord ${path} HTTP 429 retry_after=${(retryAfterMs / 1000).toFixed(2)}s`);
+        error.status = 429;
+        error.retryAfterMs = retryAfterMs;
+        throw error;
       }
       const error = new Error(`discord ${path} HTTP ${res.status}`);
       error.status = res.status;
@@ -76,26 +109,52 @@ export function createDevStoreClient(options = {}) {
   // Paginated search: the old limit=50 lookup silently missed store messages
   // once MT's DM history grew past 50 messages, which made loads return null
   // and the next save fork a duplicate message.
+  // Single shared history scan: paginate once, collect every
+  // spacemountain-dev-store:* marker message, serve all keys from it.
+  // Scan results are reused for 60s; concurrent callers share the
+  // flight. Stops early once the page is older than every marker we
+  // already know about is NOT assumed — store messages can be old —
+  // but one scan total replaces one scan per key per process.
+  async function scanMarkers() {
+    if (markerScan && Date.now() - markerScan.atMs < 60000) return markerScan.markers;
+    if (markerScanFlight) return markerScanFlight;
+    markerScanFlight = (async () => {
+      const channel = await dmChannel();
+      const markers = new Map();
+      let before = "";
+      for (let page = 0; page < MAX_FIND_PAGES; page += 1) {
+        const query = before ? `?limit=100&before=${before}` : "?limit=100";
+        const messages = await discord(`/channels/${channel}/messages${query}`);
+        if (!Array.isArray(messages) || messages.length === 0) break;
+        for (const m of messages) {
+          const match = /^spacemountain-dev-store:(.+)$/.exec(m.content ?? "");
+          if (match && m.attachments?.length && !markers.has(match[1])) {
+            markers.set(match[1], m);
+          }
+        }
+        if (messages.length < 100) break;
+        before = messages[messages.length - 1].id;
+        await sleep(350); // pace pagination under Discord rate limits
+      }
+      markerScan = { atMs: Date.now(), markers };
+      return markers;
+    })();
+    try { return await markerScanFlight; }
+    finally { markerScanFlight = null; }
+  }
+
   async function findMessage(key, { fresh = false } = {}) {
     if (!fresh && messageCache.has(key)) return messageCache.get(key);
     // Negative cache: a not-yet-created store file would otherwise trigger
     // a full DM-history pagination on every load/persist re-read.
     if (!fresh && Date.now() - (negativeCache.get(key) ?? 0) < 30000) return null;
-    const channel = await dmChannel();
-    let before = "";
-    for (let page = 0; page < MAX_FIND_PAGES; page += 1) {
-      const query = before ? `?limit=100&before=${before}` : "?limit=100";
-      const messages = await discord(`/channels/${channel}/messages${query}`);
-      if (!Array.isArray(messages) || messages.length === 0) break;
-      const found = messages.find((m) => m.content === marker(key) && m.attachments?.length);
-      if (found) {
-        messageCache.set(key, found);
-        negativeCache.delete(key);
-        return found;
-      }
-      if (messages.length < 100) break;
-      before = messages[messages.length - 1].id;
-      await sleep(200); // pace pagination under Discord rate limits
+    if (fresh) markerScan = null;
+    const markers = await scanMarkers();
+    const found = markers.get(key) ?? null;
+    if (found) {
+      messageCache.set(key, found);
+      negativeCache.delete(key);
+      return found;
     }
     messageCache.delete(key);
     negativeCache.set(key, Date.now());
@@ -145,6 +204,25 @@ export function createDevStoreClient(options = {}) {
   // overwrite a store they could not read (load-failure overwrite guard).
   async function load(key) {
     if (!enabled) return null;
+    const cached = valueCache.get(key);
+    if (cached && Date.now() - cached.atMs < VALUE_CACHE_MS) {
+      return structuredClone(cached.value);
+    }
+    if (loadFlights.has(key)) return structuredClone(await loadFlights.get(key));
+    const flight = loadUncached(key);
+    loadFlights.set(key, flight);
+    try {
+      const value = await flight;
+      if (value !== null && value !== undefined) {
+        valueCache.set(key, { value: structuredClone(value), atMs: Date.now() });
+      }
+      return value;
+    } finally {
+      loadFlights.delete(key);
+    }
+  }
+
+  async function loadUncached(key) {
     const wasCached = messageCache.has(key);
     let message = await findMessage(key);
     if (!message) return null;
@@ -197,6 +275,8 @@ export function createDevStoreClient(options = {}) {
     }
     messageCache.set(key, message);
     negativeCache.delete(key);
+    valueCache.set(key, { value: structuredClone(value), atMs: Date.now() });
+    if (markerScan) markerScan.markers.set(key, message);
     status.lastSaveAt = new Date().toISOString();
     status.lastSaveKey = key;
     status.lastError = null;
