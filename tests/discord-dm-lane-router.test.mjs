@@ -46,16 +46,16 @@ test("image routes image-back unless describe/edit/copy/animate context", () => 
   assert.ok(ambiguous.confidence < 0.7);
 });
 
-test("video routes GIF slot / analysis / video back per context", () => {
+test("video always converts to GIF slot, never analysis (MT: don't look at it)", () => {
   const vid = [att("clip.mp4", "video/mp4")];
   const bare = routeDmIntent({ text: "[Attachment]", attachments: vid });
   assert.equal(bare.intent, "video");
   assert.equal(bare.mode, "gif-slot");
   assert.equal(routeDmIntent({ text: "save this as the special gif", attachments: vid }).mode, "gif-slot");
   const analysis = routeDmIntent({ text: "describe what happens in this", attachments: vid });
-  assert.equal(analysis.intent, "describe");
-  assert.equal(analysis.mode, "video-analysis");
-  assert.equal(routeDmIntent({ text: "remake this as a video", attachments: vid }).mode, "generate");
+  assert.equal(analysis.intent, "video");
+  assert.equal(analysis.mode, "gif-slot");
+  assert.equal(routeDmIntent({ text: "remake this as a video", attachments: vid }).mode, "gif-slot");
   const gif = routeDmIntent({ text: "[Attachment]", attachments: [att("x.gif", "image/gif")] });
   assert.equal(gif.mode, "gif-slot");
 });

@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { createWriteStream } from "node:fs";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { createGunzip } from "node:zlib";
+import { pipeline } from "node:stream/promises";
+import { Readable } from "node:stream";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -32,7 +35,7 @@ const MT_DM_CHANNEL_ID = "1416041303707353119";
 // overrides when provisioned.
 const MT_DISCORD_USER_ID = "767875979561009173";
 const MAX_VIDEO_BYTES = 25 * 1024 * 1024;
-const MAX_DOWNLOAD_BYTES = 10 * 1024 * 1024; // heap cap is 128MB; stream, don't buffer
+const MAX_DOWNLOAD_BYTES = MAX_VIDEO_BYTES; // streamed to a temp file, never buffered in heap
 const MAX_GIF_BYTES = 8 * 1024 * 1024;
 
 export class DiscordDmAdultModeStore {
@@ -313,6 +316,29 @@ export class DiscordDmAdultModeAssistant {
     const imgCommand = parseImgCommand(message.text);
     if (imgCommand) {
       await this.handleImgCommand(message, imgCommand.prompt, enabled);
+      return;
+    }
+    // Video/GIF attachment = convert + save, full stop (MT 2026-12-21:
+    // "it doesn't even have to look at it"). This runs BEFORE Adult
+    // Mode chat and lane routing so no AI ever describes/analyzes the
+    // clip — the adult lane previously received "[Attachment]" and
+    // hallucinated a description while nothing was saved.
+    const mediaAttachments = (message.rich?.attachments ?? [])
+      .filter((item) => isVideoAttachment(item) || isGifAttachment(item));
+    if (mediaAttachments.length > 0) {
+      const notes: string[] = [];
+      for (const candidate of mediaAttachments) {
+        notes.push(await this.captureSpecialGif(message, candidate).catch((error) => {
+          console.error("[discord-dm] special GIF capture failed:", error instanceof Error ? error.message : "unknown error");
+          return "I couldn't save that as your special GIF — conversion failed on this node, so your special GIF is unchanged.";
+        }) ?? "I couldn't save that as your special GIF, so it is unchanged.");
+      }
+      const secret = resolvePrivateDmControlSecret() || this.botToken();
+      const galleryLink = secret
+        ? dmGalleryUrl(this.options.controlBaseUrl ?? privateDmControlBaseUrl(), message.channelId, secret)
+        : undefined;
+      await this.reply(message, [...notes,
+        ...(galleryLink ? [`🖼️ Gallery: ${galleryLink}`] : [])].join("\n\n"));
       return;
     }
     if (enabled) {
@@ -804,9 +830,13 @@ export class DiscordDmAdultModeAssistant {
     };
   }
 
-  private async captureSpecialGif(message: DmMessage): Promise<string | undefined> {
+  private async captureSpecialGif(
+    message: DmMessage,
+    explicit?: { url: string; name: string; contentType?: string; size?: number },
+  ): Promise<string | undefined> {
     const attachments = message.rich?.attachments ?? [];
-    const candidate = attachments.find((item) => isVideoAttachment(item) || isGifAttachment(item));
+    const candidate = explicit
+      ?? attachments.find((item) => isVideoAttachment(item) || isGifAttachment(item));
     if (!candidate) return undefined;
     // Serialize conversions: one ffmpeg at a time on the tiny node.
     const run = this.gifQueue.then(() => this.captureSpecialGifInner(message, candidate));
@@ -918,8 +948,63 @@ export class DiscordDmAdultModeAssistant {
     }
   }
 
-  private convertVideoToGif(inputPath: string, outputPath: string): Promise<boolean> {
-    const binary = this.options.ffmpegBinary ?? process.env.FFMPEG_BINARY ?? "ffmpeg";
+  private ffmpegPromise: Promise<string | undefined> | undefined;
+
+  /**
+   * Resolve an ffmpeg binary: configured/system first; the Hostless
+   * node image ships none, so on first video lazily download the
+   * static build (ffmpeg-static b6.0, ~29MB gz) into /tmp and reuse
+   * it for the life of the node. Nothing is added to the deploy tar
+   * and idle nodes pay zero. Failure degrades to the honest note.
+   */
+  private resolveFfmpeg(): Promise<string | undefined> {
+    if (!this.ffmpegPromise) {
+      this.ffmpegPromise = (async () => {
+        const configured = this.options.ffmpegBinary ?? process.env.FFMPEG_BINARY;
+        const candidates = configured ? [configured] : ["ffmpeg", "/usr/bin/ffmpeg"];
+        for (const candidate of candidates) {
+          const ok = await new Promise<boolean>((resolve) => {
+            execFile(candidate, ["-version"], { timeout: 10_000 }, (error) => resolve(!error));
+          });
+          if (ok) return candidate;
+        }
+        if (configured) return undefined;
+        const arch = process.arch === "arm64" ? "arm64" : process.arch === "x64" ? "x64" : undefined;
+        if (!arch || process.platform !== "linux") return undefined;
+        const directory = join(tmpdir(), "apollo-ffmpeg");
+        const binary = join(directory, "ffmpeg");
+        try {
+          await stat(binary);
+          return binary;
+        } catch { /* download below */ }
+        try {
+          await mkdir(directory, { recursive: true });
+          const response = await this.fetchImpl()(
+            `https://github.com/eugeneware/ffmpeg-static/releases/download/b6.0/ffmpeg-linux-${arch}.gz`,
+            { signal: AbortSignal.timeout(180_000) });
+          if (!response.ok || !response.body) return undefined;
+          const partial = `${binary}.partial`;
+          await pipeline(
+            Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]),
+            createGunzip(), createWriteStream(partial));
+          await chmod(partial, 0o755);
+          const { rename } = await import("node:fs/promises");
+          await rename(partial, binary);
+          console.info("[discord-dm] static ffmpeg provisioned to /tmp for video-to-GIF");
+          return binary;
+        } catch (error) {
+          console.error("[discord-dm] static ffmpeg download failed:",
+            error instanceof Error ? error.message : "unknown error");
+          return undefined;
+        }
+      })();
+    }
+    return this.ffmpegPromise;
+  }
+
+  private async convertVideoToGif(inputPath: string, outputPath: string): Promise<boolean> {
+    const binary = await this.resolveFfmpeg();
+    if (!binary) return false;
     // Donor recipe: fps=12, scale=480, single-pass palette, first 10s.
     const filter = "fps=12,scale=480:-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=128[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5";
     return new Promise((resolve) => {
@@ -1005,7 +1090,7 @@ export class DiscordDmAdultModeAssistant {
 }
 
 function isVideoAttachment(item: { name: string; contentType?: string }): boolean {
-  return (item.contentType ?? "").startsWith("video/") || /\.(mp4|mov|webm)$/i.test(item.name);
+  return (item.contentType ?? "").startsWith("video/") || /\.(mp4|mov|webm|mkv)$/i.test(item.name);
 }
 function isGifAttachment(item: { name: string; contentType?: string }): boolean {
   return item.contentType === "image/gif" || /\.gif$/i.test(item.name);
