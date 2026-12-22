@@ -55,8 +55,8 @@ jobs:
               print(f"::error::hf-wan i2v-hardware-failed {type(e).__name__}: {str(e)[:400]}")
           # Animate Space: duplicate the proven ZeroGPU Space, private.
           try:
-              api.duplicate_space("alexnasa/Wan2.2-Animate-ZEROGPU", to_id=animate,
-                                  private=True, hardware="zero-a10g")
+              api.duplicate_repo("alexnasa/Wan2.2-Animate-ZEROGPU", to_id=animate,
+                                  repo_type="space", private=True, space_hardware="zero-a10g", exist_ok=True)
               print(f"::notice::hf-wan animate-duplicated={animate} private=true hardware=zero-a10g")
           except Exception as e:
               msg = str(e)
