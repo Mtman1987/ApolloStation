@@ -8,7 +8,8 @@ import {
   PUBLIC_DISCORD_STATE_KEY, signPrivateDmControlToken, verifyPrivateDmControlToken,
 } from "../apps/streamweaver/dist/private-dm-controls.js";
 import {
-  dmGalleryUrl, DmImageGalleryWeb, signDmGalleryToken, verifyDmGalleryToken,
+  dmGalleryUrl, DmImageGalleryWeb, purgePrivateLeaksFromPublic,
+  signDmGalleryToken, verifyDmGalleryToken,
 } from "../apps/streamweaver/dist/dm-image-gallery.js";
 import {
   DiscordDmAdultModeAssistant, parsePublicDiscordTrigger,
@@ -245,4 +246,69 @@ test("gallery web: private token cannot open public gallery and vice versa", asy
   assert.equal((await run(`/api/private-chat/gallery?k=${pubToken}`)).status, 403);
   assert.equal((await run(`/api/public-chat/gallery?k=${privToken}`)).status, 403);
   assert.equal((await run(`/api/private-chat/gallery?k=${privToken}`)).status, 200);
+});
+
+test("purge keeps guild-channel public media, purges DM-channel leaks", () => {
+  const item = (messageId, channelId) => ({
+    id: `id-${messageId}`, kind: "image", messageId, channelId,
+    url: "https://cdn.discordapp.com/attachments/x/y/generated.png",
+    createdAt: "2026-12-22T17:00:00.000Z",
+  });
+  const pub = { gifEnabled: false, gallery: [
+    item("100000000000000001", CHANNEL), // legit public, also indexed private
+    item("100000000000000002", DM_CHANNEL), // leaked private
+    item("100000000000000003", undefined), // channel-less, in private index
+  ] };
+  const priv = { gifEnabled: false, gallery: [
+    item("100000000000000001", CHANNEL),
+    item("100000000000000002", DM_CHANNEL),
+    item("100000000000000003", DM_CHANNEL),
+  ] };
+  const { state, purged } = purgePrivateLeaksFromPublic(pub, priv, DM_CHANNEL);
+  assert.equal(purged, 2);
+  assert.deepEqual(state.gallery.map((i) => i.messageId), ["100000000000000001"]);
+  assert.ok(!state.galleryDeleted.includes("100000000000000001"));
+});
+
+test("empty public gallery recovers generated image from token guild channel", async () => {
+  const store = fakeStore();
+  // Emptied index + a tombstone from the old purge: recovery must
+  // still bring the channel's generated image back and stick.
+  store.values.set(PUBLIC_DISCORD_STATE_KEY, {
+    gifEnabled: false, gallery: [], galleryDeleted: ["1584973955763015682"],
+    galleryScanAt: Date.now(),
+  });
+  store.values.set(PRIVATE_DM_STATE_KEY, { gifEnabled: false, gallery: [] });
+  const web = new DmImageGalleryWeb({
+    env: { DISCORD_BOT_TOKEN: "test-bot-token", DEV_STORE_CHANNEL_ID: DM_CHANNEL },
+    devStore: store,
+    fetchImpl: async (url) => {
+      assert.match(String(url), new RegExp(`/channels/${CHANNEL}/messages`));
+      return jsonResponse(200, [{
+        id: "1584973955763015682",
+        timestamp: "2026-12-22T17:10:00.000Z",
+        attachments: [{
+          id: "1584973955763015683", filename: "generated.png",
+          content_type: "image/png",
+          url: "https://cdn.discordapp.com/attachments/1/2/generated.png",
+        }],
+        embeds: [{ description: "🖼️ a red heeler", footer: { text: "Stella · test" } }],
+      }]);
+    },
+  });
+  let status = 0; let body = "";
+  const response = { setHeader() {}, end(chunk) { body = String(chunk ?? ""); },
+    set statusCode(value) { status = value; }, get statusCode() { return status; } };
+  const pubToken = signDmGalleryToken(CHANNEL, "test-bot-token", Date.now(), "public");
+  await web.handle({ method: "GET" }, response,
+    new URL(`https://apollo-node-2.hostless.app/api/public-chat/gallery?k=${pubToken}`));
+  assert.equal(status, 200);
+  assert.match(body, /Recovered 1 item/);
+  assert.match(body, /a red heeler/);
+  const saved = store.values.get(PUBLIC_DISCORD_STATE_KEY);
+  assert.deepEqual(saved.gallery.map((i) => i.messageId), ["1584973955763015682"]);
+  assert.ok(!(saved.galleryDeleted ?? []).includes("1584973955763015682"),
+    "un-tombstone sticks through patch-save");
+  // Private record untouched by public recovery.
+  assert.deepEqual(store.values.get(PRIVATE_DM_STATE_KEY).gallery, []);
 });
