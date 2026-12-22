@@ -102,6 +102,33 @@ export function createDevStoreClient(options = {}) {
     return null;
   }
 
+  // A cached message object carries the attachment URL from when it was
+  // cached. Another process (e.g. the StreamWeaver web toggle handler)
+  // edits the same store message in place, and Discord's CDN may keep
+  // serving the old file at the old signed URL — so a "reload" through
+  // the cache silently returns pre-edit state (GIF hide / adult toggle
+  // resurrecting). Re-fetch the message by ID to get the current
+  // attachment before downloading. 404 means it was deleted: evict and
+  // fall back to a fresh paginated find.
+  async function refreshMessage(key, cached) {
+    const channel = await dmChannel();
+    let message;
+    try {
+      message = await discord(`/channels/${channel}/messages/${cached.id}`);
+    } catch (error) {
+      if (error.status !== 404) throw error;
+      messageCache.delete(key);
+      return findMessage(key, { fresh: true });
+    }
+    if (!message || message.content !== marker(key) || !message.attachments?.length) {
+      messageCache.delete(key);
+      return findMessage(key, { fresh: true });
+    }
+    messageCache.set(key, message);
+    negativeCache.delete(key);
+    return message;
+  }
+
   async function download(message) {
     const res = await fetchImpl(message.attachments[0].url);
     if (!res.ok) {
@@ -118,8 +145,13 @@ export function createDevStoreClient(options = {}) {
   // overwrite a store they could not read (load-failure overwrite guard).
   async function load(key) {
     if (!enabled) return null;
+    const wasCached = messageCache.has(key);
     let message = await findMessage(key);
     if (!message) return null;
+    if (wasCached) {
+      message = await refreshMessage(key, message);
+      if (!message) return null;
+    }
     try {
       const value = await download(message);
       status.lastLoadAt = new Date().toISOString();

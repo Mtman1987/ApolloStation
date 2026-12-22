@@ -441,6 +441,10 @@ export class PrivateDmControlWeb {
         if (!store) return sendHtml(response, 503, controlPage("Adult Mode store unavailable", "The dev-store is not reachable right now; nothing was changed."));
         const state = await loadPrivateDmState(store);
         const nextAdult = !state.adultMode;
+        // Persist before patching the embed: a DM arriving in the patch
+        // window must already read the new state, or its reply (and its
+        // persist-merge) resurrects the old toggle.
+        await savePrivateDmState(store, { ...state, adultMode: nextAdult });
         const current = await discordRest(botToken, "GET", `/channels/${payload.c}/messages/${payload.m}`, undefined, fetchImpl);
         if (current.status === 200) {
           const embeds = recordOf(current.body)?.embeds;
@@ -450,7 +454,6 @@ export class PrivateDmControlWeb {
             await discordRest(botToken, "PATCH", `/channels/${payload.c}/messages/${payload.m}`, { embeds: [attachControls(embed, field)], allowed_mentions: { parse: [] } }, fetchImpl);
           }
         }
-        await savePrivateDmState(store, { ...state, adultMode: nextAdult });
         return sendHtml(response, 200, controlPage(nextAdult ? "Adult Mode ON 🔞" : "Adult Mode OFF 🔒", nextAdult ? "Adult messages now go only to the adult-capable lane with its own memory — never the standard providers." : "Back to the standard lane and standard memory. Adult context stays isolated."));
       }
       // GIF toggle: flip the persisted slot, then edit this embed.
@@ -490,17 +493,21 @@ export class PrivateDmControlWeb {
         baseUrl: privateDmControlBaseUrl(env), channelId: payload.c, messageId: payload.m,
         gifEnabled: nextEnabled, adultMode: Boolean(state.adultMode), ...(gifMessageId ? { gifMessageId } : {}), secret,
       });
-      const patched = await discordRest(botToken, "PATCH",
-        `/channels/${payload.c}/messages/${payload.m}`,
-        { embeds: [attachControls(withGif, field)], allowed_mentions: { parse: [] } }, fetchImpl);
-      if (patched.status !== 200) {
-        return sendHtml(response, 502, controlPage("Toggle failed", `Discord answered HTTP ${patched.status}. Try again in a moment.`));
-      }
+      // Persist before patching the embed (same race as Adult Mode): a
+      // DM arriving while we patch must read the new gifEnabled, or its
+      // reply shows the GIF again and its persist-merge writes the old
+      // value back over this hide.
       await savePrivateDmState(store, {
         ...state, gifEnabled: nextEnabled,
         ...(gifMessageId ? { gifMessageId } : {}),
         ...(gifUrl ? { gifUrl } : {}),
       });
+      const patched = await discordRest(botToken, "PATCH",
+        `/channels/${payload.c}/messages/${payload.m}`,
+        { embeds: [attachControls(withGif, field)], allowed_mentions: { parse: [] } }, fetchImpl);
+      if (patched.status !== 200) {
+        return sendHtml(response, 502, controlPage("Toggle saved, embed not updated", `The GIF setting was saved, but Discord answered HTTP ${patched.status} updating this reply. Your next message will use the new setting.`));
+      }
       return sendHtml(response, 200, controlPage(
         nextEnabled ? "Special GIF on 🎞️" : "Special GIF off 🚫",
         "Done — head back to Discord. You can close this tab."));

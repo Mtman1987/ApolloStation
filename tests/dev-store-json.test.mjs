@@ -207,3 +207,23 @@ test("client retries Discord 429 with retry_after instead of failing load", asyn
   assert.deepEqual(await client.load("k"), { v: 3 });
   assert.equal(calls, 2);
 });
+
+test("client load re-fetches cached message so cross-process edits are seen (GIF hide persists)", async () => {
+  // Another process edits the store message in place: same message id,
+  // new attachment. The old signed URL still serves the pre-edit file,
+  // so downloading through the forever-cache would resurrect gifEnabled.
+  let currentUrl = "https://cdn.example/before-hide.json.gz";
+  const message = () => ({ id: "9", content: "spacemountain-dev-store:k", attachments: [{ url: currentUrl }] });
+  const fetchImpl = async (url) => {
+    const u = String(url);
+    if (u.includes("/messages?")) return { ok: true, status: 200, json: async () => [message()] };
+    if (u.endsWith("/messages/9")) return { ok: true, status: 200, json: async () => message() };
+    const value = u.includes("before-hide") ? { gifEnabled: true } : { gifEnabled: false };
+    const buf = gzipSync(Buffer.from(JSON.stringify(value), "utf8"));
+    return { ok: true, status: 200, arrayBuffer: async () => buf };
+  };
+  const gateway = createDevStoreClient({ token: "t", userId: "u", channelId: "c", fetchImpl });
+  assert.deepEqual(await gateway.load("k"), { gifEnabled: true });
+  currentUrl = "https://cdn.example/after-hide.json.gz"; // web process hid the GIF
+  assert.deepEqual(await gateway.load("k"), { gifEnabled: false });
+});
