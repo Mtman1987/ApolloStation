@@ -78,32 +78,187 @@ test("strict-free chain: cloudflare first, pollinations fallback, adult horde-on
   assert.ok(adultSeen.every((url) => url.includes("aihorde.net")), "adult never downgrades to SFW providers");
 });
 
-// Adult !img retry ladder (MT 2026-12-21): first rung impossible in the
-// NSFW queue -> cheaper rung with adult models, check-poll, then status.
-test("adult horde image retries smaller rung when first is impossible", async () => {
+// Adult !img long queue (MT 2026-12-21): ONE 640x640/18 Horde job, a
+// ~26min wait_time estimate must NOT cancel/fail it — poll through the
+// queue until done, ack callback fires with position/wait, no DELETE.
+test("adult horde image waits out a long queue on one job, no cancel", async () => {
   const submits = [];
-  let job = 0;
-  const adult = await generateDmImage("adult scene", { adultMode: true, env: {}, fetchImpl: async (url, init = {}) => {
-    const u = String(url);
-    if (u.endsWith("/generate/async")) {
-      const body = JSON.parse(init.body);
-      submits.push(body);
-      assert.equal(body.nsfw, true);
-      assert.equal(body.censor_nsfw, false);
-      assert.equal(body.allow_downgrade, true);
-      return Response.json({ id: `job-${++job}` });
-    }
-    if (u.includes("/generate/check/job-1")) return Response.json({ done: false, is_possible: false });
-    if (u.includes("/generate/check/job-2")) return Response.json({ done: true, is_possible: true });
-    if (u.includes("/generate/status/job-2")) {
-      return Response.json({ generations: [{ img: PNG.toString("base64"), model: "WAI-NSFW-illustrious-SDXL" }] });
-    }
-    return Response.json({}); // DELETE cancel of job-1
-  } });
+  const methods = [];
+  let checks = 0;
+  let queued;
+  const adult = await generateDmImage("adult scene", {
+    adultMode: true, env: {}, hordePollMs: 1,
+    onHordeQueued: (info) => { queued = info; },
+    fetchImpl: async (url, init = {}) => {
+      const u = String(url);
+      methods.push(init.method ?? "GET");
+      if (u.endsWith("/generate/async")) {
+        const body = JSON.parse(init.body);
+        submits.push(body);
+        assert.equal(body.nsfw, true);
+        assert.equal(body.censor_nsfw, false);
+        assert.equal(body.models, undefined, "no model restriction: widest worker pool");
+        assert.equal(body.extra_slow_workers, true);
+        assert.equal(body.slow_workers, true);
+        assert.equal(body.trusted_workers, false);
+        assert.equal(body.validated_backends, false);
+        return Response.json({ id: "job-long", kudos: 12.5,
+          warnings: [{ code: "NoAvailableWorker", message: "queue is long" }] });
+      }
+      if (u.includes("/generate/check/job-long")) {
+        checks += 1;
+        if (checks === 1) {
+          return Response.json({ message: "try again", rc: "MaintenanceMode" }, { status: 503 });
+        }
+        if (checks <= 4) {
+          return Response.json({ done: false, is_possible: true, processing: 0,
+            wait_time: 1569, queue_position: 1140 });
+        }
+        return Response.json({ done: true, is_possible: true });
+      }
+      if (u.includes("/generate/status/job-long")) {
+        return Response.json({ generations: [{ img: PNG.toString("base64"), model: "WAI-NSFW-illustrious-SDXL" }] });
+      }
+      throw new Error(`unexpected fetch ${u}`);
+    },
+  });
   assert.match(adult.provider, /WAI-NSFW/);
-  assert.equal(submits.length, 2);
-  assert.ok(submits[0].params.width > submits[1].params.width, "retry rung is smaller/cheaper");
-  assert.ok(submits[0].models.includes("WAI-NSFW-illustrious-SDXL"));
+  assert.equal(submits.length, 1, "exactly one Horde job, no re-queue ladder");
+  assert.equal(submits[0].params.width, 640);
+  assert.equal(submits[0].params.steps, 18);
+  assert.equal(queued.kudos, 12.5);
+  assert.match(queued.warnings[0], /NoAvailableWorker/);
+  assert.ok(!methods.includes("DELETE"), "wait estimate never cancels the job");
+  assert.equal(queued.jobId, "job-long");
+  assert.equal(queued.waitTimeSec, 1569);
+  assert.equal(queued.queuePosition, 1140);
+});
+
+test("adult horde image fails only on sustained impossible/timeout, still one job", async () => {
+  // is_possible=false blips (worker churn) do not kill the job.
+  let blips = 0;
+  const survived = await generateDmImage("adult scene", {
+    adultMode: true, env: {}, hordePollMs: 1, hordeImpossibleMs: 60_000,
+    fetchImpl: async (url) => {
+      const u = String(url);
+      if (u.endsWith("/generate/async")) return Response.json({ id: "job-blip" });
+      if (u.includes("/generate/check/")) {
+        blips += 1;
+        return blips <= 2
+          ? Response.json({ done: false, is_possible: false })
+          : Response.json({ done: true, is_possible: true });
+      }
+      return Response.json({ generations: [{ img: PNG.toString("base64"), model: "m" }] });
+    },
+  });
+  assert.match(survived.provider, /ai-horde/);
+
+  let submits = 0;
+  await assert.rejects(generateDmImage("adult scene", {
+    adultMode: true, env: {}, hordePollMs: 1, hordeImpossibleMs: 5,
+    fetchImpl: async (url) => {
+      const u = String(url);
+      if (u.endsWith("/generate/async")) { submits += 1; return Response.json({ id: "job-x" }); }
+      return Response.json({ done: false, is_possible: false });
+    },
+  }), /is_possible=false sustained/);
+  assert.equal(submits, 1);
+
+  // Submit rejection surfaces sanitized rc/message, one attempt only.
+  await assert.rejects(generateDmImage("adult scene", {
+    adultMode: true, env: {}, hordePollMs: 1,
+    fetchImpl: async () => Response.json(
+      { message: "not enough kudos", rc: "KudosUpfront" }, { status: 403 }),
+  }), /rc=KudosUpfront.*not enough kudos/);
+
+  const methods = [];
+  await assert.rejects(generateDmImage("adult scene", {
+    adultMode: true, env: {}, hordePollMs: 1, hordeBudgetMs: 20,
+    fetchImpl: async (url, init = {}) => {
+      methods.push(init.method ?? "GET");
+      if (String(url).endsWith("/generate/async")) return Response.json({ id: "job-t" });
+      return Response.json({ done: false, is_possible: true, wait_time: 9999, queue_position: 9 });
+    },
+  }), /timed out/);
+  assert.equal(methods.filter((m) => m === "DELETE").length, 1,
+    "cancel only when the total budget truly expires");
+});
+
+// Adult !img in the DM: ack embed immediately with queue position/wait,
+// handle() returns while the job is still queued (sweep/other DMs not
+// blocked), then image + gallery archive land in the background.
+test("adult DM !img acks queue, returns unblocked, posts image when done", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "apollo-dm-adult-img-"));
+  const store = fakeStore({ gifEnabled: false, adultMode: true });
+  const posts = [];
+  let submits = 0;
+  let releaseJob = false;
+  const fetchImpl = async (url, init = {}) => {
+    const href = String(url);
+    if (href.endsWith("/generate/async")) {
+      submits += 1;
+      assert.equal(JSON.parse(init.body).nsfw, true);
+      return Response.json({ id: "job-dm" });
+    }
+    if (href.includes("/generate/check/job-dm")) {
+      return releaseJob
+        ? Response.json({ done: true, is_possible: true })
+        : Response.json({ done: false, is_possible: true, processing: 0, wait_time: 1569, queue_position: 1133 });
+    }
+    if (href.includes("/generate/status/job-dm")) {
+      assert.notEqual(init.method, "DELETE", "queued job is never cancelled");
+      return Response.json({ generations: [{ img: PNG.toString("base64"), model: "horde-model" }] });
+    }
+    if (href.includes("discord.com")) {
+      posts.push({ method: init.method ?? "GET", body: init.body });
+      if (init.body instanceof FormData) {
+        return Response.json({ id: "333333333333333334",
+          attachments: [{ url: "https://cdn.example/adult.png" }] });
+      }
+      return Response.json({ id: "444444444444444445" });
+    }
+    throw new Error(`unexpected fetch ${href}`);
+  };
+  const assistant = new DiscordDmAdultModeAssistant({
+    client: {
+      async invokeCommunityAssistant() { throw new Error("adult !img must not hit stellar"); },
+      async getExecutionJob() { return { billedUserId: "owner", state: "succeeded", result: { text: "hi" } }; },
+    },
+    databasePath: join(directory, "chat.sqlite"),
+    resolveIdentity: async () => ({ userId: "owner", tenantRole: "owner" }),
+    sender: { provider: "discord", async send() { return { providerMessageId: "sent" }; } },
+    pollMs: 1, imgHordePollMs: 1, discordBotToken: SECRET, devStore: store, fetchImpl,
+  });
+  try {
+    await assistant.handle({
+      schemaVersion: 1, tenantId: "spacemountainlive", provider: "discord",
+      connectionId: "apollo-shared-discord-bot", channelId: CHANNEL,
+      messageId: "555555555555555556", text: "!img an adult scene",
+      occurredAt: "2026-12-21T00:00:00.000Z", providerUserId: "767875979561009173",
+      username: "mtman1987", isBot: false, roles: ["member"], mentions: [],
+    });
+    // handle() returned with the job still queued: ack posted, no image yet.
+    const ack = posts.map((entry) => { try { return JSON.parse(entry.body); } catch { return undefined; } })
+      .find((b) => b?.embeds?.[0]?.description?.includes("queued on AI Horde"));
+    assert.ok(ack, "immediate ack embed");
+    assert.match(ack.embeds[0].description, /position ~1133/);
+    assert.match(ack.embeds[0].description, /~26 min/);
+    assert.equal(store.read().gallery?.length ?? 0, 0, "not archived before the job lands");
+    releaseJob = true;
+    await assistant.whenIdle();
+    assert.equal(submits, 1);
+    assert.equal(store.read().gallery.length, 1);
+    assert.equal(store.read().gallery[0].kind, "image");
+    const imagePost = posts.map((entry) => { try { return JSON.parse(entry.body); } catch { return undefined; } })
+      .find((b) => b?.embeds?.[0]?.image?.url === "https://cdn.example/adult.png");
+    assert.ok(imagePost, "background completion posts the image embed");
+    assert.match(imagePost.embeds[0].description, /\/api\/private-chat\/gallery\?k=/);
+  } finally {
+    releaseJob = true;
+    await assistant.whenIdle().catch(() => undefined);
+    assistant.close();
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 function fakeStore(initial) {

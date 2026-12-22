@@ -17,8 +17,8 @@ import {
   DmLaneUnavailableError, fetchGifAttachmentUrl, loadPrivateDmDevStore,
   normalizePrivateDmState, parseDmChainConfigJson, PRIVATE_DM_STATE_KEY,
   privateDmControlBaseUrl, resolveDmLaneConfig,
-  resolvePrivateDmControlSecret, routeDmIntentWithClassifier, savePrivateDmState,
-  type DevStoreLike, type DmChainConfig, type DmIntentClassifier, type DmIntentRoute,
+  resolvePrivateDmControlSecret, routeDmIntentWithClassifier, sanitizeHordeReason, savePrivateDmState,
+  type DevStoreLike, type DmChainConfig, type DmHordeQueueInfo, type DmIntentClassifier, type DmIntentRoute,
   type DmLaneExecutors, type PrivateDmState,
 } from "@spmt/streamweaver";
 import type { ChatProviderSenderV1, ProviderChatEnvelopeV1 } from "./index.js";
@@ -218,6 +218,8 @@ export class DiscordDmAdultModeAssistant {
     /** Owner Discord user id for the sandbox bypass; defaults to DEV_STORE_DISCORD_USER_ID / MT. */
     ownerDiscordUserId?: string;
     ffmpegBinary?: string;
+    /** Horde poll interval override for !img (tests). */
+    imgHordePollMs?: number;
     /** Injected lane adapters; absent lane = honest degrade, never fake. */
     laneExecutors?: DmLaneExecutors;
     /** DM/public chain config; defaults to DM_LANE_CHAIN_JSON env (non-secret). */
@@ -557,34 +559,94 @@ export class DiscordDmAdultModeAssistant {
         : "🖼️ The gallery link isn't available on this node yet (no control secret provisioned). Send `!img <description>` and I'll still generate.");
       return;
     }
-    try {
-      const generated = await generateDmImage(prompt, { adultMode, fetchImpl: this.fetchImpl() });
-      const extension = generated.contentType.split("/")[1] ?? "png";
-      const posted = await this.postAttachment(
-        message, generated.bytes, generated.contentType, `generated.${extension}`,
-        `🖼️ ${prompt.slice(0, 300)}`);
-      if (!posted) throw new Error("Discord refused the generated image upload");
-      const state = await this.loadState().catch(() => undefined);
-      if (state) {
-        this.state = archiveDmGalleryItem(state, {
-          kind: "image", messageId: posted.id, prompt: prompt.slice(0, 500),
-          provider: generated.provider,
-          ...(posted.url ? { url: posted.url } : {}),
+    if (adultMode) {
+      // Adult Horde queue runs ~26min (MT 2026-12-21): ONE job polled
+      // in the background up to 45min, ack embed right away with the
+      // queue position/wait, image+gallery posted here when it lands.
+      // Returning after the ack keeps the sweep + other DMs unblocked.
+      let ackResolve: (info: DmHordeQueueInfo | undefined) => void = () => undefined;
+      const ackInfo = new Promise<DmHordeQueueInfo | undefined>((resolve) => { ackResolve = resolve; });
+      let settled = false;
+      const background = (async () => {
+        try {
+          await this.finishImgCommand(message, prompt, true, galleryLink,
+            (info) => ackResolve(info));
+        } catch (error) {
+          console.error("[discord-dm] adult !img generation failed:", error instanceof Error ? error.message : "unknown error");
+          const reason = sanitizeHordeReason(error instanceof Error ? error.message : "");
+          await this.failureReply(message, undefined,
+            `the adult-capable image lane (AI Horde) didn't produce an image${reason ? ` (${reason})` : ""} — I won't downgrade adult prompts to standard providers`)
+            .catch(() => undefined);
+        } finally {
+          settled = true;
+          ackResolve(undefined);
+        }
+      })();
+      this.backgroundReplies.add(background);
+      void background.finally(() => this.backgroundReplies.delete(background));
+      const ack = await Promise.race([
+        ackInfo,
+        background.then(() => undefined),
+        new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 25_000)),
+      ]);
+      if (!settled) {
+        const waitMin = ack?.waitTimeSec ? Math.max(1, Math.round(ack.waitTimeSec / 60)) : undefined;
+        const queue = [
+          ack?.queuePosition ? `position ~${ack.queuePosition} in line` : undefined,
+          waitMin ? `Horde estimates ~${waitMin} min` : undefined,
+        ].filter(Boolean).join(", ");
+        console.info(`[discord-dm] adult !img queued job=${ack?.jobId ?? "?"} waitSec=${ack?.waitTimeSec ?? "?"} position=${ack?.queuePosition ?? "?"} message=${message.messageId}`);
+        await this.reply(message,
+          `🖼️ On it — your image is queued on AI Horde (the adult-capable lane)${queue ? ` (${queue})` : ""}. ` +
+          "That queue is slow, so I'll keep waiting in the background and post the image + gallery link here when it lands (up to ~45 min). " +
+          "Keep chatting in the meantime; nothing else is blocked." +
+          (ack?.warnings?.length ? `\nHorde warning: ${ack.warnings.join("; ")}` : ""),
+          "ai-horde · adult").catch((error) => {
+          console.error("[discord-dm] adult !img ack reply failed:", error instanceof Error ? error.message : "unknown error");
         });
-        await this.persistState();
       }
-      await this.reply(message, [
-        `🖼️ ${prompt.slice(0, 500)}`,
-        galleryLink ? `Gallery: ${galleryLink}` : undefined,
-        state ? undefined : "(Gallery archive is unavailable on this node, so this one isn't saved to !img.)",
-      ].filter(Boolean).join("\n\n"), generated.provider, posted.url);
+      return;
+    }
+    try {
+      await this.finishImgCommand(message, prompt, false, galleryLink);
     } catch (error) {
       console.error("[discord-dm] !img generation failed:", error instanceof Error ? error.message : "unknown error");
+      const reason = sanitizeHordeReason(error instanceof Error ? error.message : "");
       await this.failureReply(message, undefined,
-        adultMode
-          ? "the adult-capable image lane (AI Horde) didn't produce an image — I won't downgrade adult prompts to standard providers"
-          : "every strict-free image provider failed or is benched right now");
+        `every strict-free image provider failed or is benched right now${reason ? ` (${reason})` : ""}`);
     }
+  }
+
+  /** Generate + post attachment + archive gallery + reply with image. */
+  private async finishImgCommand(
+    message: DmMessage, prompt: string, adultMode: boolean,
+    galleryLink: string | undefined,
+    onHordeQueued?: (info: DmHordeQueueInfo) => void,
+  ): Promise<void> {
+    const generated = await generateDmImage(prompt, {
+      adultMode, fetchImpl: this.fetchImpl(),
+      ...(onHordeQueued ? { onHordeQueued } : {}),
+      ...(this.options.imgHordePollMs ? { hordePollMs: this.options.imgHordePollMs } : {}),
+    });
+    const extension = generated.contentType.split("/")[1] ?? "png";
+    const posted = await this.postAttachment(
+      message, generated.bytes, generated.contentType, `generated.${extension}`,
+      `🖼️ ${prompt.slice(0, 300)}`);
+    if (!posted) throw new Error("Discord refused the generated image upload");
+    const state = await this.loadState().catch(() => undefined);
+    if (state) {
+      this.state = archiveDmGalleryItem(state, {
+        kind: "image", messageId: posted.id, prompt: prompt.slice(0, 500),
+        provider: generated.provider,
+        ...(posted.url ? { url: posted.url } : {}),
+      });
+      await this.persistState();
+    }
+    await this.reply(message, [
+      `🖼️ ${prompt.slice(0, 500)}`,
+      galleryLink ? `Gallery: ${galleryLink}` : undefined,
+      state ? undefined : "(Gallery archive is unavailable on this node, so this one isn't saved to !img.)",
+    ].filter(Boolean).join("\n\n"), generated.provider, posted.url);
   }
 
   /** Store media as a DM attachment message (the gallery/GIF storage). */
