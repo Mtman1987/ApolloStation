@@ -153,12 +153,15 @@ export function createBulletinServer({ statePath = process.env.APOLLO_BULLETIN_S
         break; // One bounded task per Hostless cron tick.
       }
       if (source === "hostless-cron") {
-        const completionActivityLength = state.activity.length;
         log("hostless-cron-tick-completed", null, String(processed));
+        // Capture the exact event object after log() applies its 300-entry cap.
+        // A length-based splice is unsafe when the cap is already full: the
+        // append may evict an older event while the array length stays 300.
+        const completionEvent = state.activity.at(-1);
         try { await save({ strict: true }); }
         catch (error) {
-          // Do not leave a success marker in memory if its durable write failed.
-          state.activity.splice(completionActivityLength);
+          // Remove only this success event; preserve prior activity.
+          state.activity = state.activity.filter(event => event !== completionEvent);
           throw error;
         }
       }
