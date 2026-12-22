@@ -38,7 +38,7 @@ export class DiscordDmAdultModeStore {
   constructor(path: string) {
     this.db = new DatabaseSync(path, { timeout: 5_000 });
     this.db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
-    this.db.exec("CREATE TABLE IF NOT EXISTS discord_dm_preferences(tenant_id TEXT NOT NULL,user_id TEXT NOT NULL,adult_mode INTEGER NOT NULL DEFAULT 0,updated_at TEXT NOT NULL,PRIMARY KEY(tenant_id,user_id)) STRICT; CREATE TABLE IF NOT EXISTS discord_dm_processed(tenant_id TEXT NOT NULL,user_id TEXT NOT NULL,message_id TEXT NOT NULL,processed_at TEXT NOT NULL,PRIMARY KEY(tenant_id,user_id,message_id)) STRICT");
+    this.db.exec("CREATE TABLE IF NOT EXISTS discord_dm_preferences(tenant_id TEXT NOT NULL,user_id TEXT NOT NULL,adult_mode INTEGER NOT NULL DEFAULT 0,updated_at TEXT NOT NULL,PRIMARY KEY(tenant_id,user_id)) STRICT; CREATE TABLE IF NOT EXISTS discord_dm_adult_history(id INTEGER PRIMARY KEY AUTOINCREMENT,tenant_id TEXT NOT NULL,user_id TEXT NOT NULL,role TEXT NOT NULL,text TEXT NOT NULL,created_at TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS discord_dm_processed(tenant_id TEXT NOT NULL,user_id TEXT NOT NULL,message_id TEXT NOT NULL,processed_at TEXT NOT NULL,PRIMARY KEY(tenant_id,user_id,message_id)) STRICT");
   }
   adultMode(tenantId: string, userId: string): boolean {
     const row = this.db.prepare("SELECT adult_mode AS value FROM discord_dm_preferences WHERE tenant_id=? AND user_id=?").get(tenantId,userId) as {value?:number}|undefined;
@@ -50,6 +50,17 @@ export class DiscordDmAdultModeStore {
   }
   setAdultMode(tenantId: string, userId: string, enabled: boolean): void {
     this.db.prepare("INSERT INTO discord_dm_preferences(tenant_id,user_id,adult_mode,updated_at) VALUES(?,?,?,?) ON CONFLICT(tenant_id,user_id) DO UPDATE SET adult_mode=excluded.adult_mode,updated_at=excluded.updated_at").run(tenantId,userId,enabled?1:0,new Date().toISOString());
+  }
+  adultHistory(tenantId: string, userId: string, limit = 30): Array<{role:string;text:string}> {
+    const rows = this.db.prepare("SELECT role,text FROM discord_dm_adult_history WHERE tenant_id=? AND user_id=? ORDER BY id DESC LIMIT ?").all(tenantId,userId,limit) as Array<{role:string;text:string}>;
+    return rows.reverse();
+  }
+  appendAdultTurn(tenantId: string, userId: string, userText: string, assistantText: string): void {
+    const now = new Date().toISOString();
+    const insert = this.db.prepare("INSERT INTO discord_dm_adult_history(tenant_id,user_id,role,text,created_at) VALUES(?,?,?,?,?)");
+    insert.run(tenantId,userId,"user",userText.slice(0,6000),now);
+    insert.run(tenantId,userId,"assistant",assistantText.slice(0,6000),now);
+    this.db.prepare("DELETE FROM discord_dm_adult_history WHERE tenant_id=? AND user_id=? AND id NOT IN (SELECT id FROM discord_dm_adult_history WHERE tenant_id=? AND user_id=? ORDER BY id DESC LIMIT 100)").run(tenantId,userId,tenantId,userId);
   }
   close(): void { this.db.close(); }
 }
@@ -244,16 +255,26 @@ export class DiscordDmAdultModeAssistant {
     console.info(`[discord-dm] claimed DM message=${message.messageId} tenant=${message.tenantId}; reply owed`);
 
     const action = adultModeCommand(message.text);
-    const enabled = this.settings.adultMode(message.tenantId,identity.userId);
+    const dmState = await this.loadState().catch(() => undefined);
+    const enabled = Boolean(dmState?.adultMode) || this.settings.adultMode(message.tenantId,identity.userId);
     if (action) {
       const next = action === "status" ? enabled : action === "on" ? true : action === "off" ? false : !enabled;
-      if (action !== "status") this.settings.setAdultMode(message.tenantId,identity.userId,next);
+      if (action !== "status") {
+        this.settings.setAdultMode(message.tenantId,identity.userId,next);
+        if (dmState) { dmState.adultMode = next; this.state = dmState; await this.persistState(); }
+      }
       await this.reply(message, action === "status"
-        ? `Adult Mode is ${enabled ? "ON" : "OFF"}.`
-        : `Adult Mode is now ${next ? "ON" : "OFF"}.`);
+        ? `Adult Mode is ${enabled ? "ON 🔞 — adult lane only, isolated memory" : "OFF 🔒 — standard lane"}.`
+        : next
+          ? "Adult Mode is now ON 🔞. Adult messages go only to the adult-capable lane with its own memory — never the standard providers, so refusals can't poison standard replies."
+          : "Adult Mode is now OFF 🔒. Back to the standard lane and standard memory; adult context stays isolated.");
       return;
     }
 
+    if (enabled) {
+      await this.handleAdultChat(message, identity.userId);
+      return;
+    }
     // Natural-language lane routing, reply in kind by default. Only a
     // GIF-slot route captures the special GIF; a video sent for
     // analysis/generation goes to its lane instead.
@@ -289,9 +310,7 @@ export class DiscordDmAdultModeAssistant {
       instructions: [
         "You are the owner's private Discord DM assistant.",
         "Answer the latest message directly and naturally. Do not mention internal model names, Qwen, local inference, or provider routing.",
-        enabled
-          ? "Adult Mode is enabled: use a candid, mature conversational tone where appropriate, while following applicable safety rules."
-          : "Adult Mode is disabled: keep the conversation within the standard assistant tone and boundaries.",
+        "Adult Mode is disabled: keep the conversation within the standard assistant tone and boundaries.",
       ].join("\n"),
       memoryPolicy: "conversation" as const,
     };
@@ -304,7 +323,7 @@ export class DiscordDmAdultModeAssistant {
         userId: identity.userId,
         message: `Private Discord message from ${message.displayName || message.username}:\n${message.text}`,
         surface: "app",
-        conversationId: `discord-private:${identity.userId}`,
+        conversationId: `discord-private:${identity.userId}:standard`,
         routingPreference: "automatic",
         remember: true,
         presentation,
@@ -346,6 +365,56 @@ export class DiscordDmAdultModeAssistant {
         console.error("[discord-dm] failure reply itself failed:",
           replyError instanceof Error ? replyError.message : "unknown error");
       });
+    }
+  }
+
+  /**
+   * Adult lane (MT 2026-12-21): adult messages + adult history go ONLY
+   * to the adult-capable free provider (AI Horde volunteer network).
+   * Never the stellar/standard chain, never standard memory — a refusal
+   * or adult context can never poison standard replies. Failure is an
+   * honest embed, never a silent downgrade to a non-adult provider.
+   */
+  private async handleAdultChat(message: DmMessage, userId: string): Promise<void> {
+    const apiKey = (process.env.AI_HORDE_API_KEY ?? "").trim();
+    try {
+      const history = this.settings.adultHistory(message.tenantId, userId);
+      const prompt = [
+        "You are Athena, the owner's private Discord DM assistant. Adult Mode is ON: all participants are unambiguously 18+ and consenting; candid mature conversation is allowed within applicable safety rules. No minors, age ambiguity, coercion, or sexualized real people. Respect stop/safeword requests immediately.",
+        ...history.map((turn) => `${turn.role === "user" ? "User" : "Athena"}: ${turn.text}`),
+        `User: ${message.text}`,
+        "Athena:",
+      ].join("\n\n").slice(-24000);
+      const fetchImpl = this.fetchImpl();
+      const submit = await fetchImpl("https://aihorde.net/api/v2/generate/text/async", {
+        method: "POST",
+        headers: { "content-type": "application/json", apikey: apiKey || "0000000000", "Client-Agent": "SpaceMountain:1.0:spacemountain.live" },
+        body: JSON.stringify({ prompt, params: { max_length: 512, temperature: 0.8, top_p: 0.95 }, models: [] }),
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!submit.ok) throw new Error(`AI Horde submit HTTP ${submit.status}`);
+      const submitted = await submit.json() as { id?: string };
+      if (!submitted.id) throw new Error("AI Horde returned no job id");
+      const deadline = Date.now() + 240_000;
+      while (Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 5_000));
+        const check = await fetchImpl(`https://aihorde.net/api/v2/generate/text/status/${submitted.id}`, {
+          headers: { apikey: apiKey || "0000000000", "Client-Agent": "SpaceMountain:1.0:spacemountain.live" },
+          signal: AbortSignal.timeout(30_000),
+        });
+        if (!check.ok) continue;
+        const status = await check.json() as { done?: boolean; generations?: Array<{ text?: string; model?: string }> };
+        if (!status.done) continue;
+        const answer = String(status.generations?.[0]?.text ?? "").trim();
+        if (!answer) throw new Error("AI Horde returned an empty reply");
+        this.settings.appendAdultTurn(message.tenantId, userId, message.text, answer);
+        await this.reply(message, answer, `ai-horde${status.generations?.[0]?.model ? `/${status.generations[0].model}` : ""} · adult`);
+        return;
+      }
+      throw new Error("AI Horde timed out (volunteer queue)");
+    } catch (error) {
+      console.error("[discord-dm] adult lane failed:", error instanceof Error ? error.message : "unknown error");
+      await this.failureReply(message, undefined, "the adult-capable lane didn't answer (I won't downgrade adult messages to standard providers)");
     }
   }
 
@@ -781,7 +850,7 @@ export class DiscordDmAdultModeAssistant {
       }
       next = attachControls(next, buildControlField({
         baseUrl, channelId: message.channelId, messageId: postedId,
-        gifEnabled: Boolean(state?.gifEnabled),
+        gifEnabled: Boolean(state?.gifEnabled), adultMode: Boolean(state?.adultMode),
         ...(state?.gifMessageId ? { gifMessageId: state.gifMessageId } : {}),
         secret,
       }));
