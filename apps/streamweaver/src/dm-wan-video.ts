@@ -17,10 +17,12 @@
 // exhaustion is reported honestly, never retried in a hammer loop and
 // never overflowed to a paid provider.
 //
-// Adult gating: these are COMMUNITY Spaces — adult prompts/images must
-// never be sent to them. adultMode=true fails before any network call;
-// adult !img stays on the AI Horde lane. Public is standard-only by
-// construction (no adult lane exists there).
+// Adult gating: COMMUNITY Spaces must never see adult prompts/images.
+// When MT's own private Spaces are configured (WAN_PRIVATE_I2V_SPACE /
+// WAN_PRIVATE_ANIMATE_SPACE = "<hf-user>/<space>"), adult jobs route
+// ONLY there; without them adultMode fails before any network call.
+// Standard jobs prefer the private Spaces too once configured.
+// Public is standard-only by construction.
 //
 // Auth: HF_TOKEN (free HF account token) from the runtime env, synced
 // from the GitHub Actions secret of the same name. Without it the lane
@@ -137,12 +139,28 @@ export function wanQuotaNote(priority: WanPriority): string {
       : "private DM jobs jump ahead of public ones in line.");
 }
 
-function guardAdultAndToken(options: WanOptions): string {
-  if (options.adultMode) {
+export type WanLane = "i2v" | "animate";
+
+/** MT's own private Space id for a lane, if configured. */
+export function privateWanSpace(lane: WanLane, env: NodeJS.ProcessEnv): string {
+  const raw = (lane === "i2v" ? env.WAN_PRIVATE_I2V_SPACE : env.WAN_PRIVATE_ANIMATE_SPACE) ?? "";
+  const id = raw.trim();
+  return /^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(id) ? id : "";
+}
+
+/** hf.space subdomain for a Space id: owner-name, lowercased, [._] -> -. */
+export function wanSpaceBase(spaceId: string): string {
+  const host = spaceId.toLowerCase().replace(/\//g, "-").replace(/[._]/g, "-");
+  return `https://${host}.hf.space`;
+}
+
+function guardAdultAndToken(options: WanOptions, lane: WanLane): string {
+  const env = options.env ?? process.env;
+  if (options.adultMode && !privateWanSpace(lane, env)) {
     throw new WanVideoError("adult-blocked",
-      "Adult Mode video can't go to a community Hugging Face Space, so !vid/!mimic are standard-lane only — turn Adult Mode off for video, or use !img (adult images stay on AI Horde)");
+      "Adult Mode video needs your own private Hugging Face Space (community Spaces must never see adult prompts), and it isn't wired yet — turn Adult Mode off for video, or use !img (adult images stay on AI Horde)");
   }
-  const token = hfToken(options.env ?? process.env);
+  const token = hfToken(env);
   if (!token) {
     throw new WanVideoError("not-configured",
       "the Wan video lane isn't sealed yet (HF_TOKEN missing on this node) — no clip was generated and no quota was spent");
@@ -490,13 +508,15 @@ function resolveBase(pinned: string, override?: string): string {
 }
 
 async function runWanJob(
-  space: string, pinnedBase: string, apiName: string,
+  lane: WanLane, communitySpace: string, communityBase: string, apiName: string,
   buildInputs: (upload: (media: WanMediaInput) => Promise<Record<string, unknown>>,
     schema: GradioParam[] | undefined) => Promise<unknown[]>,
   provider: string, options: WanOptions, defaultTimeoutMs: number,
 ): Promise<WanGeneratedVideo> {
-  const token = guardAdultAndToken(options);
-  const base = resolveBase(pinnedBase, options.spaceBaseUrl);
+  const token = guardAdultAndToken(options, lane);
+  const priv = privateWanSpace(lane, options.env ?? process.env);
+  const space = priv || communitySpace;
+  const base = resolveBase(priv ? wanSpaceBase(priv) : communityBase, options.spaceBaseUrl);
   const fetchImpl = options.fetchImpl ?? fetch;
   const headers = { authorization: `Bearer ${token}` };
   const queue = options.queue ?? sharedWanQueue;
@@ -526,7 +546,7 @@ export async function generateWanVideo(
 ): Promise<WanGeneratedVideo> {
   const duration = Math.min(5, Math.max(1, options.durationSec ?? 4));
   const seed = Math.floor(Math.random() * 2_000_000_000);
-  return runWanJob(WAN_I2V_SPACE, WAN_I2V_BASE, "generate_video",
+  return runWanJob("i2v", WAN_I2V_SPACE, WAN_I2V_BASE, "generate_video",
     async (upload, schema) => {
       const imageData = await upload(image);
       if (!schema) {
@@ -561,7 +581,7 @@ export async function generateWanMimic(
   options: WanOptions & { durationSec?: number } = {},
 ): Promise<WanGeneratedVideo> {
   const duration = Math.min(10, Math.max(1, options.durationSec ?? 5));
-  return runWanJob(WAN_ANIMATE_SPACE, WAN_ANIMATE_BASE, "animate_scene",
+  return runWanJob("animate", WAN_ANIMATE_SPACE, WAN_ANIMATE_BASE, "animate_scene",
     async (upload, schema) => {
       const [videoData, imageData] = [await upload(drivingVideo), await upload(image)];
       if (!schema) {

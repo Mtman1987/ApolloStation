@@ -1,0 +1,69 @@
+name: hf-wan-setup
+# Manual only: probe HF_TOKEN (status only, never the value), create MT's
+# private ZeroGPU Wan Spaces, upload the I2V app, duplicate Animate.
+# Free tier only: hardware zero-a10g, visibility private. No paid GPU.
+on:
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Probe token + create private ZeroGPU Spaces
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          pip install -q "huggingface_hub>=0.26"
+          python3 - <<'PY'
+          import os, sys
+          token = os.environ.get("HF_TOKEN", "").strip()
+          if not token:
+              print("HF_TOKEN secret is EMPTY/missing in Actions — seal it as a repository secret named exactly HF_TOKEN")
+              sys.exit(1)
+          from huggingface_hub import HfApi
+          api = HfApi(token=token)
+          me = api.whoami()
+          user = me.get("name") or me.get("fullname") or "?"
+          print(f"HF whoami: 200 user={user} type={me.get('type')}")
+          i2v = f"{user}/spacemountain-wan-i2v"
+          animate = f"{user}/spacemountain-wan-animate"
+          # I2V Space (private, Gradio, ZeroGPU)
+          try:
+              api.create_repo(i2v, repo_type="space", space_sdk="gradio", private=True, exist_ok=True)
+              print(f"space ready: {i2v} (private)")
+          except Exception as e:
+              print(f"create {i2v} failed: {type(e).__name__}: {e}"); sys.exit(1)
+          for name in ["app.py", "requirements.txt", "README.md"]:
+              api.upload_file(path_or_fileobj=f"hf-wan-space/i2v-space/{name}",
+                              path_in_repo=name, repo_id=i2v, repo_type="space")
+              print(f"uploaded {name}")
+          try:
+              api.request_space_hardware(i2v, hardware="zero-a10g")
+              print("i2v hardware: zero-a10g requested")
+          except Exception as e:
+              print(f"i2v hardware request note: {type(e).__name__}: {e}")
+          # Animate Space: duplicate the proven ZeroGPU Space, private.
+          try:
+              api.duplicate_space("alexnasa/Wan2.2-Animate-ZEROGPU", to_id=animate,
+                                  private=True, hardware="zero-a10g")
+              print(f"space duplicated: {animate} (private, zero-a10g)")
+          except Exception as e:
+              msg = str(e)
+              if "already" in msg.lower() or "exists" in msg.lower() or "409" in msg:
+                  print(f"animate space already exists: {animate}")
+              else:
+                  print(f"duplicate animate failed: {type(e).__name__}: {e}")
+                  print("Fallback: duplicate alexnasa/Wan2.2-Animate-ZEROGPU manually as private ZeroGPU")
+          for sid in (i2v, animate):
+              try:
+                  info = api.space_info(sid)
+                  print(f"{sid}: private={info.private} sdk={info.sdk} hardware={getattr(info,'runtime',None)}")
+              except Exception as e:
+                  print(f"{sid}: info failed {type(e).__name__}")
+          print("Next: run hostless-env-sync so Node 2 gets HF_TOKEN + private Space ids")
+          PY

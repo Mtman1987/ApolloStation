@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   extractWanVideoRef, generateWanMimic, generateWanVideo, parseMimicCommand,
-  WanPriorityQueue, WanVideoError,
+  WanPriorityQueue, WanVideoError, privateWanSpace, wanSpaceBase,
 } from "../apps/streamweaver/dist/dm-wan-video.js";
 import { DiscordDmAdultModeAssistant } from "../apps/chat-gateway/dist/discord-dm-adult-mode.js";
 
@@ -137,7 +137,7 @@ test("wan adult gate + missing token fail before any network call", async () => 
   await assert.rejects(
     generateWanVideo(image, "adult scene", { env: ENV, fetchImpl, adultMode: true }),
     (e) => e instanceof WanVideoError && e.code === "adult-blocked"
-      && /community Hugging Face Space/.test(e.message));
+      && /private Hugging Face Space/.test(e.message));
   await assert.rejects(
     generateWanMimic(image, driving, { env: ENV, fetchImpl, adultMode: true }),
     (e) => e.code === "adult-blocked");
@@ -350,4 +350,21 @@ test("public !mimic: standard-only, self-cleaning ack, clip to public gallery", 
     assistant.close();
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test("wan adult routes only to MT private Space when configured", async () => {
+  assert.equal(privateWanSpace("i2v", { WAN_PRIVATE_I2V_SPACE: "mtman1212/spacemountain-wan-i2v" }),
+    "mtman1212/spacemountain-wan-i2v");
+  assert.equal(privateWanSpace("i2v", { WAN_PRIVATE_I2V_SPACE: "https://evil.example/x" }), "");
+  assert.equal(wanSpaceBase("mtman1212/spacemountain-wan-i2v"),
+    "https://mtman1212-spacemountain-wan-i2v.hf.space");
+  const priv = spaceFetch({});
+  const out = await generateWanVideo(image, "adult scene", {
+    env: { ...ENV, WAN_PRIVATE_I2V_SPACE: "mtman1212/spacemountain-wan-i2v" },
+    fetchImpl: priv.fetchImpl, adultMode: true, queue: new WanPriorityQueue(),
+  });
+  assert.ok(out.bytes.equals(MP4));
+  assert.equal(out.space, "mtman1212/spacemountain-wan-i2v");
+  assert.ok(priv.seen.every(({ href }) => href.startsWith("https://mtman1212-spacemountain-wan-i2v.hf.space")),
+    "adult job touched only the private Space host");
 });
