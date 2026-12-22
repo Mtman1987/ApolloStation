@@ -27,6 +27,9 @@ test("cross-stream: only full @botaccount or reply, only owner/streamer, then 10
   const casual = planStreamWeaverPersonaRoute(delivery("viewer-casual", 5, "athena explain this"), config, summon.openSummonUntil);
   assert.equal(casual.kind, "invoke");
   assert.equal(casual.openSummonUntil, at(15));
+  // Inside a cross-stream window the name must be up front: a
+  // middle/end mention does not keep the bot talking there.
+  assert.equal(planStreamWeaverPersonaRoute(delivery("viewer-middle", 5, "isn't that right athena"), config, summon.openSummonUntil).kind, "ignored");
   // Alias inside window is still owner/admin only.
   assert.equal(planStreamWeaverPersonaRoute(delivery("viewer-alias", 5, "annie explain"), config, summon.openSummonUntil).kind, "ignored");
   // Window expired: bot has left.
@@ -46,6 +49,9 @@ test("home-channel mentions work without a summon while bot messages never dispa
   assert.equal(planStreamWeaverPersonaRoute(home, config).kind, "invoke");
   const homeCasual = delivery("home-2", 0, "athena hello", { channelId: "home-channel" });
   assert.equal(planStreamWeaverPersonaRoute(homeCasual, config).kind, "invoke");
+  // Home stream: name anywhere triggers (beginning/middle/end).
+  const homeMiddle = delivery("home-3", 0, "isn't that right athena", { channelId: "home-channel" });
+  assert.equal(planStreamWeaverPersonaRoute(homeMiddle, config).kind, "invoke");
   const bot = delivery("bot-1", 0, "@athena loop", { channelId: "home-channel", actor: { providerUserId: "bot", username: "anotherbot", isBot: true, roles: ["member"] } });
   assert.deepEqual(planStreamWeaverPersonaRoute(bot, config), { kind: "ignored", reason: "bot" });
 });
