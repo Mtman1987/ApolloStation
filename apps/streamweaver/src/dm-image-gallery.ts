@@ -551,7 +551,7 @@ export async function generateDmImage(
       try {
         const dial = adultImageDial(clean);
         const image = await generatePrivateSpaceImage(
-          dial.prompt.split(" ### ")[0], dial.negative,
+          dial.prompt.split(" ### ")[0] ?? clean, dial.negative,
           { env, fetchImpl, adultMode: true, priority: "private" });
         return { bytes: image.bytes, contentType: image.contentType, provider: image.provider };
       } catch (error) {

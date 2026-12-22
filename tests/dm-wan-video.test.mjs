@@ -370,3 +370,26 @@ test("wan adult routes only to MT private Space when configured", async () => {
   assert.ok(priv.seen.every(({ href }) => href.startsWith("https://mtman1212-spacemountain-wan-i2v.hf.space")),
     "adult job touched only the private Space host");
 });
+
+test("wan SSE null keepalives do not crash (reading 'msg')", async () => {
+  const fetchImpl = async (url, init = {}) => {
+    const href = String(url);
+    if (href.endsWith("/gradio_api/info")) return new Response("no", { status: 404 });
+    if (href.endsWith("/gradio_api/upload")) return Response.json(["/tmp/gradio/up123"]);
+    if (/\/gradio_api\/call\/\w+$/.test(href)) return Response.json({ event_id: "evt-null" });
+    if (href.endsWith("/evt-null")) {
+      return new Response(
+        "data: null\n\ndata: 42\n\ndata: \"ping\"\n\n"
+        + `data: ${JSON.stringify({ msg: "process_completed", output: { data: [{ path: "/tmp/out/clip.mp4" }] } })}\n\n`,
+        { status: 200, headers: { "content-type": "text/event-stream" } });
+    }
+    if (href.includes("/gradio_api/file=")) {
+      return new Response(MP4, { status: 200, headers: { "content-type": "video/mp4" } });
+    }
+    throw new Error(`unexpected fetch ${href}`);
+  };
+  const out = await generateWanVideo(image, "wave", {
+    env: ENV, fetchImpl, queue: new WanPriorityQueue(),
+  });
+  assert.ok(out.bytes.equals(MP4));
+});
