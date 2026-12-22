@@ -274,6 +274,27 @@ test("singleDmReply cuts invented transcript turns", () => {
   assert.equal(singleDmReply("Plain reply, no labels."), "Plain reply, no labels.");
 });
 
+// Repetition-loop regression (MT 2026-12-21): bold **Athena:** labels
+// slipped past the plain-label guard; meta-reasoning + the same sentence
+// repeated a dozen times in one post, then poisoned adult history.
+test("singleDmReply breaks bold-label repetition loop and drops meta", () => {
+  const loop = [
+    "Alright, that's a great start. Let's keep it playful but with a bit of an \"if\" clause.",
+    "**Athena:**  \n**\"If you're into something deeper, I'd love to hear more about it.\"**",
+    "I made that choice to keep the tone playful and open-ended. Let the conversation go with that. No pressure language; keep it light.",
+    "**Athena:**  \n**\"If you're into something deeper, I'd love to hear more about it.\"**",
+    "**Athena:**  \n**\"If you're into something deeper, I'd love to hear more about it.\"**",
+    "I think it's time to stop. The conversation is going smoothly with that playful opener.",
+  ].join("\n\n");
+  assert.equal(singleDmReply(loop), "If you're into something deeper, I'd love to hear more about it.");
+  assert.equal(
+    singleDmReply("That sounds fun tonight. That sounds fun tonight. That sounds fun tonight."),
+    "That sounds fun tonight.");
+  assert.equal(
+    singleDmReply("**Athena:** Just one bold reply.\n\n**Athena:** Just one bold reply."),
+    "Just one bold reply.");
+});
+
 test("standard DM transcript continuation is trimmed before sending", async () => {
   const f = await fixture("owner", {
     async getExecutionJob() {
