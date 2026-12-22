@@ -22,6 +22,9 @@ jobs:
           AGNES_API_KEY: ${{ secrets.AGNES_API_KEY }}
         run: |
           node <<'NODE'
+          const fs = await import("node:fs");
+          const summary = (line) => { try { fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, line + "\n"); } catch {} };
+          for (const fn of ["log","error"]) { const orig = console[fn]; console[fn] = (...a) => { summary(a.join(" ")); orig(...a); }; }
           const rawKey = process.env.AGNES_API_KEY || "";
           const key = rawKey.trim();
           if (!key) { console.error("AGNES_API_KEY secret is empty — seal it first."); process.exit(1); }
