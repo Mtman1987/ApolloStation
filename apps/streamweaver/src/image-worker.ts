@@ -29,7 +29,26 @@ export class StreamWeaverImageWorker {
       if(job.input.mediaVisibility!=="private"){const access=publicSettings?.publicAccess??"everyone";if(access==="off"||(access==="mods"&&!["owner","admin","moderator"].includes(actorRole)))throw new Error("The streamer has restricted public image generation");}
       const scope=job.input.mediaVisibility==="private"?`private:${job.billedUserId}`:"public",scopedSettings=this.options.settings?await this.options.settings.read(job.tenantId,scope):undefined,settings=normalizeGenerationSettings({contentModeration:scope==="public",...(scopedSettings??{}),...(job.input.generationSettings&&typeof job.input.generationSettings==="object"?job.input.generationSettings:{})});
       const contentModeration=scope==="public"?(publicSettings?.contentModeration??true):settings.contentModeration===true;
-      await this.client.heartbeatExecutionJob(...lease, { percent: 10, message: "Generating image with the configured provider chain" }, 15 * 60_000);
+      await this.client.heartbeatExecutionJob(...lease, { percent: 10, message: job.input.kind==="video" ? "Generating video with the configured provider" : "Generating image with the configured provider chain" }, 15 * 60_000);
+      if(job.input.kind==="video"){
+        // SeaArt image-to-video (orphaned backend, now reachable from the
+        // Image & Video Studio). Only runs when the web layer created the
+        // job, which requires the owner's explicit enable flag — SeaArt
+        // spends credits and is not part of the strict-free chain.
+        if(job.input.mediaVisibility!=="private")throw new Error("Video generation is private-only");
+        const firstFrame=String(job.input.firstFrame??"").trim();
+        if(!firstFrame.startsWith("https://"))throw new Error("Video generation requires a public https first-frame URL");
+        const video=await this.service.video({prompt,firstFrame,modelNo:settings.modelNo||String(job.input.model||this.options.modelNo),modelVerNo:settings.modelVerNo||String(job.input.modelVerNo||this.options.modelVerNo),duration:Math.max(1,Math.min(10,Math.trunc(Number(job.input.duration)||5))),enhancePrompt:false});
+        if(!this.client.uploadMediaAsset)throw new Error("Generated video storage is unavailable");
+        const mediaAssetIds:string[]=[];
+        for(const [index,url] of video.resourceUrls.entries()){
+          const downloaded=await downloadGeneratedVideo(url,this.options.fetchImpl);
+          const asset=await this.client.uploadMediaAsset(job.tenantId,{name:`Generated video ${index+1}`,contentType:downloaded.contentType,purpose:"video"},downloaded.bytes,`video:${job.id}:${index}`,{jobId:job.id,leaseId:job.leaseId,fencingEpoch:job.fencingEpoch});
+          mediaAssetIds.push(asset.id);
+        }
+        await this.client.succeedExecutionJob(...lease,{schemaVersion:1,kind:"video",provider:video.provider,prompt:video.prompt,attemptedProviders:video.attemptedProviders,mediaAssetIds,text:`Saved ${mediaAssetIds.length} private video${mediaAssetIds.length===1?"":"s"} to Media Files.`});
+        this.completedJobs+=1;return;
+      }
       let media=this.options.settings?await this.options.settings.generated<Awaited<ReturnType<StreamWeaverImageGenerationService["image"]>>>(job.tenantId,job.id):undefined;
       if(!media){
         const ids=job.input.mediaAssetIds??[];
@@ -66,6 +85,15 @@ export class StreamWeaverImageWorker {
       this.completedJobs+=1;
     }catch(error){this.failedJobs+=1;const message=safe(error);await this.client.failExecutionJob(...lease,/unavailable|timeout|temporar|polling/i.test(message)?"image-provider-unavailable":"image-generation-invalid",message,/unavailable|timeout|temporar|polling/i.test(message));}
   }
+}
+async function downloadGeneratedVideo(value:string,fetchImpl:typeof fetch=fetch){
+  const url=new URL(value),allowed=["seaart.ai","seaart.me","seaart.io","seaart.tv"];
+  if(url.protocol!=="https:"||url.username||url.password||(url.port&&url.port!=="443")||!allowed.some(h=>url.hostname===h||url.hostname.endsWith('.'+h)))throw new Error("Generated video uses an unapproved media host");
+  const response=await fetchImpl(url,{redirect:"error",signal:AbortSignal.timeout(120000)}),contentType=(response.headers.get("content-type")??"").split(';')[0]!;
+  if(!response.ok||!["video/mp4","video/webm","image/gif"].includes(contentType))throw new Error("Provider did not return a supported video");
+  const chunks:Uint8Array[]=[];let length=0;const reader=response.body?.getReader();if(!reader)throw new Error("Generated video was empty");
+  try{while(true){const r=await reader.read();if(r.done)break;length+=r.value.length;if(length>50*1024*1024)throw new Error("Generated video exceeded 50 MiB");chunks.push(r.value);}}finally{await reader.cancel();}
+  if(length<100)throw new Error("Generated video was empty");return {bytes:Buffer.concat(chunks),contentType};
 }
 function safe(error: unknown) { return (error instanceof Error ? error.message : String(error)).replace(/(?:token|secret|authorization|password)\s*[:=]?\s*\S+/gi, "$1=[redacted]").replace(/[\r\n]+/g, " ").slice(0, 900); }
 function wait(ms: number, signal: AbortSignal) { return new Promise<void>((resolve) => { if (signal.aborted) return resolve(); const timer = setTimeout(resolve, ms); signal.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true }); }); }
