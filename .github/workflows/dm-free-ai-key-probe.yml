@@ -55,3 +55,29 @@ jobs:
             https://aihorde.net/api/v2/find_user || echo 000)
             report AI_HORDE_API_KEY "$code"; fi
           echo "::notice::dm-free-ai-probe keyless=pollinations-classic,ovh-anonymous status=keyless mapped=none-needed"
+
+      - name: Probe chat completions (status only, tiny prompt)
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          ZAI_API_KEY: ${{ secrets.ZAI_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          chat() {
+            name="$1"; url="$2"; key="$3"; model="$4"
+            if [ -z "$key" ]; then echo "::notice::dm-chat-probe name=$name model=$model status=absent"; return; fi
+            code=$(curl -s -o /dev/null -w '%{http_code}' -m 30 -H "Authorization: Bearer $key" -H 'content-type: application/json' -d "{\"model\":\"$model\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":8}" "$url" || echo 000)
+            echo "::notice::dm-chat-probe name=$name model=$model status=$code"
+          }
+          chat gemini-old https://generativelanguage.googleapis.com/v1beta/openai/chat/completions "$GEMINI_API_KEY" gemini-2.5-flash
+          chat gemini-lite https://generativelanguage.googleapis.com/v1beta/openai/chat/completions "$GEMINI_API_KEY" gemini-3.5-flash-lite
+          chat gemini-flash https://generativelanguage.googleapis.com/v1beta/openai/chat/completions "$GEMINI_API_KEY" gemini-3.8-flash
+          chat groq-old https://api.groq.com/openai/v1/chat/completions "$GROQ_API_KEY" llama-3.3-70b-versatile
+          chat groq-oss https://api.groq.com/openai/v1/chat/completions "$GROQ_API_KEY" openai/gpt-oss-120b
+          chat openrouter-old https://openrouter.ai/api/v1/chat/completions "$OPENROUTER_API_KEY" meta-llama/llama-3.3-70b-instruct:free
+          chat openrouter-free https://openrouter.ai/api/v1/chat/completions "$OPENROUTER_API_KEY" openrouter/free
+          chat zai https://api.z.ai/api/paas/v4/chat/completions "$ZAI_API_KEY" glm-4.7-flash
+          chat cloudflare-llama "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/ai/v1/chat/completions" "$CLOUDFLARE_API_TOKEN" @cf/meta/llama-3.3-70b-instruct-fp8-fast
+          chat cloudflare-gemma "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/ai/v1/chat/completions" "$CLOUDFLARE_API_TOKEN" @cf/google/gemma-4-26b-a4b-it

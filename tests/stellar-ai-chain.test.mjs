@@ -16,7 +16,7 @@ test("no keys means no chain, and missing slots are skipped without error", () =
 test("only the configured slots are enabled, in default failover order", () => {
   const { enabled } = buildChatChainFromEnv({ GEMINI_API_KEY: "g", TOGETHER_API_KEY: "t" });
   assert.deepEqual(enabled, ["gemini"]);
-  assert.deepEqual(DEFAULT_CHAT_CHAIN, ["gemini", "groq", "openrouter", "cloudflare"]);
+  assert.deepEqual(DEFAULT_CHAT_CHAIN, ["gemini", "groq", "openrouter", "zai", "cloudflare"]);
 });
 
 test("Cloudflare needs both the token and the account id", () => {
@@ -113,4 +113,41 @@ test("deterministic 404 benches provider for hours, not a minute", async () => {
   assert.equal((await chain.complete(message)).text, "from groq");
   assert.equal(calls.filter((u) => u.includes("generativelanguage")).length, 1,
     "404 provider not retried after a minute");
+});
+
+test("round-robin: the starting provider rotates per request", async () => {
+  const mk = (text) => new HostedChatCompletionsProvider({ name: text, baseUrl: `https://${text}.example/v1`, apiKey: "k", model: "m", fetchImpl: async () => ok(text) });
+  const chain = new FallbackChatProvider([{ name: "a", provider: mk("a") }, { name: "b", provider: mk("b") }]);
+  assert.equal((await chain.complete(message)).provider, "a");
+  assert.equal((await chain.complete(message)).provider, "b");
+  assert.equal((await chain.complete(message)).provider, "a");
+});
+
+test("all cooling half-open probes the soonest instead of failing outright", async () => {
+  let now = 0;
+  let aCalls = 0;
+  const a = new HostedChatCompletionsProvider({ name: "a", baseUrl: "https://a.example/v1", apiKey: "k", model: "m",
+    fetchImpl: async () => { aCalls += 1; return aCalls === 1 ? fail(500) : ok("a is back"); } });
+  const b = new HostedChatCompletionsProvider({ name: "b", baseUrl: "https://b.example/v1", apiKey: "k", model: "m",
+    fetchImpl: async () => fail(404) });
+  const chain = new FallbackChatProvider([{ name: "a", provider: a }, { name: "b", provider: b }], { now: () => now });
+  await assert.rejects(chain.complete(message)); // a 500 (60s), b 404 (6h)
+  now = 30_000; // both still cooling; soonest is a
+  const result = await chain.complete(message);
+  assert.equal(result.provider, "a");
+  assert.equal(result.text, "a is back");
+});
+
+test("400 benches minutes, not hours: one bad request cannot kill the last provider", async () => {
+  let now = 0;
+  const calls = [];
+  const fetchImpl = async (url) => { calls.push(url); return url.includes("a.example") && calls.filter((u) => u.includes("a.example")).length === 1 ? fail(400) : ok("ok"); };
+  const a = new HostedChatCompletionsProvider({ name: "a", baseUrl: "https://a.example/v1", apiKey: "k", model: "m", fetchImpl });
+  const b = new HostedChatCompletionsProvider({ name: "b", baseUrl: "https://b.example/v1", apiKey: "k", model: "m", fetchImpl });
+  const chain = new FallbackChatProvider([{ name: "a", provider: a }, { name: "b", provider: b }], { now: () => now });
+  await chain.complete(message); // a 400s, b answers
+  now = 10 * 60_000;
+  await chain.complete(message); // rotation starts at b
+  await chain.complete(message); // rotation back to a: bench must have expired
+  assert.equal(calls.filter((u) => u.includes("a.example")).length, 2);
 });
