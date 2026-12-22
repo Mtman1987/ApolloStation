@@ -91,17 +91,22 @@ test("control field stays within Discord's 1024-char field cap with GIF saved", 
     assert.equal(payload.g, action === "g" ? GIF_MESSAGE : undefined);
     assert.equal(payload.s, undefined);
   }
+  // Realistic ids + real epoch + long trigger username: the fake
+  // nowMs=1_000 / no-username version passed while the live public
+  // strip measured 1072 chars and its PATCH 400'd (MT 2026-12-22).
   const pub = buildControlField({
     baseUrl: "https://apollo-node-2.hostless.app", channelId: CHANNEL,
     messageId: MESSAGE, gifEnabled: true, voiceEnabled: true,
-    gifMessageId: GIF_MESSAGE, secret: SECRET, nowMs: 1_000, scope: "public",
+    gifMessageId: GIF_MESSAGE, secret: SECRET, nowMs: 1_798_000_000_000,
+    scope: "public", triggerUsername: "a_very_long_discord_username_32",
   });
   assert.ok(pub.value.length <= 1024, `public field value ${pub.value.length} chars`);
   assert.match(pub.value, /\[⚙️\]\([^)]+&a=s\)/);
   for (const [, token, action] of pub.value.matchAll(/\?k=([^&)]+)&a=([gvds])/g)) {
     const payload = verifyPrivateDmControlToken(decodeURIComponent(token), action, SECRET, 2_000);
-    assert.equal(payload.s, "public");
-    assert.equal(payload.g, action === "g" ? GIF_MESSAGE : undefined);
+    assert.equal(payload.s, "p");
+    assert.equal(payload.g, undefined); // public handler resolves slot from state
+    assert.ok(payload.un, "every public token carries trigger hash");
   }
 });
 
@@ -300,4 +305,12 @@ test("resolveShownGif falls back past a deleted slot message (toggle-on 404)", a
   const resolved = await resolveShownGif("bot", state, CHANNEL, fetchImpl);
   assert.equal(resolved.messageId, alive);
   assert.match(resolved.url, /special\.gif/);
+});
+
+test("applyGifToEmbed recognises the slot by special.gif filename (attachment id, not message id)", () => {
+  const embed = { description: "hi", image: { url: "https://cdn.discordapp.com/attachments/111/222/special.gif?ex=abc" } };
+  const closed = applyGifToEmbed(embed, null, { gifMessageId: "999999999999999999" });
+  assert.equal(closed.image, undefined);
+  const art = { description: "hi", image: { url: "https://cdn.discordapp.com/attachments/111/222/generated.png?ex=abc" } };
+  assert.equal(applyGifToEmbed(art, null, {}).image.url, art.image.url);
 });
