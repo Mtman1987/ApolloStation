@@ -44,8 +44,8 @@ export interface DmGalleryItem {
   createdAt: string;
 }
 
-/** `!vid <description>` = animated video (strict-free image + local
- *  Ken Burns motion; no true free vid-gen exists in either lane). */
+/** `!vid <description>` = Wan 2.2 image-to-video (strict-free still +
+ *  HF ZeroGPU Space; see dm-wan-video.ts). `!mimic` lives there too. */
 export function parseVidCommand(text: string): { prompt: string } | undefined {
   const match = /^!vid(?:\s+([\s\S]*))?$/i.exec(text.trim());
   if (!match) return undefined;

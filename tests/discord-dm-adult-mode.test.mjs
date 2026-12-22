@@ -295,6 +295,48 @@ test("singleDmReply breaks bold-label repetition loop and drops meta", () => {
     "Just one bold reply.");
 });
 
+// Transcript-scaffolding leak regression (MT 2026-12-21): model ended
+// a reply with a code fence, "# END of Private DM Transcript", and a
+// huge backtick run; all of it reached MT.
+test("singleDmReply cuts END-of-transcript scaffolding and backtick runs", () => {
+  const reply = "Come closer and tell me more.";
+  assert.equal(
+    singleDmReply(`${reply}\n\n\`\`\`\n# END of Private DM Transcript\n${"`".repeat(60)}`),
+    reply);
+  // Unfenced markers, decorated or bold.
+  assert.equal(singleDmReply(`${reply}\n\n# END of Private DM Transcript`), reply);
+  assert.equal(singleDmReply(`${reply}\n\n--- END OF TRANSCRIPT ---`), reply);
+  assert.equal(singleDmReply(`${reply}\n\n**End of the private DM transcript**`), reply);
+  assert.equal(singleDmReply(`${reply}\nPrivate DM Transcript — END`), reply);
+  // A fence carrying transcript scaffolding / a standalone END marker
+  // is cut at the fence, leaving no stray ``` behind.
+  assert.equal(
+    singleDmReply(`${reply}\n\n\`\`\`\nPrivate DM Transcript\nUser: invented\nAthena: invented\n\`\`\``),
+    reply);
+  assert.equal(singleDmReply(`${reply}\n\n\`\`\`\nEND\n\`\`\``), reply);
+  assert.equal(singleDmReply(`${reply}\n\n\`\`\`transcript\nwhatever\n\`\`\``), reply);
+  // Labeled reply + scaffolding: the labeled reply survives.
+  assert.equal(
+    singleDmReply(`Athena: ${reply}\n\n\`\`\`\n# END of Private DM Transcript\n${"`".repeat(40)}`),
+    reply);
+  // Stray trailing backtick runs, own-line or inline.
+  assert.equal(singleDmReply(`${reply}\n\n${"`".repeat(48)}`), reply);
+  assert.equal(singleDmReply(`${reply} ${"`".repeat(48)}`), reply);
+  assert.equal(singleDmReply(`${reply}\n\n\`\`\``), reply);
+  // Scaffolding alone is an empty reply, never posted as-is.
+  assert.equal(singleDmReply("# END of Private DM Transcript"), "");
+  // Legit code/prose is preserved: closing fence, inline `end`, a
+  // lowercase block keyword, inline code, mid-sentence mention.
+  const code = "Try this:\n\n```js\nconst end = items.length;\nconsole.log(end);\n```";
+  assert.equal(singleDmReply(code), code);
+  const lua = "```lua\nif ready then\n  go()\nend\n```";
+  assert.equal(singleDmReply(lua), lua);
+  assert.equal(singleDmReply("Run `npm test` when you're ready."), "Run `npm test` when you're ready.");
+  assert.equal(
+    singleDmReply("That was the end of the transcript, lol — anyway, tell me more."),
+    "That was the end of the transcript, lol — anyway, tell me more.");
+});
+
 test("standard DM transcript continuation is trimmed before sending", async () => {
   const f = await fixture("owner", {
     async getExecutionJob() {

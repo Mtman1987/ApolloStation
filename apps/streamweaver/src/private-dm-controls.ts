@@ -183,8 +183,17 @@ export function buildControlField(input: {
 }): DiscordEmbedField {
   const base = input.baseUrl.replace(/\/$/, "");
   const link = (action: PrivateDmControlAction) => {
+    // Keep tokens slim: Discord caps an embed field value at 1024
+    // chars, and the 4-link private strip with the GIF message id +
+    // "private" scope baked into every token measured ~1136 — the
+    // control-strip PATCH then 400s and the reply lands with no
+    // speaker/trash strip at all (MT 2026-12-21). Only the GIF action
+    // reads payload.g (fallback when state lost it), and an absent
+    // scope already means private on verify, so only public carries it.
     const token = signPrivateDmControlToken(
-      { channelId: input.channelId, messageId: input.messageId, action, ...(input.gifMessageId ? { gifMessageId: input.gifMessageId } : {}), ...(input.scope ? { scope: input.scope } : {}) },
+      { channelId: input.channelId, messageId: input.messageId, action,
+        ...(action === "g" && input.gifMessageId ? { gifMessageId: input.gifMessageId } : {}),
+        ...(input.scope === "public" ? { scope: input.scope } : {}) },
       input.secret, input.nowMs,
     );
     return `${base}${PRIVATE_DM_CONTROL_PATH}?k=${encodeURIComponent(token)}&a=${action}`;
@@ -553,6 +562,10 @@ export async function patchEmbedMessage(
       if (viaHook?.status === 200) return true;
     }
   }
+  // Status/code only (never body or tokens): a swallowed PATCH failure
+  // is a reply with no control strip and no diagnosable trace.
+  const code = (direct?.body as { code?: unknown } | null)?.code;
+  console.error(`[discord-dm] embed PATCH failed status=${direct?.status ?? "network"}${typeof code === "number" ? ` code=${code}` : ""} message=${messageId}`);
   return false;
 }
 

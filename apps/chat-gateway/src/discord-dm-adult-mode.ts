@@ -12,7 +12,8 @@ import type { SpmtClient } from "@spmt/sdk";
 import { resolveProviderIdentity } from "@spmt/sdk/provider-identity";
 import {
   applyGifToEmbed, archiveDmGalleryItem, attachControls, buildPersonaEmbed, buildControlField, chunkEmbedText,
-  dmGalleryUrl, generateDmImage, parseImgCommand, parseVidCommand,
+  dmGalleryUrl, generateDmImage, generateWanMimic, generateWanVideo,
+  parseImgCommand, parseMimicCommand, parseVidCommand, wanQuotaNote, WanVideoError,
   synthesizeDmVoice, deleteDiscordMessage, patchEmbedMessage,
   devStoreRotationPersistence, discordRest, dmFooterLabel, DmLaneRotation,
   DmLaneUnavailableError, fetchGifAttachmentUrl, loadPrivateDmDevStore,
@@ -20,7 +21,7 @@ import {
   privateDmControlBaseUrl, resolveDmLaneConfig,
   resolvePrivateDmControlSecret, routeDmIntentWithClassifier, sanitizeHordeReason, savePrivateDmState,
   type DevStoreLike, type DiscordEmbedScope, type DmChainConfig, type DmHordeQueueInfo, type DmIntentClassifier, type DmIntentRoute,
-  type DmLaneExecutors, type PrivateDmState, type DmVoiceClip,
+  type DmLaneExecutors, type PrivateDmState, type DmVoiceClip, type WanMediaInput,
 } from "@spmt/streamweaver";
 import type { ChatProviderSenderV1, ProviderChatEnvelopeV1 } from "./index.js";
 
@@ -130,6 +131,71 @@ const DM_LABEL_LINE = new RegExp(String.raw`(?:^|\n)[ \t>*_]*(?:\*\*|__)?[ \t]*(
 // Meta-reasoning about the reply itself (tone choices, "keep it playful",
 // "I made that choice…") is never part of the message MT should see.
 const DM_META = /\b(?:I (?:made|chose|decided|should have|realized|think it'?s time)|keep (?:it|the tone|the conversation)|the tone|tone (?:light|playful|choice)|meta(?:-reasoning| commentary)?|conversation (?:open|flow|going|go with)|no pressure(?: language)?|open-ended|playful opener|staying focused|sexualizing|in the (?:first|previous) response|my (?:response|reply) (?:should|will|is)|let the conversation)\b/i;
+// Transcript-scaffolding leak (MT 2026-12-21): a model ended its reply
+// with a markdown code fence, "# END of Private DM Transcript", and a
+// huge backtick run — scaffolding, never message text. Cut at the
+// earliest such marker: an END-of-…-Transcript line (heading/bold/rule
+// decoration allowed, prose mentioning it mid-sentence is kept), a code
+// fence whose info string or body carries transcript / a standalone
+// uppercase END marker (a legit code fence that merely uses "end"
+// inline or as a lowercase block keyword is kept), and strip stray
+// trailing backtick runs below.
+const DM_TRANSCRIPT_END = /(?:^|\n)[ \t]*(?:#{1,6}[ \t]*)?(?:[-=*_~]{2,}[ \t]*)?(?:\*\*|__)?[ \t]*[[(`]?[ \t]*(?:END[ \t]+(?:OF[ \t]+)?(?:[A-Za-z]+[ \t]+){0,3}?TRANSCRIPT|(?:[A-Za-z]+[ \t]+){0,3}?TRANSCRIPT[ \t]*[-—:][ \t]*END)\b[^\n]*/i;
+const DM_FENCE_LINE = /^[ \t]*(`{3,}|~{3,})([^\n]*)$/;
+const DM_FENCE_LEAK = /\btranscript\b/i;
+const DM_FENCE_END_LINE = /(?:^|\n)[ \t]*(?:#{1,6}[ \t]*)?(?:[-=*_~]{2,}[ \t]*)?END[ \t]*[.!:]?[ \t]*(?:\n|$)/;
+
+function cutDmTranscriptLeak(text: string): string {
+  let cut = text.length;
+  const endMarker = DM_TRANSCRIPT_END.exec(text);
+  if (endMarker) cut = Math.min(cut, endMarker.index + (text[endMarker.index] === "\n" ? 1 : 0));
+  // Walk fence blocks (opening line through its closing line or EOF);
+  // a leaking fence is cut at its opening line so no stray ``` remains.
+  let offset = 0;
+  let open: { marker: string; info: string; start: number; bodyStart: number } | undefined;
+  for (const line of text.split("\n")) {
+    const fence = DM_FENCE_LINE.exec(line);
+    if (fence && !open) {
+      open = { marker: fence[1]!, info: fence[2] ?? "", start: offset, bodyStart: offset + line.length + 1 };
+    } else if (fence && open && fence[1]![0] === open.marker[0] && fence[1]!.length >= open.marker.length
+      && !(fence[2] ?? "").trim()) {
+      const block = `${open.info}\n${text.slice(open.bodyStart, offset)}`;
+      if (DM_FENCE_LEAK.test(block) || DM_FENCE_END_LINE.test(block) || /\bend\b/i.test(open.info)) cut = Math.min(cut, open.start);
+      open = undefined;
+    }
+    offset += line.length + 1;
+  }
+  if (open) {
+    const block = `${open.info}\n${text.slice(open.bodyStart)}`;
+    if (DM_FENCE_LEAK.test(block) || DM_FENCE_END_LINE.test(block) || /\bend\b/i.test(open.info)) cut = Math.min(cut, open.start);
+  }
+  return text.slice(0, cut).trimEnd();
+}
+
+/** Strip stray trailing backtick runs; a legit fence's closing ``` and
+ *  inline `code` endings are preserved. */
+function stripDmTrailingBackticks(text: string): string {
+  let out = text.trimEnd();
+  for (;;) {
+    const ownLine = /(?:^|\n)[ \t]*(`{3,})[ \t]*$/.exec(out);
+    if (ownLine) {
+      // An even number of fence lines before it means this run opens
+      // (or is) a stray fence; odd means it closes a legit code block.
+      const before = out.slice(0, ownLine.index);
+      const fenceLines = before.split("\n").filter((line) => DM_FENCE_LINE.test(line)).length;
+      if (fenceLines % 2 === 1) return out;
+      out = before.trimEnd();
+      continue;
+    }
+    const inlineRun = /[ \t]*`{4,}[ \t]*$/.exec(out);
+    // A matching earlier run means a legit multi-backtick code span.
+    if (inlineRun && inlineRun.index > 0 && !/`{4,}/.test(out.slice(0, inlineRun.index))) {
+      out = out.slice(0, inlineRun.index).trimEnd();
+      continue;
+    }
+    return out;
+  }
+}
 
 function dmNorm(text: string): string {
   return text.toLowerCase().replace(/[*_>"“”'’`]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
@@ -165,7 +231,9 @@ function dedupeDmText(text: string): string {
 }
 
 export function singleDmReply(text: string): string {
-  const raw = String(text ?? "").trim();
+  // Cut transcript scaffolding first, so a labeled/meta reply before it
+  // is still selected normally and poisoned history cleans on read.
+  const raw = cutDmTranscriptLeak(String(text ?? "").trim());
   if (!raw) return "";
   // Split on transcript labels, plain or markdown-bold (**Athena:**) —
   // the bold form slipped past the first guard and looped (MT 2026-12-21).
@@ -194,12 +262,13 @@ export function singleDmReply(text: string): string {
   const paragraphs = out.split(/\n{2,}/).filter(Boolean);
   const nonMeta = paragraphs.filter((p) => !DM_META.test(p));
   if (nonMeta.length > 0 && nonMeta.length < paragraphs.length) out = nonMeta.join("\n\n");
+  out = stripDmTrailingBackticks(out);
   out = out.replace(/^(?:[*_> ]*)(?:Athena|Stella|Assistant|AI)[*_]*\s*:\s*[*_]*\s*/i, "").trim();
   // Unwrap a fully bold/quoted reply (**"…"** as the whole message).
   out = out.replace(/^(?:\*\*|__)([\s\S]+)(?:\*\*|__)$/, "$1").trim();
   const quoted = out.match(/^["“]([\s\S]+)["”]$/);
   if (quoted?.[1] && !quoted[1].includes("\n")) out = quoted[1].trim();
-  return out.slice(0, 2000).trim();
+  return stripDmTrailingBackticks(out).slice(0, 2000).trim();
 }
 const DM_SINGLE_REPLY_RULE =
   "Reply with exactly one message as Athena only. Never write the user's lines, never continue a transcript, never prefix your reply with 'Athena:', never explain your reasoning or tone choices, never repeat yourself, and stop after your reply.";
@@ -322,6 +391,8 @@ export class DiscordDmAdultModeAssistant {
     synthesizeVoice?: (text: string, scope: DiscordEmbedScope) => Promise<DmVoiceClip>;
     /** Public self-clean delay override (tests); default 10 minutes. */
     selfDeleteMs?: number;
+    /** Env for the Wan lane (HF_TOKEN); defaults to process.env. */
+    wanEnv?: NodeJS.ProcessEnv;
   }) {
     this.settings = new DiscordDmAdultModeStore(options.databasePath);
   }
@@ -811,11 +882,12 @@ export class DiscordDmAdultModeAssistant {
     }
     const vidCommand = parseVidCommand(message.text);
     if (vidCommand) {
-      if (!vidCommand.prompt) {
-        await this.reply(message, "🎬 Send `!vid <description>` and I'll generate an animated video for the gallery.");
-        return;
-      }
-      await this.handleImgCommand(message, vidCommand.prompt, enabled, "video");
+      await this.handleWanCommand(message, { kind: "vid", prompt: vidCommand.prompt }, enabled);
+      return;
+    }
+    const mimicCommand = parseMimicCommand(message.text);
+    if (mimicCommand) {
+      await this.handleWanCommand(message, { kind: "mimic", prompt: mimicCommand.prompt }, enabled);
       return;
     }
     const voiceAction = voiceModeCommand(message.text);
@@ -971,13 +1043,13 @@ export class DiscordDmAdultModeAssistant {
    * URL (generated images + archived GIFs, Set GIF, slideshow). Adult
    * Mode images are AI-Horde-only inside generateDmImage.
    */
-  private async handleImgCommand(message: DmMessage, prompt: string, adultMode: boolean, kind: "image" | "video" = "image"): Promise<void> {
+  private async handleImgCommand(message: DmMessage, prompt: string, adultMode: boolean): Promise<void> {
     const galleryLink = this.galleryLinkFor(message);
     if (!prompt) {
       const state = await this.loadState().catch(() => undefined);
       const count = state?.gallery?.length ?? 0;
       await this.reply(message, galleryLink
-        ? `🖼️ ${this.isPublic() ? "Public gallery" : "Your gallery"} (${count} item${count === 1 ? "" : "s"} — generated images/videos + archived GIFs):\n${galleryLink}\n\nOpen it to browse, set any GIF as the shown special GIF, or delete items. Send \`!img <description>\` or \`!vid <description>\` and I'll generate a new one.`
+        ? `🖼️ ${this.isPublic() ? "Public gallery" : "Your gallery"} (${count} item${count === 1 ? "" : "s"} — generated images/videos + archived GIFs):\n${galleryLink}\n\nOpen it to browse, set any GIF as the shown special GIF, or delete items. Send \`!img <description>\`, \`!vid <description>\`, or \`!mimic\` with an image + video attached and I'll generate a new one.`
         : "🖼️ The gallery link isn't available on this node yet (no control secret provisioned). Send `!img <description>` and I'll still generate.");
       return;
     }
@@ -991,7 +1063,7 @@ export class DiscordDmAdultModeAssistant {
       let settled = false;
       const background = (async () => {
         try {
-          await this.finishImgCommand(message, prompt, true, galleryLink, kind,
+          await this.finishImgCommand(message, prompt, true, galleryLink,
             (info) => ackResolve(info));
         } catch (error) {
           console.error("[discord-dm] adult !img generation failed:", error instanceof Error ? error.message : "unknown error");
@@ -1019,7 +1091,7 @@ export class DiscordDmAdultModeAssistant {
         ].filter(Boolean).join(", ");
         console.info(`[discord-dm] adult !img queued job=${ack?.jobId ?? "?"} waitSec=${ack?.waitTimeSec ?? "?"} position=${ack?.queuePosition ?? "?"} message=${message.messageId}`);
         await this.reply(message,
-          `🖼️ On it — your ${kind} is queued on AI Horde (the adult-capable lane)${queue ? ` (${queue})` : ""}. ` +
+          `🖼️ On it — your image is queued on AI Horde (the adult-capable lane)${queue ? ` (${queue})` : ""}. ` +
           "That queue is slow, so I'll keep waiting in the background and post it + the gallery link here when it lands (up to ~45 min). " +
           "Keep chatting in the meantime; nothing else is blocked." +
           (ack?.warnings?.length ? `\nHorde warning: ${ack.warnings.join("; ")}` : ""),
@@ -1030,7 +1102,7 @@ export class DiscordDmAdultModeAssistant {
       return;
     }
     try {
-      await this.finishImgCommand(message, prompt, false, galleryLink, kind);
+      await this.finishImgCommand(message, prompt, false, galleryLink);
     } catch (error) {
       console.error("[discord-dm] !img generation failed:", error instanceof Error ? error.message : "unknown error");
       const reason = sanitizeHordeReason(error instanceof Error ? error.message : "");
@@ -1043,7 +1115,6 @@ export class DiscordDmAdultModeAssistant {
   private async finishImgCommand(
     message: DmMessage, prompt: string, adultMode: boolean,
     galleryLink: string | undefined,
-    kind: "image" | "video" = "image",
     onHordeQueued?: (info: DmHordeQueueInfo) => void,
   ): Promise<void> {
     const generated = await generateDmImage(prompt, {
@@ -1054,15 +1125,7 @@ export class DiscordDmAdultModeAssistant {
     let extension = generated.contentType.split("/")[1] ?? "png";
     let imageBytes = generated.bytes;
     let contentType = generated.contentType;
-    if (kind === "video") {
-      // !vid (MT 2026-12-21): no true strict-free vid-gen in either
-      // lane (Horde/Cloudflare have none; others spend credits), so
-      // animate the generated image locally — Ken Burns pan/zoom MP4
-      // via the lazy ffmpeg. Adult prompts stay Horde-only upstream.
-      const animated = await this.animateImageToVideo(generated.bytes, extension);
-      if (!animated) throw new Error("video animation isn't available on this node right now (no working ffmpeg)");
-      imageBytes = animated; contentType = "video/mp4"; extension = "mp4";
-    } else if (generated.contentType === "image/gif") {
+    if (generated.contentType === "image/gif") {
       const shrunk = await this.shrinkGifBytes(generated.bytes);
       if (!shrunk) throw new Error("generated GIF stayed too large for Discord upload even at the smallest size");
       imageBytes = shrunk;
@@ -1074,17 +1137,17 @@ export class DiscordDmAdultModeAssistant {
     // "here's the photo" post before a second embed, and the image
     // message itself carries the trash can.
     const embedText = [
-      `${kind === "video" ? "🎬" : "🖼️"} ${prompt.slice(0, 500)}`,
+      `🖼️ ${prompt.slice(0, 500)}`,
       galleryLink ? `Gallery: ${galleryLink}` : undefined,
       state ? undefined : "(Gallery archive is unavailable on this node, so this one isn't saved to !img.)",
     ].filter(Boolean).join("\n\n");
     const posted = await this.postAttachment(
       message, imageBytes, contentType, `generated.${extension}`,
       embedText, generated.provider);
-    if (!posted) throw new Error(`Discord refused the generated ${kind} upload`);
+    if (!posted) throw new Error("Discord refused the generated image upload");
     if (state) {
       this.state = archiveDmGalleryItem(state, {
-        kind, messageId: posted.id, channelId: message.channelId, prompt: prompt.slice(0, 500),
+        kind: "image", messageId: posted.id, channelId: message.channelId, prompt: prompt.slice(0, 500),
         provider: generated.provider,
         ...(posted.url ? { url: posted.url } : {}),
       });
@@ -1094,46 +1157,188 @@ export class DiscordDmAdultModeAssistant {
     if (contentType.startsWith("image/")) mediaEmbed.image = { url: `attachment://generated.${extension}` };
     await this.patchControls(message, posted.id, mediaEmbed);
     const voiceId = await this.speakReply(message,
-      `Here's your ${kind === "video" ? "video" : "image"}: ${prompt.slice(0, 300)}`);
+      `Here's your image: ${prompt.slice(0, 300)}`);
     if (this.isPublic()) {
       await this.deleteUserMessage(message);
       if (voiceId) await this.scheduleSelfDelete(message, [voiceId]);
     }
   }
 
-  /** Ken Burns animation: generated still -> 5s 640x640 MP4, one
-   *  ffmpeg thread on the tiny node. libx264 first, mpeg4 fallback. */
-  private async animateImageToVideo(bytes: Buffer, extension: string): Promise<Buffer | undefined> {
-    const binary = await this.resolveFfmpeg();
-    if (!binary) return undefined;
-    const directory = await mkdtemp(join(tmpdir(), "apollo-dm-vid-"));
-    try {
-      const { writeFile } = await import("node:fs/promises");
-      const inputPath = join(directory, `input.${extension.replace(/[^a-z0-9]/gi, "") || "png"}`);
-      const outputPath = join(directory, "generated.mp4");
-      await writeFile(inputPath, bytes);
-      const filter = "scale=768:768:force_original_aspect_ratio=increase,crop=768:768,"
-        + "zoompan=z='min(zoom+0.0012,1.10)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=125:s=640x640:fps=25,format=yuv420p";
-      for (const codec of ["libx264", "mpeg4"]) {
-        const ok = await new Promise<boolean>((resolve) => {
-          execFile(binary, ["-hide_banner", "-loglevel", "error", "-threads", "1", "-y",
-            "-loop", "1", "-i", inputPath, "-vf", filter, "-t", "5",
-            "-c:v", codec, ...(codec === "libx264" ? ["-preset", "veryfast", "-crf", "23"] : ["-q:v", "5"]),
-            "-movflags", "+faststart", outputPath],
-            { timeout: 120_000, maxBuffer: 1024 * 1024 }, (error) => {
-              if (error) console.error(`[discord-dm] !vid animate failed codec=${codec}:`, error.message);
-              resolve(!error);
-            });
-        });
-        if (ok) {
-          const video = await readFile(outputPath).catch(() => undefined);
-          if (video && video.length > 1000 && video.length <= MAX_GIF_BYTES) return video;
-        }
-      }
-      return undefined;
-    } finally {
-      await rm(directory, { recursive: true, force: true }).catch(() => undefined);
+  /**
+   * !vid / !mimic (MT 2026-12-21): real Wan 2.2 video on HF ZeroGPU
+   * community Spaces (dm-wan-video.ts), replacing Ken Burns. Standard
+   * lane only — Adult Mode is gated here AND in the Wan module, so an
+   * adult prompt/image never reaches a community Space. Private jobs
+   * jump ahead of queued public jobs in the shared priority queue.
+   * Public stays self-cleaning: ack + voice note self-delete, the
+   * trigger message is deleted, the clip itself archives to the
+   * public gallery like !img.
+   */
+  private async handleWanCommand(
+    message: DmMessage, command: { kind: "vid" | "mimic"; prompt: string },
+    adultMode: boolean,
+  ): Promise<void> {
+    const attachments = message.rich?.attachments ?? [];
+    const imageAtt = attachments.find((item) => isImageAttachment(item));
+    const videoAtt = attachments.find((item) => isVideoAttachment(item) && !isGifAttachment(item));
+    if (adultMode) {
+      await this.reply(message,
+        "🎬 Adult Mode video can't go to a community Hugging Face Space 🔞 — !vid/!mimic are standard-lane only. "
+        + "Turn Adult Mode off for video; adult !img still runs on AI Horde.");
+      return;
     }
+    if (command.kind === "vid" && !command.prompt && !imageAtt) {
+      await this.reply(message,
+        "🎬 Send `!vid <description>` and I'll generate a still, then animate it with Wan 2.2 — or attach an image with `!vid <motion>` to animate that. "
+        + "Attach an image + a video with `!mimic` and the image performs the video's motion.");
+      return;
+    }
+    if (command.kind === "mimic" && (!imageAtt || !videoAtt)) {
+      await this.reply(message,
+        "🎭 `!mimic` needs BOTH attachments in one message: a reference image (who) + a driving video (the motion). "
+        + `I got ${imageAtt ? "the image but no video" : videoAtt ? "the video but no image" : "neither"} — resend with both attached.`);
+      return;
+    }
+    if (!((this.options.wanEnv ?? process.env).HF_TOKEN ?? "").trim()) {
+      await this.reply(message,
+        "🎬 The Wan video lane isn't sealed yet — HF_TOKEN is missing on this node, so no clip was generated and no quota spent. "
+        + "Once MT seals the free Hugging Face token, !vid/!mimic light up.");
+      return;
+    }
+    // Download inputs BEFORE the ack: the public ack deletes the
+    // trigger message, and attachment URLs must not be trusted after.
+    let image: WanMediaInput | undefined;
+    let drivingVideo: WanMediaInput | undefined;
+    try {
+      if (imageAtt) image = await this.downloadAttachment(imageAtt, 8 * 1024 * 1024, "image");
+      if (command.kind === "mimic" && videoAtt) {
+        drivingVideo = await this.downloadAttachment(videoAtt, MAX_GIF_BYTES, "driving video");
+      }
+    } catch (error) {
+      await this.failureReply(message, undefined,
+        error instanceof Error ? error.message : "downloading your attachment failed");
+      return;
+    }
+    const priority = this.isPublic() ? "public" as const : "private" as const;
+    await this.reply(message,
+      (command.kind === "vid"
+        ? `🎬 On it — Wan 2.2 is animating ${image ? "your image" : "a generated still"}`
+          + `${command.prompt ? ` (${command.prompt.slice(0, 160)})` : ""}. `
+        : "🎭 On it — Wan 2.2 Animate is putting your image through that motion. ")
+      + "This runs on a free Hugging Face ZeroGPU Space and takes a few minutes; I'll post the clip + gallery link here when it lands. "
+      + wanQuotaNote(priority),
+      command.kind === "vid" ? "wan2.2-i2v · hf-zerogpu" : "wan2.2-animate · hf-zerogpu")
+      .catch((error) => {
+        console.error("[discord-dm] wan ack reply failed:", error instanceof Error ? error.message : "unknown error");
+      });
+    const task = this.finishWanCommand(message, command, image, drivingVideo).catch(async (error) => {
+      console.error("[discord-dm] wan generation failed:", error instanceof Error ? error.message : "unknown error");
+      if (error instanceof WanVideoError) {
+        // Honest quota/gate/space note — no "send it again" retry push
+        // against an exhausted free tier.
+        await this.reply(message, `🎬 ${error.message}.`).catch(() => undefined);
+      } else {
+        await this.failureReply(message, undefined,
+          sanitizeHordeReason(error instanceof Error ? error.message : "") || "the Wan video lane failed")
+          .catch(() => undefined);
+      }
+    });
+    this.trackBackground(task);
+  }
+
+  private async finishWanCommand(
+    message: DmMessage, command: { kind: "vid" | "mimic"; prompt: string },
+    image: WanMediaInput | undefined, drivingVideo: WanMediaInput | undefined,
+  ): Promise<void> {
+    const galleryLink = this.galleryLinkFor(message);
+    const wanOptions = {
+      adultMode: false, // hard standard-only; adult gated in handleWanCommand
+      priority: this.isPublic() ? "public" as const : "private" as const,
+      env: this.options.wanEnv ?? process.env,
+      fetchImpl: this.fetchImpl(),
+      onStatus: (status: { localAhead?: number; spacePosition?: number; spaceEtaSec?: number }) =>
+        console.info(`[discord-dm] wan status kind=${command.kind} localAhead=${status.localAhead ?? "-"} spaceRank=${status.spacePosition ?? "-"} etaSec=${status.spaceEtaSec ?? "-"}`),
+    };
+    let generated;
+    let label: string;
+    if (command.kind === "vid") {
+      const prompt = command.prompt || "natural, smooth motion, cinematic";
+      const still: WanMediaInput = image ?? await generateDmImage(prompt, {
+        adultMode: false, fetchImpl: this.fetchImpl(),
+      }).then((img) => ({
+        bytes: img.bytes, contentType: img.contentType,
+        filename: `still.${img.contentType.split("/")[1] ?? "png"}`,
+      }));
+      generated = await generateWanVideo(still, prompt, wanOptions);
+      label = prompt;
+    } else {
+      if (!image || !drivingVideo) throw new Error("mimic inputs were lost before generation");
+      generated = await generateWanMimic(image, drivingVideo, wanOptions);
+      label = command.prompt || "mimic — image performing the driving video's motion";
+    }
+    const extension = generated.contentType === "video/webm" ? "webm" : "mp4";
+    const state = await this.loadState().catch(() => undefined);
+    const embedText = [
+      `${command.kind === "vid" ? "🎬" : "🎭"} ${label.slice(0, 500)}`,
+      galleryLink ? `Gallery: ${galleryLink}` : undefined,
+      state ? undefined : "(Gallery archive is unavailable on this node, so this clip isn't saved to !img.)",
+    ].filter(Boolean).join("\n\n");
+    const posted = await this.postAttachment(
+      message, generated.bytes, generated.contentType, `generated.${extension}`,
+      embedText, generated.provider);
+    if (!posted) throw new Error("Discord refused the generated video upload");
+    if (state) {
+      this.state = archiveDmGalleryItem(state, {
+        kind: "video", messageId: posted.id, channelId: message.channelId,
+        prompt: label.slice(0, 500), provider: generated.provider,
+        ...(posted.url ? { url: posted.url } : {}),
+      });
+      await this.persistState();
+    }
+    await this.patchControls(message, posted.id,
+      this.personaEmbed(message, embedText, generated.provider));
+    const voiceId = await this.speakReply(message,
+      `Here's your ${command.kind === "vid" ? "video" : "mimic clip"}: ${label.slice(0, 300)}`);
+    if (this.isPublic()) {
+      await this.deleteUserMessage(message);
+      if (voiceId) await this.scheduleSelfDelete(message, [voiceId]);
+    }
+  }
+
+  /** Bounded attachment download (never an unbounded heap buffer). */
+  private async downloadAttachment(
+    attachment: { url: string; name: string; contentType?: string; size?: number },
+    maxBytes: number, label: string,
+  ): Promise<WanMediaInput> {
+    if (!attachment.url.startsWith("https://")) throw new Error(`that ${label} attachment has no usable URL`);
+    if (attachment.size && attachment.size > maxBytes) {
+      throw new Error(`that ${label} is ${Math.round(attachment.size / 1024 / 1024)} MiB — over the ${Math.round(maxBytes / 1024 / 1024)} MiB I can feed the Wan Space; send a smaller one`);
+    }
+    const response = await this.fetchImpl()(attachment.url, {
+      signal: AbortSignal.timeout(120_000),
+    }).catch(() => undefined);
+    if (!response?.ok) throw new Error(`downloading your ${label} failed (HTTP ${response?.status ?? "network"})`);
+    const reader = response.body?.getReader();
+    if (!reader) throw new Error(`downloading your ${label} returned no data`);
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    try {
+      for (;;) {
+        const part = await reader.read();
+        if (part.done) break;
+        size += part.value.length;
+        if (size > maxBytes) throw new Error(`that ${label} is over the ${Math.round(maxBytes / 1024 / 1024)} MiB limit for the Wan Space`);
+        chunks.push(part.value);
+      }
+    } finally { await reader.cancel().catch(() => undefined); }
+    const bytes = Buffer.concat(chunks);
+    if (bytes.length < 100) throw new Error(`that ${label} attachment was empty`);
+    return {
+      bytes,
+      contentType: (attachment.contentType ?? response.headers.get("content-type") ?? "application/octet-stream")
+        .split(";")[0]!.trim(),
+      filename: attachment.name.replace(/[^\w.-]+/g, "_").slice(0, 80) || label,
+    };
   }
 
   /**
@@ -1453,18 +1658,20 @@ export class DiscordDmAdultModeAssistant {
         : "Voice replies OFF 🔇 — text-only again.");
       return true;
     }
-    if (trigger.kind === "vid" && !trigger.prompt) {
-      await this.reply(message, "🎬 Send `!vid <description>` and I'll generate an animated video for the public gallery.");
-      return true;
-    }
-    if (trigger.kind === "img" || trigger.kind === "vid") {
+    if (trigger.kind === "img") {
       // Standard strict-free chain only; adultMode is hard-false here.
-      const task = this.handleImgCommand(message, trigger.prompt, false,
-        trigger.kind === "vid" ? "video" : "image").catch(async (error) => {
+      const task = this.handleImgCommand(message, trigger.prompt, false).catch(async (error) => {
         console.error("[discord-public] !img failed:", error instanceof Error ? error.message : "unknown error");
         await this.failureReply(message, undefined, "every strict-free image provider failed or is benched right now").catch(() => undefined);
       });
       this.trackBackground(task);
+      return true;
+    }
+    if (trigger.kind === "vid" || trigger.kind === "mimic") {
+      // Wan video, public standard-only + self-cleaning ack; private
+      // DM jobs jump ahead of these in the shared quota queue.
+      await this.handleWanCommand(message,
+        { kind: trigger.kind, prompt: trigger.prompt }, false);
       return true;
     }
     if (trigger.kind === "gif") {
@@ -1917,6 +2124,18 @@ export class DiscordDmAdultModeAssistant {
    * for the GIF/image upload messages so they carry the trash can
    * themselves instead of needing a second reply embed.
    */
+  /** Control-strip PATCH with one retry: the strip lives only in this
+   *  second step, so a single transient Discord failure otherwise
+   *  leaves a permanently strip-less embed (no speaker/trash). */
+  private async patchEmbedWithRetry(
+    token: string, channelId: string, messageId: string,
+    embed: ReturnType<typeof buildPersonaEmbed>,
+  ): Promise<boolean> {
+    if (await patchEmbedMessage(token, channelId, messageId, embed, this.fetchImpl())) return true;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    return patchEmbedMessage(token, channelId, messageId, embed, this.fetchImpl());
+  }
+
   private async patchControls(
     message: DmMessage, postedId: string,
     embed: ReturnType<typeof buildPersonaEmbed>,
@@ -1933,7 +2152,7 @@ export class DiscordDmAdultModeAssistant {
       ...(state?.gifMessageId ? { gifMessageId: state.gifMessageId } : {}),
       secret, scope: this.scope(),
     }));
-    if (!await patchEmbedMessage(token, message.channelId, postedId, next, this.fetchImpl())) {
+    if (!await this.patchEmbedWithRetry(token, message.channelId, postedId, next)) {
       console.error("[discord-dm] control-strip PATCH failed");
     }
   }
@@ -2003,7 +2222,7 @@ export class DiscordDmAdultModeAssistant {
         ...(state?.gifMessageId ? { gifMessageId: state.gifMessageId } : {}),
         secret, scope: this.scope(),
       }));
-      if (!await patchEmbedMessage(token, message.channelId, posted.id, next, this.fetchImpl())) {
+      if (!await this.patchEmbedWithRetry(token, message.channelId, posted.id, next)) {
         console.error("[discord-dm] control-strip PATCH failed");
       }
     }
@@ -2031,6 +2250,10 @@ function specialGifEmbedText(galleryLink?: string, publicScope = false): string 
 function isVideoAttachment(item: { name: string; contentType?: string }): boolean {
   return (item.contentType ?? "").startsWith("video/") || /\.(mp4|mov|webm|mkv)$/i.test(item.name);
 }
+function isImageAttachment(item: { name: string; contentType?: string }): boolean {
+  return ((item.contentType ?? "").startsWith("image/") && item.contentType !== "image/gif")
+    || /\.(png|jpe?g|webp)$/i.test(item.name);
+}
 function isGifAttachment(item: { name: string; contentType?: string }): boolean {
   return item.contentType === "image/gif" || /\.gif$/i.test(item.name);
 }
@@ -2039,6 +2262,7 @@ function isGifAttachment(item: { name: string; contentType?: string }): boolean 
 export type PublicDiscordTrigger =
   | { kind: "img"; prompt: string }
   | { kind: "vid"; prompt: string }
+  | { kind: "mimic"; prompt: string }
   | { kind: "voice"; action: "on" | "off" | "toggle" | "status" }
   | { kind: "persona"; prompt: string }
   | { kind: "adult" }
@@ -2079,6 +2303,8 @@ export function parsePublicDiscordTrigger(
   if (img) return { kind: "img", prompt: img.prompt };
   const vid = parseVidCommand(text);
   if (vid) return { kind: "vid", prompt: vid.prompt };
+  const mimic = parseMimicCommand(text);
+  if (mimic) return { kind: "mimic", prompt: mimic.prompt };
   if (/^!voice\b/i.test(text)) {
     return { kind: "voice", action: voiceModeCommand(text.replace(/^!/, "")) ?? "toggle" };
   }
