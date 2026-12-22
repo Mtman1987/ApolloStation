@@ -141,11 +141,22 @@ export function wanQuotaNote(priority: WanPriority): string {
 
 export type WanLane = "i2v" | "animate";
 
-/** MT's own private Space id for a lane, if configured. */
+/** MT's own private Spaces (created 2026-12-22, ZeroGPU). These ids are
+ *  not secrets; baking them in as defaults means the adult gate can
+ *  never again claim "no own Space" just because a deploy/env-sync
+ *  round-trip dropped WAN_PRIVATE_*_SPACE from the running process
+ *  (MT hit exactly that after the Spaces existed). Env still overrides. */
+export const DEFAULT_PRIVATE_WAN_SPACES: Record<WanLane, string> = {
+  i2v: "mtman1212/spacemountain-wan-i2v",
+  animate: "mtman1212/spacemountain-wan-animate",
+};
+
+/** MT's own private Space id for a lane (env override, else default). */
 export function privateWanSpace(lane: WanLane, env: NodeJS.ProcessEnv): string {
   const raw = (lane === "i2v" ? env.WAN_PRIVATE_I2V_SPACE : env.WAN_PRIVATE_ANIMATE_SPACE) ?? "";
   const id = raw.trim();
-  return /^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(id) ? id : "";
+  if (/^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(id)) return id;
+  return DEFAULT_PRIVATE_WAN_SPACES[lane];
 }
 
 /** hf.space subdomain for a Space id: owner-name, lowercased, [._] -> -. */
@@ -605,4 +616,108 @@ export async function generateWanMimic(
       });
     },
     "wan2.2-animate · hf-zerogpu", options, 20 * 60_000);
+}
+
+/** First image file reference in a Gradio output payload. */
+export function extractSpaceImageRef(data: unknown): { path?: string; url?: string } | undefined {
+  const seen = new Set<unknown>();
+  const visit = (value: unknown): { path?: string; url?: string } | undefined => {
+    if (!value || typeof value !== "object" || seen.has(value)) return undefined;
+    seen.add(value);
+    if (Array.isArray(value)) {
+      for (const item of value) { const f = visit(item); if (f) return f; }
+      return undefined;
+    }
+    const record = value as Record<string, unknown>;
+    const path = typeof record.path === "string" ? record.path : undefined;
+    const url = typeof record.url === "string" ? record.url : undefined;
+    const name = `${path ?? ""} ${url ?? ""} ${String(record.orig_name ?? "")}`;
+    if ((path || url) && /\.(png|jpe?g|webp)(\?|$|\s)/i.test(name)) {
+      return { ...(path ? { path } : {}), ...(url ? { url } : {}) };
+    }
+    for (const item of Object.values(record)) { const f = visit(item); if (f) return f; }
+    return undefined;
+  };
+  if (typeof data === "string" && /\.(png|jpe?g|webp)(\?|$)/i.test(data)) {
+    return data.startsWith("https://") ? { url: data } : { path: data };
+  }
+  return visit(data);
+}
+
+/**
+ * Adult stills on MT's OWN private Space (RealVisXL photoreal lane in
+ * the Wan I2V Space app, /generate_image): the prompt only ever touches
+ * MT's Space, never a community Space and never an SFW provider.
+ * Shares the ~5 GPU-min/day ZeroGPU quota with !vid/!mimic (one image
+ * reserves roughly half a GPU-minute), so callers fall back to the
+ * AI Horde adult lane on quota/build errors. Set ADULT_IMG_HF_SPACE=0
+ * to disable and stay Horde-only.
+ */
+export async function generatePrivateSpaceImage(
+  prompt: string, negativePrompt: string,
+  options: WanOptions & { width?: number; height?: number } = {},
+): Promise<{ bytes: Buffer; contentType: string; provider: string; space: string }> {
+  const env = options.env ?? process.env;
+  if ((env.ADULT_IMG_HF_SPACE ?? "").trim() === "0") {
+    throw new WanVideoError("not-configured", "private Space image lane disabled (ADULT_IMG_HF_SPACE=0)");
+  }
+  const token = guardAdultAndToken({ ...options, adultMode: true }, "i2v");
+  const space = privateWanSpace("i2v", env);
+  const base = resolveBase(wanSpaceBase(space), options.spaceBaseUrl);
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const headers = { authorization: `Bearer ${token}` };
+  const queue = options.queue ?? sharedWanQueue;
+  const seed = Math.floor(Math.random() * 2_000_000_000);
+  return queue.run(options.priority ?? "private", async () => {
+    const schema = await fetchEndpointSchema(base, "generate_image", headers, fetchImpl);
+    const fields: Record<string, FieldValue> = {
+      negative_prompt: () => negativePrompt.slice(0, 1000),
+      prompt: () => prompt.slice(0, 1000),
+      width: () => options.width ?? 832,
+      height: () => options.height ?? 1216,
+      seed: () => seed,
+    };
+    const data = schema ? buildData(schema, fields)
+      : [prompt.slice(0, 1000), negativePrompt.slice(0, 1000),
+        options.width ?? 832, options.height ?? 1216, seed];
+    const out = await callSpace(base, space, "generate_image", data, headers,
+      fetchImpl, options.timeoutMs ?? 6 * 60_000, options.onStatus);
+    const ref = extractSpaceImageRef(out);
+    if (!ref) throw spaceError(space, "the private Space finished without returning an image file");
+    const candidates: string[] = [];
+    if (ref.url) {
+      try {
+        const parsed = new URL(ref.url);
+        if (parsed.protocol === "https:"
+          && (parsed.hostname.endsWith(".hf.space") || parsed.hostname === "huggingface.co")) {
+          candidates.push(ref.url);
+        }
+      } catch { /* path candidates below */ }
+    }
+    if (ref.path) {
+      const encoded = ref.path.split("/").map(encodeURIComponent).join("/");
+      candidates.push(`${base}/gradio_api/file=${encoded}`, `${base}/file=${encoded}`);
+    }
+    let lastStatus = 0;
+    for (const url of candidates) {
+      const sameHost = new URL(url).host === new URL(base).host;
+      const response = await fetchImpl(url, {
+        headers: sameHost ? headers : {}, signal: AbortSignal.timeout(120_000),
+      }).catch(() => undefined);
+      if (!response?.ok) { lastStatus = response?.status ?? 0; continue; }
+      const bytes = Buffer.from(await response.arrayBuffer());
+      const isPng = bytes.length > 8 && bytes[0] === 0x89 && bytes[1] === 0x50;
+      const isJpeg = bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8;
+      const isWebp = bytes.length > 12 && bytes.subarray(8, 12).toString("ascii") === "WEBP";
+      if (!isPng && !isJpeg && !isWebp) { lastStatus = response.status; continue; }
+      if (bytes.length > 8 * 1024 * 1024) {
+        throw new WanVideoError("too-large", "private Space image exceeded the 8 MiB image cap");
+      }
+      console.info(`[dm-img] private-space image done space=${space} bytes=${bytes.length}`);
+      return { bytes, contentType: isPng ? "image/png" : isWebp ? "image/webp" : "image/jpeg",
+        provider: "hf-private/realvisxl-v5", space };
+    }
+    throw spaceError(space, "the finished image couldn't be downloaded from the private Space",
+      lastStatus || undefined);
+  }, (ahead) => options.onStatus?.({ localAhead: ahead }));
 }

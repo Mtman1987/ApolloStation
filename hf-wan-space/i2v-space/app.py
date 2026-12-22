@@ -1,4 +1,4 @@
-"""SpaceMountain private Wan 2.2 image-to-video Space (ZeroGPU).
+"""SpaceMountain private Wan 2.2 image-to-video + RealVisXL image Space (ZeroGPU).
 
 API endpoint: /generate_video  (image, prompt, duration_seconds, seed) -> MP4 path
 Matches the ApolloStation !vid client contract so Node 2 can call this
@@ -63,6 +63,38 @@ def generate_video(image, prompt, duration_seconds=3, seed=42):
     return out
 
 
+# --- Adult stills lane: RealVisXL V5 photoreal (lazy-loaded so the
+# Wan build/boot stays lean; first image call downloads the weights).
+_IMG_PIPE = None
+IMG_MODEL_ID = os.environ.get("ADULT_IMG_MODEL", "SG161222/RealVisXL_V5.0")
+
+
+@spaces.GPU(duration=90)
+def generate_image(prompt, negative_prompt="", width=832, height=1216, seed=42):
+    global _IMG_PIPE
+    from diffusers import StableDiffusionXLPipeline
+
+    if _IMG_PIPE is None:
+        _IMG_PIPE = StableDiffusionXLPipeline.from_pretrained(
+            IMG_MODEL_ID, torch_dtype=torch.float16, variant="fp16",
+            safety_checker=None, requires_safety_checker=False,
+        ).to("cuda")
+    prompt = (prompt or "").strip() or "photorealistic portrait of an adult woman"
+    generator = torch.Generator(device="cuda").manual_seed(int(seed or 42))
+    image = _IMG_PIPE(
+        prompt=prompt,
+        negative_prompt=(negative_prompt or "").strip() or None,
+        width=min(1024, max(512, int(width or 832))),
+        height=min(1344, max(512, int(height or 1216))),
+        num_inference_steps=30,
+        guidance_scale=6.0,
+        generator=generator,
+    ).images[0]
+    out = tempfile.NamedTemporaryFile(suffix=".png", delete=False).name
+    image.save(out)
+    return out
+
+
 with gr.Blocks(title="SpaceMountain Wan I2V (private)") as demo:
     gr.Markdown("# SpaceMountain Wan 2.2 Image-to-Video\nPrivate ZeroGPU Space. ~3s 480p clips.")
     with gr.Row():
@@ -78,6 +110,20 @@ with gr.Blocks(title="SpaceMountain Wan I2V (private)") as demo:
         inputs=[image_in, prompt_in, duration_in, seed_in],
         outputs=video_out,
         api_name="generate_video",
+    )
+    gr.Markdown("## Private image lane (RealVisXL)")
+    img_prompt = gr.Textbox(label="Image prompt")
+    img_negative = gr.Textbox(label="Negative prompt")
+    with gr.Row():
+        img_width = gr.Number(value=832, precision=0, label="Width")
+        img_height = gr.Number(value=1216, precision=0, label="Height")
+        img_seed = gr.Number(value=42, precision=0, label="Seed")
+    img_out = gr.Image(label="Generated image")
+    gr.Button("Generate image").click(
+        fn=generate_image,
+        inputs=[img_prompt, img_negative, img_width, img_height, img_seed],
+        outputs=img_out,
+        api_name="generate_image",
     )
 
 if __name__ == "__main__":

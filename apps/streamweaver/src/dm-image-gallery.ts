@@ -21,6 +21,7 @@ import {
   resolvePrivateDmControlSecret, savePrivateDmState,
   type DevStoreLike, type DiscordEmbedScope, type PrivateDmState,
 } from "./private-dm-controls.js";
+import { generatePrivateSpaceImage } from "./dm-wan-video.js";
 
 export const PRIVATE_DM_GALLERY_PATH = "/api/private-chat/gallery";
 /** Public gallery: separate path, separate signed scope, separate
@@ -257,7 +258,8 @@ export interface DmImageOptions {
 async function aiHordeImageAttempt(
   prompt: string, adultMode: boolean, headers: Record<string, string>,
   fetchImpl: typeof fetch,
-  rung: { size: number; steps: number; budgetMs: number },
+  rung: { size: number; width?: number; height?: number; steps: number; budgetMs: number;
+    models?: string[]; cfgScale?: number; sampler?: string; clipSkip?: number },
   options: DmImageOptions,
 ): Promise<DmGeneratedImage> {
   const submit = await fetchImpl("https://aihorde.net/api/v2/generate/async", {
@@ -266,15 +268,20 @@ async function aiHordeImageAttempt(
     body: JSON.stringify({
       prompt: prompt.slice(0, 1000),
       params: {
-        width: rung.size, height: rung.size, steps: rung.steps, n: 1,
-        cfg_scale: 7, sampler_name: "k_euler_a",
+        width: rung.width ?? rung.size, height: rung.height ?? rung.size,
+        steps: rung.steps, n: 1,
+        cfg_scale: rung.cfgScale ?? 7,
+        sampler_name: rung.sampler ?? "k_euler_a",
+        ...(rung.clipSkip ? { clip_skip: rung.clipSkip } : {}),
         seed: String(Math.floor(Math.random() * 2_000_000_000)),
       },
-      // No `models`: naming SDXL checkpoints shrank the eligible pool
-      // to a handful of workers; at 640px any nsfw-accepting worker
-      // (SD1.5 included) can serve it. Widest pool wins (audit
-      // 2026-12-21): untrusted + slow + extra-slow workers, and
-      // validated_backends=false (Horde defaults it true).
+      // Adult jobs name curated quality models (see adultImageDial):
+      // the old model-less widest-pool job landed on random SD1.5/anime
+      // workers and produced the pale "creepy doll" look MT rejected.
+      // Standard fallback stays model-less (widest pool). Either way:
+      // untrusted + slow + extra-slow workers, validated_backends=false
+      // (Horde defaults it true).
+      ...(rung.models?.length ? { models: rung.models } : {}),
       nsfw: adultMode,
       censor_nsfw: !adultMode,
       trusted_workers: false,
@@ -433,18 +440,94 @@ async function aiHordeImageAttempt(
   }
 }
 
+/** Photoreal adult checkpoints with live Horde workers (checked
+ *  2026-12-22: ICBINP/AbsoluteReality/Realistic Vision/majicMIX/
+ *  Deliberate all online). Anime/illustrious checkpoints are what made
+ *  the pale doll look, so they are only used when MT asks for anime. */
+export const ADULT_PHOTOREAL_MODELS = [
+  "ICBINP - I Can't Believe It's Not Photography",
+  "AbsoluteReality",
+  "Realistic Vision",
+  "majicMIX realistic",
+  "Deliberate",
+];
+export const ADULT_ANIME_MODELS = [
+  "WAI-NSFW-illustrious-SDXL",
+  "AbyssOrangeMix-AfterDark",
+];
+
+export interface AdultImageDial {
+  prompt: string; negative: string; models: string[];
+  width: number; height: number; steps: number;
+  cfgScale: number; sampler: string; clipSkip?: number;
+}
+
+/** Dial an adult prompt for quality: photoreal by default, portrait
+ *  framing, more steps, DPM++ sampler, quality tags + a real negative
+ *  prompt (Horde syntax: "prompt ### negative"). Anime only on request. */
+export function adultImageDial(rawPrompt: string): AdultImageDial {
+  const clean = rawPrompt.trim().replace(/\s+/g, " ");
+  const anime = /\b(anime|illustration|cartoon|hentai|waifu|manga|2d)\b/i.test(clean);
+  const negative = "deformed, distorted, disfigured, bad anatomy, extra fingers, "
+    + "missing fingers, extra limbs, doll, plastic skin, uncanny, creepy, "
+    + "childlike, young-looking, blurry, low quality, watermark, text, logo, "
+    + "oversaturated, cartoon, CGI render";
+  if (anime) {
+    return {
+      prompt: `${clean}, masterpiece, best quality, detailed skin, soft lighting, `
+        + `adult woman, mature, curvy, alluring expression ### ${negative}`,
+      negative, models: [...ADULT_ANIME_MODELS],
+      width: 832, height: 1216, steps: 28, cfgScale: 6, sampler: "k_dpmpp_2m", clipSkip: 2,
+    };
+  }
+  return {
+    prompt: `${clean}, photorealistic, raw photo, shot on 85mm lens, natural skin texture, `
+      + `detailed skin, soft studio lighting, adult woman in her late 20s, mature, `
+      + `confident alluring expression, sharp focus, high detail ### ${negative}`,
+    negative, models: [...ADULT_PHOTOREAL_MODELS],
+    width: 640, height: 832, steps: 30, cfgScale: 6, sampler: "k_dpmpp_2m",
+  };
+}
+
+/** Keep only curated models with live workers; fall back to the full
+ *  curated list when the status call fails (queue honesty beats a
+ *  model-less job landing on a random creepy checkpoint). */
+async function liveAdultModels(
+  dial: AdultImageDial, headers: Record<string, string>, fetchImpl: typeof fetch,
+): Promise<string[]> {
+  try {
+    const res = await fetchImpl("https://aihorde.net/api/v2/status/models?type=image", {
+      headers, signal: AbortSignal.timeout(15_000),
+    });
+    if (!res.ok) return dial.models;
+    const rows = await res.json() as Array<{ name?: string; count?: number }>;
+    if (!Array.isArray(rows)) return dial.models;
+    const online = new Set(rows.filter((r) => (r.count ?? 0) > 0).map((r) => r.name));
+    const live = dial.models.filter((m) => online.has(m));
+    return live.length ? live : dial.models;
+  } catch { return dial.models; }
+}
+
 async function aiHordeImage(prompt: string, adultMode: boolean, env: NodeJS.ProcessEnv, fetchImpl: typeof fetch, options: DmImageOptions): Promise<DmGeneratedImage> {
   const apiKey = (env.AI_HORDE_API_KEY ?? "").trim() || "0000000000";
   const headers = { "content-type": "application/json", apikey: apiKey, "Client-Agent": "SpaceMountain:1.0:spacemountain.live" };
-  // Adult lane: ONE job, 640x640/18 (cheaper in the NSFW queue than
-  // 768, still a real image), polled in the background for up to 45min.
-  // The old 768->640->512 fail-fast ladder just re-queued at the back
-  // three times and cancelled each on its wait estimate. Still
-  // Horde-only, never downgraded. Standard fallback keeps 768/25, 5min.
-  const rung = adultMode
-    ? { size: 640, steps: 18, budgetMs: options.hordeBudgetMs ?? 45 * 60_000 }
-    : { size: 768, steps: 25, budgetMs: options.hordeBudgetMs ?? 300_000 };
-  return aiHordeImageAttempt(prompt, adultMode, headers, fetchImpl, rung, options);
+  if (adultMode) {
+    // ONE dialed job (photoreal models, portrait, 30 steps, negative
+    // prompt), polled in the background up to 45min. Still Horde-only
+    // when the private Space lane is unavailable; never downgraded.
+    const dial = adultImageDial(prompt);
+    const models = await liveAdultModels(dial, headers, fetchImpl);
+    console.info(`[dm-img] adult dial models=${models.join("|")} ${dial.width}x${dial.height}/${dial.steps}`);
+    return aiHordeImageAttempt(dial.prompt, true, headers, fetchImpl, {
+      size: dial.width, width: dial.width, height: dial.height,
+      steps: dial.steps, budgetMs: options.hordeBudgetMs ?? 45 * 60_000,
+      models, cfgScale: dial.cfgScale, sampler: dial.sampler,
+      ...(dial.clipSkip ? { clipSkip: dial.clipSkip } : {}),
+    }, options);
+  }
+  return aiHordeImageAttempt(prompt, false, headers, fetchImpl, {
+    size: 768, steps: 25, budgetMs: options.hordeBudgetMs ?? 300_000,
+  }, options);
 }
 
 /**
@@ -460,7 +543,24 @@ export async function generateDmImage(
   if (!clean) throw new Error("image prompt is empty");
   const env = options.env ?? process.env;
   const fetchImpl = options.fetchImpl ?? fetch;
-  if (options.adultMode) return aiHordeImage(clean, true, env, fetchImpl, options);
+  if (options.adultMode) {
+    // MT's own private HF Space first (RealVisXL photoreal, prompt
+    // never leaves his Space); AI Horde dialed lane is the fallback on
+    // quota/build errors. Neither is an SFW downgrade.
+    if ((env.HF_TOKEN ?? "").trim() && (env.ADULT_IMG_HF_SPACE ?? "").trim() !== "0") {
+      try {
+        const dial = adultImageDial(clean);
+        const image = await generatePrivateSpaceImage(
+          dial.prompt.split(" ### ")[0], dial.negative,
+          { env, fetchImpl, adultMode: true, priority: "private" });
+        return { bytes: image.bytes, contentType: image.contentType, provider: image.provider };
+      } catch (error) {
+        console.info(`[dm-img] private Space image lane unavailable, Horde fallback: ${
+          sanitizeHordeReason(error instanceof Error ? error.message : "unknown")}`);
+      }
+    }
+    return aiHordeImage(clean, true, env, fetchImpl, options);
+  }
   const attempts: Array<() => Promise<DmGeneratedImage>> = [
     () => cloudflareImage(clean, env, fetchImpl),
     () => pollinationsImage(clean, fetchImpl),

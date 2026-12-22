@@ -112,7 +112,9 @@ test("adult horde image waits out a long queue on one job, no cancel", async () 
         submits.push(body);
         assert.equal(body.nsfw, true);
         assert.equal(body.censor_nsfw, false);
-        assert.equal(body.models, undefined, "no model restriction: widest worker pool");
+        assert.ok(Array.isArray(body.models) && body.models.length > 0,
+          "adult jobs name curated photoreal models, never model-less random workers");
+        assert.ok(body.prompt.includes("###"), "adult prompt carries a negative prompt");
         assert.equal(body.extra_slow_workers, true);
         assert.equal(body.slow_workers, true);
         assert.equal(body.trusted_workers, false);
@@ -140,7 +142,8 @@ test("adult horde image waits out a long queue on one job, no cancel", async () 
   assert.match(adult.provider, /WAI-NSFW/);
   assert.equal(submits.length, 1, "exactly one Horde job, no re-queue ladder");
   assert.equal(submits[0].params.width, 640);
-  assert.equal(submits[0].params.steps, 18);
+  assert.equal(submits[0].params.height, 832, "portrait framing");
+  assert.equal(submits[0].params.steps, 30);
   assert.equal(queued.kudos, 12.5);
   assert.match(queued.warnings[0], /NoAvailableWorker/);
   assert.ok(!methods.includes("DELETE"), "wait estimate never cancels the job");
