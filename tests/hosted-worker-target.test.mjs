@@ -59,3 +59,13 @@ test("DSH suite-action and Simulation Room workers claim hosted jobs", async () 
   assert.deepEqual(calls.filter(call => call[0] === "report").map(call => call[1].executionTarget), ["hosted", "hosted"]);
   assert.deepEqual(calls.filter(call => call[0] === "claim").map(call => call[2]), ["hosted", "hosted"]);
 });
+
+test("Hostless pins hosted Stellar target on Node 1 SPMT and Node 2 worker", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const start = await readFile(new URL("../scripts/hostless/start-node.mjs", import.meta.url), "utf8");
+  assert.match(start, /provider-identity-start\.js.*STELLAR_EXECUTION_TARGET: "hosted"/s);
+  assert.match(start, /STELLAR_EXECUTION_TARGET: "hosted"/);
+  const sync = await readFile(new URL("../.github/workflows/hostless-env-sync.yml", import.meta.url), "utf8");
+  assert.match(sync, /APOLLO_RUNTIME_NODE1_STELLAR_EXECUTION_TARGET: "hosted"/);
+  assert.match(sync, /APOLLO_RUNTIME_NODE2_STELLAR_EXECUTION_TARGET: "hosted"/);
+});
