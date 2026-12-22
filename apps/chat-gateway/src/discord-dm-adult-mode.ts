@@ -12,14 +12,15 @@ import type { SpmtClient } from "@spmt/sdk";
 import { resolveProviderIdentity } from "@spmt/sdk/provider-identity";
 import {
   applyGifToEmbed, archiveDmGalleryItem, attachControls, buildPersonaEmbed, buildControlField, chunkEmbedText,
-  dmGalleryUrl, generateDmImage, parseImgCommand,
+  dmGalleryUrl, generateDmImage, parseImgCommand, parseVidCommand,
+  synthesizeDmVoice, deleteDiscordMessage, patchEmbedMessage,
   devStoreRotationPersistence, discordRest, dmFooterLabel, DmLaneRotation,
   DmLaneUnavailableError, fetchGifAttachmentUrl, loadPrivateDmDevStore,
   discordEmbedStateKey, normalizePrivateDmState, parseDmChainConfigJson,
   privateDmControlBaseUrl, resolveDmLaneConfig,
   resolvePrivateDmControlSecret, routeDmIntentWithClassifier, sanitizeHordeReason, savePrivateDmState,
   type DevStoreLike, type DiscordEmbedScope, type DmChainConfig, type DmHordeQueueInfo, type DmIntentClassifier, type DmIntentRoute,
-  type DmLaneExecutors, type PrivateDmState,
+  type DmLaneExecutors, type PrivateDmState, type DmVoiceClip,
 } from "@spmt/streamweaver";
 import type { ChatProviderSenderV1, ProviderChatEnvelopeV1 } from "./index.js";
 
@@ -278,6 +279,12 @@ export class DiscordDmAdultModeAssistant {
   private gifQueue: Promise<unknown> = Promise.resolve();
   private readonly backgroundReplies = new Set<Promise<void>>();
   private rotationPromise: Promise<DmLaneRotation> | undefined;
+  /** Persona webhook per public channel (token memory-only, never stored/logged). */
+  private readonly webhookCache = new Map<string, { id: string; token: string } | undefined>();
+  private botAvatarPromise: Promise<string | undefined> | undefined;
+  private readonly userMessageDeleted = new Set<string>();
+  private readonly deleteTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private pendingDeletesRestored = false;
   private chainConfig: DmChainConfig | undefined;
   constructor(private readonly options: {
     client: AssistantClient;
@@ -311,6 +318,10 @@ export class DiscordDmAdultModeAssistant {
     scope?: DiscordEmbedScope;
     /** Bot Discord user id for mention triggers (public). */
     botDiscordUserId?: string;
+    /** Injected TTS (tests); defaults to strict-free Cloudflare Aura. */
+    synthesizeVoice?: (text: string, scope: DiscordEmbedScope) => Promise<DmVoiceClip>;
+    /** Public self-clean delay override (tests); default 10 minutes. */
+    selfDeleteMs?: number;
   }) {
     this.settings = new DiscordDmAdultModeStore(options.databasePath);
   }
@@ -338,6 +349,283 @@ export class DiscordDmAdultModeAssistant {
       ? dmGalleryUrl(this.options.controlBaseUrl ?? privateDmControlBaseUrl(), message.channelId, secret, this.scope())
       : undefined;
   }
+
+  /** Embed with persona footer; public footers also carry the user's
+   *  prompt (MT 2026-12-21) because their message is deleted once the
+   *  reply lands — the embed is the self-cleaning record of the convo. */
+  private personaEmbed(message: DmMessage, text: string, provider?: string) {
+    const embed = buildPersonaEmbed(text, provider, this.displayName());
+    if (this.isPublic()) {
+      const prompt = message.text.replace(/\s+/g, " ").trim().slice(0, 160);
+      const who = (message.displayName || message.username || "user").slice(0, 40);
+      embed.footer = { text: `${embed.footer!.text} · 💬 ${who}: ${prompt} · self-deletes in 10 min`.slice(0, 2048) };
+    }
+    return embed;
+  }
+
+  private botAvatarUrl(): Promise<string | undefined> {
+    if (!this.botAvatarPromise) {
+      this.botAvatarPromise = (async () => {
+        const token = this.botToken();
+        if (!token) return undefined;
+        const me = await discordRest(token, "GET", "/users/@me", undefined, this.fetchImpl()).catch(() => undefined);
+        const body = me?.body as { id?: unknown; avatar?: unknown } | null;
+        return typeof body?.id === "string" && typeof body?.avatar === "string"
+          ? `https://cdn.discordapp.com/avatars/${body.id}/${body.avatar}.png?size=128`
+          : undefined;
+      })();
+    }
+    return this.botAvatarPromise;
+  }
+
+  /** Persona webhook for a public channel: Stella posts as Stella
+   *  (username/avatar override), not as the SPMT bot. Created on first
+   *  use (needs Manage Webhooks); any failure falls back to bot posts.
+   *  The webhook token lives only in this in-memory cache. */
+  private async personaWebhook(channelId: string): Promise<{ id: string; token: string } | undefined> {
+    if (this.webhookCache.has(channelId)) return this.webhookCache.get(channelId);
+    const token = this.botToken();
+    let hook: { id: string; token: string } | undefined;
+    if (token) {
+      const list = await discordRest(token, "GET", `/channels/${channelId}/webhooks`, undefined, this.fetchImpl()).catch(() => undefined);
+      if (list?.status === 200 && Array.isArray(list.body)) {
+        const mine = (list.body as Array<Record<string, unknown>>)
+          .find((item) => item.name === "Stella" && typeof item.id === "string" && typeof item.token === "string");
+        if (mine) hook = { id: mine.id as string, token: mine.token as string };
+        else {
+          const created = await discordRest(token, "POST", `/channels/${channelId}/webhooks`,
+            { name: "Stella" }, this.fetchImpl()).catch(() => undefined);
+          const body = created?.body as { id?: unknown; token?: unknown } | null;
+          if (typeof body?.id === "string" && typeof body?.token === "string") {
+            hook = { id: body.id, token: body.token };
+          } else {
+            console.error(`[discord-public] persona webhook unavailable channel=${channelId} status=${created?.status ?? "?"}; posting as bot`);
+          }
+        }
+      }
+    }
+    this.webhookCache.set(channelId, hook);
+    return hook;
+  }
+
+  /**
+   * Post one message (embed and/or single attachment). Public surface
+   * goes through the Stella persona webhook when available; private
+   * DMs post as the bot with a reply reference. Returns the posted
+   * message id + first attachment URL.
+   */
+  private async postMessage(
+    message: DmMessage,
+    payload: Record<string, unknown>,
+    file?: { bytes: Buffer; contentType: string; filename: string },
+  ): Promise<{ id: string; url?: string; status: number }> {
+    const token = this.botToken();
+    const send = async (url: string, body: Record<string, unknown>, auth: boolean) => {
+      if (file) {
+        const form = new FormData();
+        form.append("payload_json", JSON.stringify(body));
+        form.append("files[0]", new Blob([Uint8Array.from(file.bytes)], { type: file.contentType }), file.filename);
+        return this.fetchImpl()(url, {
+          method: "POST",
+          headers: { ...(auth ? { authorization: `Bot ${token}` } : {}),
+            "user-agent": "DiscordBot (https://spacemountain.live, 1.0)" },
+          body: form, signal: AbortSignal.timeout(60_000),
+        });
+      }
+      return this.fetchImpl()(url, {
+        method: "POST",
+        headers: { ...(auth ? { authorization: `Bot ${token}` } : {}),
+          "content-type": "application/json",
+          "user-agent": "DiscordBot (https://spacemountain.live, 1.0)" },
+        body: JSON.stringify(body), signal: AbortSignal.timeout(30_000),
+      });
+    };
+    const parse = async (response: Response) => {
+      const body = await response.json().catch(() => null) as
+        { id?: unknown; attachments?: Array<{ url?: unknown }> } | null;
+      const url = body?.attachments?.[0]?.url;
+      return { id: typeof body?.id === "string" ? body.id : "", status: response.status,
+        ...(typeof url === "string" ? { url } : {}) };
+    };
+    if (this.isPublic()) {
+      const hook = await this.personaWebhook(message.channelId).catch(() => undefined);
+      if (hook) {
+        const avatarUrl = await this.botAvatarUrl().catch(() => undefined);
+        const response = await send(
+          `https://discord.com/api/v10/webhooks/${hook.id}/${hook.token}?wait=true`,
+          { ...payload, username: "Stella", ...(avatarUrl ? { avatar_url: avatarUrl } : {}) },
+          false).catch(() => undefined);
+        if (response?.ok) {
+          const posted = await parse(response);
+          if (posted.id) return posted;
+        } else if (response) {
+          console.error(`[discord-public] webhook post HTTP ${response.status}; falling back to bot post`);
+        }
+      }
+    }
+    const response = await send(
+      `https://discord.com/api/v10/channels/${message.channelId}/messages`,
+      { ...payload,
+        ...(this.isPublic() ? {} : { message_reference: { message_id: message.messageId, fail_if_not_exists: false } }) },
+      true);
+    return parse(response);
+  }
+
+  /** Delete the user's public trigger message once our reply is up;
+   *  its text already lives in the embed footer. Needs Manage
+   *  Messages — failure is logged, never blocks the reply. */
+  private async deleteUserMessage(message: DmMessage): Promise<void> {
+    if (!this.isPublic() || this.userMessageDeleted.has(message.messageId)) return;
+    this.userMessageDeleted.add(message.messageId);
+    const token = this.botToken();
+    if (!token) return;
+    const gone = await deleteDiscordMessage(token, message.channelId, message.messageId, this.fetchImpl())
+      .catch(() => false);
+    if (!gone) console.error(`[discord-public] could not delete user message=${message.messageId} (Manage Messages?)`);
+  }
+
+  /**
+   * Public self-cleaning (MT 2026-12-21): chat embeds + voice notes
+   * delete themselves ~10min after posting. Persisted in the public
+   * state record so a restart inside the window still cleans up.
+   * Archived gallery media is never queued here.
+   */
+  private async scheduleSelfDelete(message: DmMessage, messageIds: string[]): Promise<void> {
+    if (!this.isPublic() || messageIds.length === 0) return;
+    const deleteAt = Date.now() + (this.options.selfDeleteMs ?? 600_000);
+    const state = await this.loadState().catch(() => undefined);
+    if (state) {
+      const pending = [...(state.pendingDeletes ?? [])];
+      for (const id of messageIds) {
+        if (!pending.some((item) => item.messageId === id)) {
+          pending.push({ channelId: message.channelId, messageId: id, deleteAt });
+        }
+      }
+      this.state = { ...state, pendingDeletes: pending.slice(-100) };
+      await this.persistState();
+    }
+    for (const id of messageIds) this.armDeleteTimer(message.channelId, id, deleteAt);
+  }
+
+  private armDeleteTimer(channelId: string, messageId: string, deleteAt: number): void {
+    if (this.deleteTimers.has(messageId)) return;
+    const delay = Math.max(0, deleteAt - Date.now());
+    const timer = setTimeout(() => {
+      this.deleteTimers.delete(messageId);
+      void (async () => {
+        const token = this.botToken();
+        if (token) await deleteDiscordMessage(token, channelId, messageId, this.fetchImpl()).catch(() => false);
+        const state = await this.loadState().catch(() => undefined);
+        if (state?.pendingDeletes?.some((item) => item.messageId === messageId)) {
+          this.state = { ...state, pendingDeletes: state.pendingDeletes.filter((item) => item.messageId !== messageId) };
+          await this.persistState();
+        }
+      })();
+    }, delay);
+    timer.unref?.();
+    this.deleteTimers.set(messageId, timer);
+  }
+
+  private async restorePendingDeletes(): Promise<void> {
+    if (!this.isPublic() || this.pendingDeletesRestored) return;
+    this.pendingDeletesRestored = true;
+    const state = await this.loadState().catch(() => undefined);
+    for (const item of state?.pendingDeletes ?? []) {
+      this.armDeleteTimer(item.channelId, item.messageId, item.deleteAt);
+    }
+  }
+
+  /**
+   * Speaker toggle ON: speak the reply as a Discord voice note right
+   * after the embed. Adult Mode replies are NEVER sent to standard
+   * TTS (adult isolation — no non-adult provider sees adult text);
+   * the embed still posts, the voice note is honestly skipped.
+   * Returns the voice-note message id (for public self-cleaning).
+   */
+  private async speakReply(message: DmMessage, voiceText: string): Promise<string | undefined> {
+    const state = await this.loadState().catch(() => undefined);
+    if (!state?.voiceEnabled) return undefined;
+    if (!this.isPublic() && state.adultMode) {
+      console.info("[discord-dm] voice note skipped: adult isolation (no standard TTS for adult text)");
+      return undefined;
+    }
+    try {
+      const clip = this.options.synthesizeVoice
+        ? await this.options.synthesizeVoice(voiceText, this.scope())
+        : await synthesizeDmVoice(voiceText, { scope: this.scope(), fetchImpl: this.fetchImpl() });
+      return await this.postVoiceNote(message, clip, voiceText);
+    } catch (error) {
+      console.error("[discord-dm] voice note failed (embed already posted):",
+        error instanceof Error ? error.message : "unknown error");
+      return undefined;
+    }
+  }
+
+  private async postVoiceNote(message: DmMessage, clip: DmVoiceClip, voiceText: string): Promise<string | undefined> {
+    const isOgg = clip.contentType === "audio/ogg"
+      || clip.bytes.subarray(0, 4).toString("ascii") === "OggS";
+    if (isOgg) {
+      const meta = await this.voiceMeta(clip.bytes, voiceText).catch(() => undefined);
+      const posted = await this.postMessage(message, {
+        flags: 8192, // IS_VOICE_MESSAGE
+        attachments: [{ id: 0, filename: "voice-message.ogg",
+          duration_secs: meta?.durationSecs ?? Math.max(1, voiceText.length / 14),
+          waveform: meta?.waveform ?? syntheticWaveform() }],
+        allowed_mentions: { parse: [] },
+      }, { bytes: clip.bytes, contentType: "audio/ogg", filename: "voice-message.ogg" })
+        .catch(() => undefined);
+      if (posted?.id) return posted.id;
+      console.error(`[discord-dm] voice-message post failed status=${posted?.status ?? "?"}; falling back to audio attachment`);
+    }
+    const extension = clip.contentType === "audio/ogg" ? "ogg" : "mp3";
+    const posted = await this.postMessage(message, {
+      attachments: [{ id: 0, filename: `voice-reply.${extension}` }],
+      allowed_mentions: { parse: [] },
+    }, { bytes: clip.bytes, contentType: clip.contentType, filename: `voice-reply.${extension}` })
+      .catch(() => undefined);
+    return posted?.id || undefined;
+  }
+
+  /** Real duration + waveform peaks via ffmpeg decode to 16k mono PCM;
+   *  undefined when ffmpeg is unavailable (caller estimates). */
+  private async voiceMeta(bytes: Buffer, _voiceText: string): Promise<{ durationSecs: number; waveform: string } | undefined> {
+    const binary = await this.resolveFfmpeg();
+    if (!binary) return undefined;
+    const directory = await mkdtemp(join(tmpdir(), "apollo-dm-voice-"));
+    try {
+      const { writeFile } = await import("node:fs/promises");
+      const inputPath = join(directory, "voice.ogg");
+      const wavPath = join(directory, "voice.wav");
+      await writeFile(inputPath, bytes);
+      const ok = await new Promise<boolean>((resolve) => {
+        execFile(binary, ["-hide_banner", "-loglevel", "error", "-threads", "1", "-y",
+          "-i", inputPath, "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wavPath],
+          { timeout: 60_000, maxBuffer: 1024 * 1024 }, (error) => resolve(!error));
+      });
+      if (!ok) return undefined;
+      const wav = await readFile(wavPath);
+      const dataAt = wav.indexOf("data");
+      if (dataAt < 0 || wav.length <= dataAt + 8) return undefined;
+      const pcm = wav.subarray(dataAt + 8);
+      const samples = Math.floor(pcm.length / 2);
+      if (samples === 0) return undefined;
+      const buckets = 64;
+      const peaks: number[] = [];
+      for (let bucket = 0; bucket < buckets; bucket += 1) {
+        const start = Math.floor((bucket * samples) / buckets);
+        const end = Math.max(start + 1, Math.floor(((bucket + 1) * samples) / buckets));
+        let peak = 0;
+        for (let i = start; i < end && i < samples; i += 1) {
+          peak = Math.max(peak, Math.abs(pcm.readInt16LE(i * 2)));
+        }
+        peaks.push(Math.min(255, Math.round((peak / 32768) * 255)));
+      }
+      return { durationSecs: samples / 16000, waveform: Buffer.from(peaks).toString("base64") };
+    } finally {
+      await rm(directory, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
+
   private trackBackground(task: Promise<void>): void {
     this.backgroundReplies.add(task);
     void task.finally(() => this.backgroundReplies.delete(task));
@@ -516,6 +804,30 @@ export class DiscordDmAdultModeAssistant {
       await this.handleImgCommand(message, imgCommand.prompt, enabled);
       return;
     }
+    const vidCommand = parseVidCommand(message.text);
+    if (vidCommand) {
+      if (!vidCommand.prompt) {
+        await this.reply(message, "🎬 Send `!vid <description>` and I'll generate an animated video for the gallery.");
+        return;
+      }
+      await this.handleImgCommand(message, vidCommand.prompt, enabled, "video");
+      return;
+    }
+    const voiceAction = voiceModeCommand(message.text);
+    if (voiceAction) {
+      const state = await this.loadState().catch(() => undefined);
+      const current = Boolean(state?.voiceEnabled);
+      const next = voiceAction === "status" ? current
+        : voiceAction === "on" ? true : voiceAction === "off" ? false : !current;
+      if (state && voiceAction !== "status") {
+        this.state = { ...state, voiceEnabled: next };
+        await this.persistState();
+      }
+      await this.reply(message, next
+        ? "Voice replies ON 🔊 — every reply now also arrives as a spoken voice note until you tap 🔊 or send `voice off`."
+        : "Voice replies OFF 🔇 — text-only again.");
+      return;
+    }
     // Video/GIF attachment = convert + save, full stop (MT 2026-12-21:
     // "it doesn't even have to look at it"). This runs BEFORE Adult
     // Mode chat and lane routing so no AI ever describes/analyzes the
@@ -654,13 +966,13 @@ export class DiscordDmAdultModeAssistant {
    * URL (generated images + archived GIFs, Set GIF, slideshow). Adult
    * Mode images are AI-Horde-only inside generateDmImage.
    */
-  private async handleImgCommand(message: DmMessage, prompt: string, adultMode: boolean): Promise<void> {
+  private async handleImgCommand(message: DmMessage, prompt: string, adultMode: boolean, kind: "image" | "video" = "image"): Promise<void> {
     const galleryLink = this.galleryLinkFor(message);
     if (!prompt) {
       const state = await this.loadState().catch(() => undefined);
       const count = state?.gallery?.length ?? 0;
       await this.reply(message, galleryLink
-        ? `🖼️ ${this.isPublic() ? "Public gallery" : "Your gallery"} (${count} item${count === 1 ? "" : "s"} — generated images + archived GIFs):\n${galleryLink}\n\nOpen it to browse the slideshow or set any GIF as the shown special GIF. Send \`!img <description>\` and I'll generate a new one.`
+        ? `🖼️ ${this.isPublic() ? "Public gallery" : "Your gallery"} (${count} item${count === 1 ? "" : "s"} — generated images/videos + archived GIFs):\n${galleryLink}\n\nOpen it to browse, set any GIF as the shown special GIF, or delete items. Send \`!img <description>\` or \`!vid <description>\` and I'll generate a new one.`
         : "🖼️ The gallery link isn't available on this node yet (no control secret provisioned). Send `!img <description>` and I'll still generate.");
       return;
     }
@@ -674,7 +986,7 @@ export class DiscordDmAdultModeAssistant {
       let settled = false;
       const background = (async () => {
         try {
-          await this.finishImgCommand(message, prompt, true, galleryLink,
+          await this.finishImgCommand(message, prompt, true, galleryLink, kind,
             (info) => ackResolve(info));
         } catch (error) {
           console.error("[discord-dm] adult !img generation failed:", error instanceof Error ? error.message : "unknown error");
@@ -702,8 +1014,8 @@ export class DiscordDmAdultModeAssistant {
         ].filter(Boolean).join(", ");
         console.info(`[discord-dm] adult !img queued job=${ack?.jobId ?? "?"} waitSec=${ack?.waitTimeSec ?? "?"} position=${ack?.queuePosition ?? "?"} message=${message.messageId}`);
         await this.reply(message,
-          `🖼️ On it — your image is queued on AI Horde (the adult-capable lane)${queue ? ` (${queue})` : ""}. ` +
-          "That queue is slow, so I'll keep waiting in the background and post the image + gallery link here when it lands (up to ~45 min). " +
+          `🖼️ On it — your ${kind} is queued on AI Horde (the adult-capable lane)${queue ? ` (${queue})` : ""}. ` +
+          "That queue is slow, so I'll keep waiting in the background and post it + the gallery link here when it lands (up to ~45 min). " +
           "Keep chatting in the meantime; nothing else is blocked." +
           (ack?.warnings?.length ? `\nHorde warning: ${ack.warnings.join("; ")}` : ""),
           "ai-horde · adult").catch((error) => {
@@ -713,7 +1025,7 @@ export class DiscordDmAdultModeAssistant {
       return;
     }
     try {
-      await this.finishImgCommand(message, prompt, false, galleryLink);
+      await this.finishImgCommand(message, prompt, false, galleryLink, kind);
     } catch (error) {
       console.error("[discord-dm] !img generation failed:", error instanceof Error ? error.message : "unknown error");
       const reason = sanitizeHordeReason(error instanceof Error ? error.message : "");
@@ -726,6 +1038,7 @@ export class DiscordDmAdultModeAssistant {
   private async finishImgCommand(
     message: DmMessage, prompt: string, adultMode: boolean,
     galleryLink: string | undefined,
+    kind: "image" | "video" = "image",
     onHordeQueued?: (info: DmHordeQueueInfo) => void,
   ): Promise<void> {
     const generated = await generateDmImage(prompt, {
@@ -733,9 +1046,18 @@ export class DiscordDmAdultModeAssistant {
       ...(onHordeQueued ? { onHordeQueued } : {}),
       ...(this.options.imgHordePollMs ? { hordePollMs: this.options.imgHordePollMs } : {}),
     });
-    const extension = generated.contentType.split("/")[1] ?? "png";
+    let extension = generated.contentType.split("/")[1] ?? "png";
     let imageBytes = generated.bytes;
-    if (generated.contentType === "image/gif") {
+    let contentType = generated.contentType;
+    if (kind === "video") {
+      // !vid (MT 2026-12-21): no true strict-free vid-gen in either
+      // lane (Horde/Cloudflare have none; others spend credits), so
+      // animate the generated image locally — Ken Burns pan/zoom MP4
+      // via the lazy ffmpeg. Adult prompts stay Horde-only upstream.
+      const animated = await this.animateImageToVideo(generated.bytes, extension);
+      if (!animated) throw new Error("video animation isn't available on this node right now (no working ffmpeg)");
+      imageBytes = animated; contentType = "video/mp4"; extension = "mp4";
+    } else if (generated.contentType === "image/gif") {
       const shrunk = await this.shrinkGifBytes(generated.bytes);
       if (!shrunk) throw new Error("generated GIF stayed too large for Discord upload even at the smallest size");
       imageBytes = shrunk;
@@ -747,24 +1069,66 @@ export class DiscordDmAdultModeAssistant {
     // "here's the photo" post before a second embed, and the image
     // message itself carries the trash can.
     const embedText = [
-      `🖼️ ${prompt.slice(0, 500)}`,
+      `${kind === "video" ? "🎬" : "🖼️"} ${prompt.slice(0, 500)}`,
       galleryLink ? `Gallery: ${galleryLink}` : undefined,
       state ? undefined : "(Gallery archive is unavailable on this node, so this one isn't saved to !img.)",
     ].filter(Boolean).join("\n\n");
     const posted = await this.postAttachment(
-      message, imageBytes, generated.contentType, `generated.${extension}`,
+      message, imageBytes, contentType, `generated.${extension}`,
       embedText, generated.provider);
-    if (!posted) throw new Error("Discord refused the generated image upload");
+    if (!posted) throw new Error(`Discord refused the generated ${kind} upload`);
     if (state) {
       this.state = archiveDmGalleryItem(state, {
-        kind: "image", messageId: posted.id, channelId: message.channelId, prompt: prompt.slice(0, 500),
+        kind, messageId: posted.id, channelId: message.channelId, prompt: prompt.slice(0, 500),
         provider: generated.provider,
         ...(posted.url ? { url: posted.url } : {}),
       });
       await this.persistState();
     }
-    await this.patchControls(message, posted.id,
-      { ...buildPersonaEmbed(embedText, generated.provider, this.displayName()), image: { url: `attachment://generated.${extension}` } });
+    const mediaEmbed = this.personaEmbed(message, embedText, generated.provider);
+    if (contentType.startsWith("image/")) mediaEmbed.image = { url: `attachment://generated.${extension}` };
+    await this.patchControls(message, posted.id, mediaEmbed);
+    const voiceId = await this.speakReply(message,
+      `Here's your ${kind === "video" ? "video" : "image"}: ${prompt.slice(0, 300)}`);
+    if (this.isPublic()) {
+      await this.deleteUserMessage(message);
+      if (voiceId) await this.scheduleSelfDelete(message, [voiceId]);
+    }
+  }
+
+  /** Ken Burns animation: generated still -> 5s 640x640 MP4, one
+   *  ffmpeg thread on the tiny node. libx264 first, mpeg4 fallback. */
+  private async animateImageToVideo(bytes: Buffer, extension: string): Promise<Buffer | undefined> {
+    const binary = await this.resolveFfmpeg();
+    if (!binary) return undefined;
+    const directory = await mkdtemp(join(tmpdir(), "apollo-dm-vid-"));
+    try {
+      const { writeFile } = await import("node:fs/promises");
+      const inputPath = join(directory, `input.${extension.replace(/[^a-z0-9]/gi, "") || "png"}`);
+      const outputPath = join(directory, "generated.mp4");
+      await writeFile(inputPath, bytes);
+      const filter = "scale=768:768:force_original_aspect_ratio=increase,crop=768:768,"
+        + "zoompan=z='min(zoom+0.0012,1.10)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=125:s=640x640:fps=25,format=yuv420p";
+      for (const codec of ["libx264", "mpeg4"]) {
+        const ok = await new Promise<boolean>((resolve) => {
+          execFile(binary, ["-hide_banner", "-loglevel", "error", "-threads", "1", "-y",
+            "-loop", "1", "-i", inputPath, "-vf", filter, "-t", "5",
+            "-c:v", codec, ...(codec === "libx264" ? ["-preset", "veryfast", "-crf", "23"] : ["-q:v", "5"]),
+            "-movflags", "+faststart", outputPath],
+            { timeout: 120_000, maxBuffer: 1024 * 1024 }, (error) => {
+              if (error) console.error(`[discord-dm] !vid animate failed codec=${codec}:`, error.message);
+              resolve(!error);
+            });
+        });
+        if (ok) {
+          const video = await readFile(outputPath).catch(() => undefined);
+          if (video && video.length > 1000 && video.length <= MAX_GIF_BYTES) return video;
+        }
+      }
+      return undefined;
+    } finally {
+      await rm(directory, { recursive: true, force: true }).catch(() => undefined);
+    }
   }
 
   /**
@@ -777,30 +1141,16 @@ export class DiscordDmAdultModeAssistant {
     message: DmMessage, bytes: Buffer, contentType: string, filename: string,
     embedText: string, provider?: string,
   ): Promise<{ id: string; url?: string } | undefined> {
-    const token = this.botToken();
-    if (!token) return undefined;
-    const form = new FormData();
-    form.append("payload_json", JSON.stringify({
-      embeds: [{ ...buildPersonaEmbed(embedText, provider, this.displayName()), image: { url: `attachment://${filename}` } }],
+    if (!this.botToken()) return undefined;
+    const embed = this.personaEmbed(message, embedText, provider);
+    if (contentType.startsWith("image/")) embed.image = { url: `attachment://${filename}` };
+    const posted = await this.postMessage(message, {
+      embeds: [embed],
       attachments: [{ id: 0, filename }],
       allowed_mentions: { parse: [] },
-      message_reference: { message_id: message.messageId, fail_if_not_exists: false },
-    }));
-    form.append("files[0]", new Blob([Uint8Array.from(bytes)], { type: contentType }), filename);
-    const response = await this.fetchImpl()(`https://discord.com/api/v10/channels/${message.channelId}/messages`, {
-      method: "POST",
-      headers: {
-        authorization: `Bot ${token}`,
-        "user-agent": "DiscordBot (https://spacemountain.live, 1.0)",
-      },
-      body: form,
-      signal: AbortSignal.timeout(60_000),
-    });
-    if (!response.ok) return undefined;
-    const posted = await response.json() as { id?: unknown; attachments?: Array<{ url?: unknown }> };
-    if (typeof posted.id !== "string") return undefined;
-    const url = posted.attachments?.[0]?.url;
-    return { id: posted.id, ...(typeof url === "string" ? { url } : {}) };
+    }, { bytes, contentType, filename }).catch(() => undefined);
+    if (!posted?.id) return undefined;
+    return { id: posted.id, ...(posted.url ? { url: posted.url } : {}) };
   }
 
   /**
@@ -1043,6 +1393,7 @@ export class DiscordDmAdultModeAssistant {
    */
   async handlePublic(message: DmMessage): Promise<boolean> {
     if (!this.isPublic() || message.provider !== "discord" || !message.guildId || message.isBot) return false;
+    void this.restorePendingDeletes().catch(() => undefined);
     const trigger = parsePublicDiscordTrigger(message, this.options.botDiscordUserId ?? process.env.DISCORD_CLIENT_ID);
     const media = (message.rich?.attachments ?? [])
       .filter((item) => isVideoAttachment(item) || isGifAttachment(item));
@@ -1078,9 +1429,28 @@ export class DiscordDmAdultModeAssistant {
         "Adult Mode isn't available in public channels 🔒 — there's no toggle here. Public chat stays on the standard lane with public memory only.");
       return true;
     }
-    if (trigger.kind === "img") {
+    if (trigger.kind === "voice") {
+      const state = await this.loadState().catch(() => undefined);
+      const current = Boolean(state?.voiceEnabled);
+      const next = trigger.action === "status" ? current
+        : trigger.action === "on" ? true : trigger.action === "off" ? false : !current;
+      if (state && trigger.action !== "status") {
+        this.state = { ...state, voiceEnabled: next };
+        await this.persistState();
+      }
+      await this.reply(message, next
+        ? "Voice replies ON 🔊 — my public replies now also arrive as spoken voice notes until toggled off."
+        : "Voice replies OFF 🔇 — text-only again.");
+      return true;
+    }
+    if (trigger.kind === "vid" && !trigger.prompt) {
+      await this.reply(message, "🎬 Send `!vid <description>` and I'll generate an animated video for the public gallery.");
+      return true;
+    }
+    if (trigger.kind === "img" || trigger.kind === "vid") {
       // Standard strict-free chain only; adultMode is hard-false here.
-      const task = this.handleImgCommand(message, trigger.prompt, false).catch(async (error) => {
+      const task = this.handleImgCommand(message, trigger.prompt, false,
+        trigger.kind === "vid" ? "video" : "image").catch(async (error) => {
         console.error("[discord-public] !img failed:", error instanceof Error ? error.message : "unknown error");
         await this.failureReply(message, undefined, "every strict-free image provider failed or is benched right now").catch(() => undefined);
       });
@@ -1315,7 +1685,7 @@ export class DiscordDmAdultModeAssistant {
         // over-limit GIF goes through the ladder.
         needsConvert = inputStat.size > MAX_GIF_BYTES;
       }
-      let response: Response | undefined;
+      let response: { ok: boolean; status: number; id?: string; url?: string } | undefined;
       if (!needsConvert) {
         response = await this.postSpecialGif(message, token, galleryLink, await readFile(inputPath));
       } else {
@@ -1355,13 +1725,13 @@ export class DiscordDmAdultModeAssistant {
       if (!response.ok) {
         return { note: `Discord refused the GIF upload (HTTP ${response.status}), so your special GIF is unchanged.`, replied: false };
       }
-      const posted = await response.json() as { id?: unknown; attachments?: Array<{ url?: unknown }> };
-      if (typeof posted.id !== "string") return { note: "The GIF upload didn't return a message id, so your special GIF is unchanged.", replied: false };
+      const posted = response;
+      if (!posted.id) return { note: "The GIF upload didn't return a message id, so your special GIF is unchanged.", replied: false };
       state.gifMessageId = posted.id;
       state.gifChannelId = message.channelId;
       state.gifEnabled = true;
       state.gifSourceMessageId = message.messageId;
-      const url = posted.attachments?.[0]?.url;
+      const url = posted.url;
       if (typeof url === "string") state.gifUrl = url;
       // Archive every captured GIF in the !img gallery (legacy: gallery
       // copies were never erased when the shown GIF changed).
@@ -1372,8 +1742,17 @@ export class DiscordDmAdultModeAssistant {
       await this.persistState();
       // The GIF upload message IS the reply embed; patch the control
       // strip onto it so it carries the trash can too (MT 2026-12-21).
-      await this.patchControls(message, posted.id,
-        { ...buildPersonaEmbed(specialGifEmbedText(galleryLink, this.isPublic()), undefined, this.displayName()), image: { url: "attachment://special.gif" } });
+      const gifEmbed = this.personaEmbed(message, specialGifEmbedText(galleryLink, this.isPublic()));
+      gifEmbed.image = { url: "attachment://special.gif" };
+      await this.patchControls(message, posted.id, gifEmbed);
+      // Archived media stays (gallery storage); public trigger message
+      // still cleans up, and the speaker toggle speaks the save note.
+      const voiceId = await this.speakReply(message,
+        this.isPublic() ? "Saved as the public special GIF. It's on now." : "Saved as your special GIF. It's on now.");
+      if (this.isPublic()) {
+        await this.deleteUserMessage(message);
+        if (voiceId) await this.scheduleSelfDelete(message, [voiceId]);
+      }
       return { note: "🎞️ Saved as your special GIF — it's on now. Tap 🚫 on any of my replies to hide it, 🎞️ to bring it back.", replied: true };
     } finally {
       await rm(directory, { recursive: true, force: true }).catch(() => undefined);
@@ -1459,25 +1838,19 @@ export class DiscordDmAdultModeAssistant {
   }
 
   private async postSpecialGif(
-    message: DmMessage, token: string, galleryLink: string | undefined, bytes: Buffer,
-  ): Promise<Response> {
-    const form = new FormData();
-    form.append("payload_json", JSON.stringify({
-      embeds: [{ ...buildPersonaEmbed(specialGifEmbedText(galleryLink, this.isPublic()), undefined, this.displayName()), image: { url: "attachment://special.gif" } }],
+    message: DmMessage, _token: string, galleryLink: string | undefined, bytes: Buffer,
+  ): Promise<{ ok: boolean; status: number; id?: string; url?: string }> {
+    const embed = this.personaEmbed(message, specialGifEmbedText(galleryLink, this.isPublic()));
+    embed.image = { url: "attachment://special.gif" };
+    const posted = await this.postMessage(message, {
+      embeds: [embed],
       attachments: [{ id: 0, filename: "special.gif" }],
       allowed_mentions: { parse: [] },
-      message_reference: { message_id: message.messageId, fail_if_not_exists: false },
-    }));
-    form.append("files[0]", new Blob([Uint8Array.from(bytes)], { type: "image/gif" }), "special.gif");
-    return this.fetchImpl()(`https://discord.com/api/v10/channels/${message.channelId}/messages`, {
-      method: "POST",
-      headers: {
-        authorization: `Bot ${token}`,
-        "user-agent": "DiscordBot (https://spacemountain.live, 1.0)",
-      },
-      body: form,
-      signal: AbortSignal.timeout(60_000),
-    });
+    }, { bytes, contentType: "image/gif", filename: "special.gif" })
+      .catch(() => ({ id: "", status: 0 }));
+    return { ok: Boolean(posted.id), status: posted.status,
+      ...(posted.id ? { id: posted.id } : {}),
+      ...("url" in posted && posted.url ? { url: posted.url } : {}) };
   }
 
   /** One ladder rung: fps + scale + single-pass palette/dither + cap. */
@@ -1542,14 +1915,12 @@ export class DiscordDmAdultModeAssistant {
       baseUrl: this.options.controlBaseUrl ?? privateDmControlBaseUrl(),
       channelId: message.channelId, messageId: postedId,
       gifEnabled: Boolean(state?.gifEnabled), adultMode: Boolean(state?.adultMode),
+      voiceEnabled: Boolean(state?.voiceEnabled),
       ...(state?.gifMessageId ? { gifMessageId: state.gifMessageId } : {}),
       secret, scope: this.scope(),
     }));
-    const patched = await discordRest(token, "PATCH",
-      `/channels/${message.channelId}/messages/${postedId}`,
-      { embeds: [next], allowed_mentions: { parse: [] } }, this.fetchImpl());
-    if (patched.status !== 200) {
-      console.error(`[discord-dm] control-strip PATCH failed: HTTP ${patched.status}`);
+    if (!await patchEmbedMessage(token, message.channelId, postedId, next, this.fetchImpl())) {
+      console.error("[discord-dm] control-strip PATCH failed");
     }
   }
 
@@ -1586,21 +1957,21 @@ export class DiscordDmAdultModeAssistant {
         .catch(() => undefined) ?? state.gifUrl;
     }
     const chunks = chunkEmbedText(text);
+    const postedIds: string[] = [];
     for (const [index, chunk] of chunks.entries()) {
-      const embed = buildPersonaEmbed(chunk, provider, this.displayName());
+      const embed = this.personaEmbed(message, chunk, provider);
       // Generated art owns the image slot; applyGifToEmbed below only
       // fills an empty slot, so the special GIF never clobbers it.
       if (imageUrl && index === 0) embed.image = { url: imageUrl };
-      const posted = await discordRest(token, "POST", `/channels/${message.channelId}/messages`, {
+      const posted = await this.postMessage(message, {
         embeds: [embed],
         allowed_mentions: { parse: [] },
-        ...(index === 0 ? { message_reference: { message_id: message.messageId, fail_if_not_exists: false } } : {}),
-      }, this.fetchImpl());
-      if (posted.status !== 200 && posted.status !== 201) {
+      });
+      if (!posted.id) {
         throw new Error(`Discord embed POST HTTP ${posted.status}`);
       }
-      const postedId = (posted.body as { id?: unknown } | null)?.id;
-      if (typeof postedId !== "string" || !secret) continue;
+      postedIds.push(posted.id);
+      if (!secret) continue;
       // Two-step like the donor: the control token needs the message id,
       // so attach the strip (and GIF image) with a follow-up PATCH. A
       // PATCH failure leaves a plain embed — never a duplicate reply.
@@ -1612,17 +1983,24 @@ export class DiscordDmAdultModeAssistant {
         });
       }
       next = attachControls(next, buildControlField({
-        baseUrl, channelId: message.channelId, messageId: postedId,
+        baseUrl, channelId: message.channelId, messageId: posted.id,
         gifEnabled: Boolean(state?.gifEnabled), adultMode: Boolean(state?.adultMode),
+        voiceEnabled: Boolean(state?.voiceEnabled),
         ...(state?.gifMessageId ? { gifMessageId: state.gifMessageId } : {}),
         secret, scope: this.scope(),
       }));
-      const patched = await discordRest(token, "PATCH",
-        `/channels/${message.channelId}/messages/${postedId}`,
-        { embeds: [next], allowed_mentions: { parse: [] } }, this.fetchImpl());
-      if (patched.status !== 200) {
-        console.error(`[discord-dm] control-strip PATCH failed: HTTP ${patched.status}`);
+      if (!await patchEmbedMessage(token, message.channelId, posted.id, next, this.fetchImpl())) {
+        console.error("[discord-dm] control-strip PATCH failed");
       }
+    }
+    // Speaker toggle: speak the whole reply as one voice note.
+    const voiceId = await this.speakReply(message, text);
+    if (this.isPublic()) {
+      // Self-cleaning public convo: user trigger deleted (prompt is in
+      // the footer), chat embeds + voice note delete in ~10 minutes.
+      await this.deleteUserMessage(message);
+      await this.scheduleSelfDelete(message,
+        [...postedIds, ...(voiceId ? [voiceId] : [])]);
     }
   }
 }
@@ -1646,6 +2024,8 @@ function isGifAttachment(item: { name: string; contentType?: string }): boolean 
 
 export type PublicDiscordTrigger =
   | { kind: "img"; prompt: string }
+  | { kind: "vid"; prompt: string }
+  | { kind: "voice"; action: "on" | "off" | "toggle" | "status" }
   | { kind: "persona"; prompt: string }
   | { kind: "adult" }
   | { kind: "gif" };
@@ -1683,6 +2063,11 @@ export function parsePublicDiscordTrigger(
   if (!text) return undefined;
   const img = parseImgCommand(text);
   if (img) return { kind: "img", prompt: img.prompt };
+  const vid = parseVidCommand(text);
+  if (vid) return { kind: "vid", prompt: vid.prompt };
+  if (/^!voice\b/i.test(text)) {
+    return { kind: "voice", action: voiceModeCommand(text.replace(/^!/, "")) ?? "toggle" };
+  }
   if (/^!gif\b/i.test(text)) return { kind: "gif" };
   const addressed = /^(?:hey\s+)?[!@]?(?:stella|spmt)\b[,!:;]?\s*([\s\S]*)$/i.exec(text);
   const body = addressed ? addressed[1]!.trim() : undefined;
@@ -1702,10 +2087,24 @@ export function parsePublicDiscordTrigger(
   return undefined;
 }
 
+function voiceModeCommand(input: string): "on" | "off" | "toggle" | "status" | undefined {
+  const value = input.trim().toLowerCase().replace(/\s+/g, " ").replace(/^!+/, "").trim();
+  const match = /^(?:voice|voice replies|speaker)(?:\s+(on|off|toggle|status))?[.!?]*$/.exec(value);
+  return match ? (match[1] as "on" | "off" | "toggle" | "status" | undefined) ?? "toggle" : undefined;
+}
+
 type AdultModeAction = "on" | "off" | "toggle" | "status";
 function adultModeCommand(input: string): AdultModeAction | undefined {
   const value = input.trim().toLowerCase().replace(/[’]/g,"'").replace(/\s+/g," ")
     .replace(/^@?spmt(?:\s+|\s*[:,.-]\s*)/,"").replace(/^!+/,"").trim();
   const match = /^(?:adult|adult mode|mature|mature mode)(?:\s+(on|off|toggle|status))?[.!?]*$/.exec(value);
   return match ? (match[1] as AdultModeAction | undefined) ?? "toggle" : undefined;
+}
+
+/** Fallback waveform when ffmpeg can't decode peaks: gentle speech-like
+ *  envelope so the voice note still renders (duration is estimated). */
+function syntheticWaveform(): string {
+  const peaks = Array.from({ length: 64 }, (_, i) =>
+    Math.round(90 + 70 * Math.abs(Math.sin(i / 5)) + 30 * Math.sin(i / 2.3)));
+  return Buffer.from(peaks.map((value) => Math.max(10, Math.min(255, value)))).toString("base64");
 }

@@ -17,7 +17,7 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
-  fetchGifAttachmentUrl, loadPrivateDmDevStore, loadPrivateDmState,
+  deleteDiscordMessage, fetchGifAttachmentUrl, loadPrivateDmDevStore, loadPrivateDmState,
   resolvePrivateDmControlSecret, savePrivateDmState,
   type DevStoreLike, type DiscordEmbedScope, type PrivateDmState,
 } from "./private-dm-controls.js";
@@ -32,7 +32,7 @@ const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 
 export interface DmGalleryItem {
   id: string;
-  kind: "image" | "gif";
+  kind: "image" | "gif" | "video";
   /** Discord message holding the attachment. */
   messageId: string;
   /** Channel holding that message (public items span guild channels). */
@@ -42,6 +42,14 @@ export interface DmGalleryItem {
   prompt?: string;
   provider?: string;
   createdAt: string;
+}
+
+/** `!vid <description>` = animated video (strict-free image + local
+ *  Ken Burns motion; no true free vid-gen exists in either lane). */
+export function parseVidCommand(text: string): { prompt: string } | undefined {
+  const match = /^!vid(?:\s+([\s\S]*))?$/i.exec(text.trim());
+  if (!match) return undefined;
+  return { prompt: (match[1] ?? "").trim().slice(0, 2000) };
 }
 
 /** `!img` alone = gallery, `!img <description>` = generate. */
@@ -58,7 +66,7 @@ export function normalizeDmGallery(value: unknown): DmGalleryItem[] {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
     const record = raw as Record<string, unknown>;
     if (typeof record.id !== "string" || !/^[\w-]{1,80}$/.test(record.id)) continue;
-    if (record.kind !== "image" && record.kind !== "gif") continue;
+    if (record.kind !== "image" && record.kind !== "gif" && record.kind !== "video") continue;
     if (typeof record.messageId !== "string" || !/^\d{5,30}$/.test(record.messageId)) continue;
     items.push({
       id: record.id,
@@ -534,7 +542,33 @@ export class DmImageGalleryWeb {
           body += chunk;
           if (body.length > 4096) break;
         }
-        const itemId = new URLSearchParams(body).get("item") ?? "";
+        const form = new URLSearchParams(body);
+        const itemId = form.get("item") ?? "";
+        if (form.get("action") === "delete") {
+          const target = (state.gallery ?? []).find((entry) => entry.id === itemId);
+          if (!target) {
+            return sendHtml(response, 404, this.page("Not found", "<p>That item is no longer in the gallery.</p>"));
+          }
+          const next: PrivateDmState = {
+            ...state,
+            gallery: (state.gallery ?? []).filter((entry) => entry.id !== itemId),
+          };
+          // Deleting the shown GIF clears the slot so replies stop
+          // pointing at a deleted attachment.
+          if (next.gifMessageId === target.messageId) {
+            delete next.gifMessageId; delete next.gifUrl; delete next.gifChannelId;
+            next.gifEnabled = false;
+          }
+          await savePrivateDmState(store, next, scope);
+          // Best-effort Discord cleanup (bot or persona-webhook delete);
+          // the index entry is already gone either way.
+          if (botToken) {
+            await deleteDiscordMessage(botToken, target.channelId ?? payload.c, target.messageId, fetchImpl)
+              .catch(() => false);
+          }
+          return sendHtml(response, 200, this.page("Deleted 🗑️",
+            `<p>That ${target.kind} is out of the ${scope === "public" ? "public" : "private"} gallery.</p><p><a href="${galleryPath}?k=${encodeURIComponent(token)}">Back to gallery</a></p>`));
+        }
         const item = (state.gallery ?? []).find((entry) => entry.id === itemId && entry.kind === "gif");
         if (!item) {
           return sendHtml(response, 404, this.page("GIF not found", "<p>That GIF is no longer in your gallery.</p>"));
@@ -566,11 +600,15 @@ export class DmImageGalleryWeb {
         const isShown = item.kind === "gif" && state.gifMessageId === item.messageId && state.gifEnabled;
         const caption = item.kind === "gif"
           ? (isShown ? "🎞️ Shown special GIF" : "Archived GIF")
-          : esc(item.prompt ?? "Generated image");
+          : esc(item.prompt ?? (item.kind === "video" ? "Generated video" : "Generated image"));
         const setForm = item.kind === "gif" && !isShown
           ? `<form method="post" action="${galleryPath}?k=${encodeURIComponent(token)}"><input type="hidden" name="item" value="${esc(item.id)}"><button type="submit">Set as shown GIF</button></form>`
           : "";
-        cards.push(`<figure><img src="${esc(src)}" alt="${caption}" loading="lazy"><figcaption>${caption}${item.provider ? ` · ${esc(item.provider)}` : ""}</figcaption>${setForm}</figure>`);
+        const deleteForm = `<form method="post" action="${galleryPath}?k=${encodeURIComponent(token)}" onsubmit="return confirm('Delete this ${item.kind} from the gallery?')"><input type="hidden" name="item" value="${esc(item.id)}"><input type="hidden" name="action" value="delete"><button type="submit">🗑️ Delete</button></form>`;
+        const media = item.kind === "video"
+          ? `<video src="${esc(src)}" controls preload="metadata" playsinline></video>`
+          : `<img src="${esc(src)}" alt="${caption}" loading="lazy">`;
+        cards.push(`<figure>${media}<figcaption>${caption}${item.provider ? ` · ${esc(item.provider)}` : ""}</figcaption>${setForm}${deleteForm}</figure>`);
       }
       const body = cards.length
         ? `<div class="slideshow"><img id="slide" alt="Gallery slideshow"><div><button type="button" id="prev">‹ Prev</button><span id="pos"></span><button type="button" id="next">Next ›</button></div></div><div class="grid">${cards.join("")}</div><script>const imgs=[...document.querySelectorAll('.grid img')].map(i=>i.src);let at=0,timer;const slide=document.getElementById('slide'),pos=document.getElementById('pos');function show(n){at=(n+imgs.length)%imgs.length;slide.src=imgs[at];pos.textContent=(at+1)+' / '+imgs.length}function auto(){clearInterval(timer);timer=setInterval(()=>show(at+1),60000)}document.getElementById('prev').onclick=()=>{show(at-1);auto()};document.getElementById('next').onclick=()=>{show(at+1);auto()};show(0);auto();</script>`
@@ -583,6 +621,6 @@ export class DmImageGalleryWeb {
   }
 
   private page(title: string, inner: string): string {
-    return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer"><title>${esc(title)}</title><style>body{margin:0;background:#070b16;color:#eef2ff;font-family:system-ui,sans-serif}main{width:min(960px,94vw);margin:0 auto;padding:24px 0 48px}h1{font-size:28px}p{color:#cbd5e1;line-height:1.5}code{background:#1e293b;padding:2px 6px;border-radius:6px}a{color:#a5b4fc}.slideshow{text-align:center;margin-bottom:20px}.slideshow img{max-width:100%;max-height:60vh;object-fit:contain;border-radius:16px}.slideshow div{display:flex;gap:12px;justify-content:center;align-items:center;margin-top:8px}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:14px}figure{margin:0;padding:10px;border:1px solid #334155;border-radius:16px;background:#111827}figure img{width:100%;height:180px;object-fit:contain;border-radius:10px}figcaption{color:#cbd5e1;font-size:13px;margin:8px 0;overflow-wrap:anywhere}button{min-height:44px;padding:8px 16px;border:1px solid #64748b;border-radius:12px;background:#1e293b;color:#fff;font:inherit;font-weight:700;cursor:pointer}</style></head><body><main><h1>${esc(title)}</h1>${inner}</main></body></html>`;
+    return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer"><title>${esc(title)}</title><style>body{margin:0;background:#070b16;color:#eef2ff;font-family:system-ui,sans-serif}main{width:min(960px,94vw);margin:0 auto;padding:24px 0 48px}h1{font-size:28px}p{color:#cbd5e1;line-height:1.5}code{background:#1e293b;padding:2px 6px;border-radius:6px}a{color:#a5b4fc}.slideshow{text-align:center;margin-bottom:20px}.slideshow img{max-width:100%;max-height:60vh;object-fit:contain;border-radius:16px}.slideshow div{display:flex;gap:12px;justify-content:center;align-items:center;margin-top:8px}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:14px}figure{margin:0;padding:10px;border:1px solid #334155;border-radius:16px;background:#111827}figure img,figure video{width:100%;height:180px;object-fit:contain;border-radius:10px;background:#000}figure form{display:inline-block;margin:4px 6px 0 0}figcaption{color:#cbd5e1;font-size:13px;margin:8px 0;overflow-wrap:anywhere}button{min-height:44px;padding:8px 16px;border:1px solid #64748b;border-radius:12px;background:#1e293b;color:#fff;font:inherit;font-weight:700;cursor:pointer}</style></head><body><main><h1>${esc(title)}</h1>${inner}</main></body></html>`;
   }
 }

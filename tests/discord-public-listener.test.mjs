@@ -153,6 +153,7 @@ test("public persona reply: Stella embed, no adult strip, public memory conversa
     const patch = f.calls.find((call) => call.method === "PATCH");
     const field = patch.body.embeds[0].fields.at(-1);
     assert.ok(!field.value.includes("&a=a"), "no adult toggle publicly");
+    assert.match(field.value, /\[🔇\]/, "voice toggle present, off by default");
     assert.match(field.value, /\[🗑️\]/);
     // Nothing was written to the private record.
     assert.equal(f.store.values.has(PRIVATE_DM_STATE_KEY), false);
@@ -166,7 +167,11 @@ test("public adult probe changes no state; !img gallery is the public one", asyn
       { messageId: "666666666666666667" })), true);
     const post = f.calls.find((call) => call.method === "POST");
     assert.match(post.body.embeds[0].description, /isn't available in public/);
-    assert.equal(f.store.values.has(PUBLIC_DISCORD_STATE_KEY), false);
+    // No adult/voice/gallery state changes; only the self-clean queue
+    // is persisted so the refusal embed deletes itself in 10 minutes.
+    const pubState = f.store.values.get(PUBLIC_DISCORD_STATE_KEY);
+    assert.ok(!pubState?.adultMode && !pubState?.voiceEnabled && !pubState?.gallery);
+    assert.equal(pubState?.pendingDeletes?.length, 1);
     assert.equal(f.store.values.has(PRIVATE_DM_STATE_KEY), false);
 
     f.calls.length = 0;
