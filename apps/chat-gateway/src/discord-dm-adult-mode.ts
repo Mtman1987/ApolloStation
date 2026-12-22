@@ -2555,7 +2555,7 @@ const PUBLIC_LOUNGE_WORDS = new Set([
 export function parsePublicDiscordTrigger(
   message: { text: string; guildId?: string; isBot?: boolean;
     actor?: { isBot?: boolean }; mentions?: Array<{ providerUserId: string }>;
-    replyTo?: { messageId: string; authorProviderUserId?: string; authorUsername?: string; authorIsBot?: boolean } },
+    replyTo?: { messageId: string; authorProviderUserId?: string | undefined; authorUsername?: string | undefined; authorIsBot?: boolean | undefined } },
   botDiscordUserId?: string,
   extraAliases: string[] = [],
   options: { aliasAllowed?: boolean } = {},
