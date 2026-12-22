@@ -926,7 +926,7 @@ export class DiscordDmAdultModeAssistant {
         + "• `!img <description>` — generate an image (saved to your private gallery). `!img` alone — gallery link (browse / set shown GIF / delete).\n"
         + "• `!vid <description>` — real Wan video. Your PC worker renders it first while its tab is open (no quota); otherwise HF ZeroGPU, falling back to your local queue if quota is out. Attach an image + `!vid <motion>` to animate your image on HF.\n"
         + "• `!mimic` + attach BOTH an image (who) and a video (the motion) in one message — the image performs that motion.\n"
-        + "• `!local <description>` — queue video for YOUR PC GPU (browser worker, no quota). Open the signed link I reply with, press Start DM worker, clip posts back here + gallery.\n"
+        + "• `!local <description>` — queue video for YOUR PC GPU (browser worker, no quota). Open the signed link I reply with, one click auto-starts it, clip posts back here + gallery.\n"
         + "• Send any video/GIF alone — I convert + save it as your shown GIF (no looking, just saving).\n"
         + "• `adult on` / `adult off` (or 🔞/🔒 on a reply) — adult lane with isolated memory; adult images/video stay private-only.\n"
         + "• `voice on` / `voice off` (or 🔊/🔇) — every reply also spoken as a voice note.\n"
@@ -1124,8 +1124,8 @@ export class DiscordDmAdultModeAssistant {
     const workerLink = localGpuWorkerUrl(baseUrl, message.channelId, secret);
     if (!prompt) {
       await this.reply(message,
-        "🎬 **Local GPU worker** — open this on your PC (Chrome/Edge), press **Start DM worker**, keep the tab open:\n"
-        + `${workerLink}\n\nThen send \`!local <description>\` here and the clip renders on your GPU (no ZeroGPU quota) and posts back to this DM + gallery. Keep the link private — it is the worker key.`);
+        "🎬 **Local GPU worker** — one click on your PC (Chrome/Edge) and it auto-starts, no setup:\n"
+        + `[▶ Open worker — auto-starts](${workerLink})\n\nThen send \`!local <description>\` or \`!vid <description>\` here and the clip renders on your GPU (no ZeroGPU quota) and posts back to this DM + gallery. The window shows progress and closes itself when done. Keep the link private — it is the worker key.`);
       return;
     }
     const queuedJob = await this.queueLocalJob(message, prompt, adultMode, "local");
@@ -1136,8 +1136,8 @@ export class DiscordDmAdultModeAssistant {
     const { persisted, queued } = queuedJob;
     await this.reply(message, persisted
       ? `🎬 Queued for your PC GPU (${queued} in line): ${prompt.slice(0, 300)}\n`
-        + `Worker page (keep open on PC, press Start DM worker if it isn't running):\n${workerLink}\n`
-        + "The clip posts back here + your gallery when it renders. No quota spent."
+        + `If the worker window isn't already open, one click starts it:\n[▶ Open worker — auto-starts](${workerLink})\n`
+        + "It fills the prompt in itself, shows progress, posts the clip here + gallery, then closes. No quota spent."
       : "🎬 That local job didn't save to the queue store — send it again in a moment.");
     console.info(`[local-gpu] job queued id=${queuedJob.jobId} adult=${adultMode} persisted=${persisted}`);
   }
@@ -1348,10 +1348,10 @@ export class DiscordDmAdultModeAssistant {
           await this.reply(message, route === "local-first"
             ? `🎬 Rendering on your PC GPU (${queuedJob.ahead === 0 ? "next up" : `${queuedJob.ahead} ahead of it`}): ${command.prompt.slice(0, 300)}\n`
               + "Your browser worker is online, so !vid went local first — no ZeroGPU quota spent. "
-              + "The clip posts back here + your gallery when it renders. Keep the worker tab open."
+              + "The clip posts back here + your gallery when it renders; the worker window closes itself when done."
             : `🎬 Queued for your PC GPU (${queuedJob.ahead === 0 ? "next up" : `${queuedJob.ahead} ahead of it`}): ${command.prompt.slice(0, 300)}\n`
               + "The HF lane isn't configured on this node, so this is waiting on your browser worker instead of failing. "
-              + `Open it on your PC and press Start DM worker:\n${queuedJob.workerLink}`);
+              + `One click on your PC starts it:\n[▶ Open worker — auto-starts](${queuedJob.workerLink})`);
           console.info(`[local-gpu] !vid routed ${route} id=${queuedJob.jobId} adult=${adultMode}`);
           return;
         }
@@ -1414,7 +1414,7 @@ export class DiscordDmAdultModeAssistant {
           await this.reply(message,
             `🎬 HF lane: ${error.message}.\n`
             + `Fell back to your PC GPU — queued (${queuedJob.ahead === 0 ? "next up" : `${queuedJob.ahead} ahead of it`}): ${command.prompt.slice(0, 300)}\n`
-            + `It renders when your browser worker is running (open + Start DM worker if needed):\n${queuedJob.workerLink}\n`
+            + `One click on your PC starts the worker:\n[▶ Open worker — auto-starts](${queuedJob.workerLink})\n`
             + "Clip posts back here + gallery. No quota spent on the local lane.")
             .catch(() => undefined);
           console.info(`[local-gpu] !vid HF fallback queued id=${queuedJob.jobId} code=${error.code}`);
