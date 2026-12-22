@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   decideSister, markSisterBusy, puckPassText, resetSisterBusy, sisterInstructions,
-  sisterTopicMatch, SISTER_PERSONA_ID,
+  sisterTopicMatch, SISTER_LORE, SISTER_PERSONA_ID,
 } from "../apps/streamweaver/dist/sister-personas.js";
 import { buildPersonaEmbed, normalizePrivateDmState } from "../apps/streamweaver/dist/private-dm-controls.js";
 
@@ -99,4 +99,19 @@ test("sisters: avatar swap variants follow answering sister + handoff", () => {
     "https://example.com/athena.png");
   const state = normalizePrivateDmState({ gifEnabled: true, embedSettings: settings });
   assert.equal(state.embedSettings.stellaHandoffAvatarUrl, "https://example.com/stella-puck.png");
+});
+
+test("sisters: seeded static lore rides both surfaces, no autonomous events", () => {
+  assert.equal(SISTER_LORE.relationship, "sisters");
+  assert.ok(SISTER_LORE.facts.length >= 4 && SISTER_LORE.facts.length <= 8);
+  for (const surface of ["private", "public"]) {
+    const text = sisterInstructions("Athena", surface);
+    assert.match(text, /Seeded sister lore/);
+    assert.match(text, /two people, one brain/);
+    assert.match(text, /pass work between them like a puck/);
+    assert.match(text, /never invent new canonical lore facts/);
+    assert.match(text, /no autonomous lore events/);
+  }
+  const stella = sisterInstructions("Stella", "private");
+  assert.match(stella, /Stella owes Athena one \(1\) dramatic entrance/);
 });
