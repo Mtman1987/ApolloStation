@@ -118,7 +118,7 @@ test("public: webhook impersonates Stella, prompt in footer, user msg deleted, s
     assert.equal(hookPost.body.username, "Stella");
     assert.match(hookPost.body.avatar_url, /cdn\.discordapp\.com/);
     assert.match(hookPost.body.embeds[0].footer.text, /💬 MT: Stella, hello there/);
-    assert.match(hookPost.body.embeds[0].footer.text, /self-deletes in 10 min/);
+    assert.match(hookPost.body.embeds[0].footer.text, /Posted \d{2}:\d{2} UTC · Deletes \d{2}:\d{2} UTC/);
     // Voice note spoken because toggle ON.
     assert.deepEqual(f.spoken, [{ text: "Public answer.", voiceScope: "public" }]);
     const voicePost = f.calls.find((c) => c.form

@@ -25,17 +25,21 @@ test("public trigger sweeps commands/persona names, guild only, no lounge theft"
   assert.deepEqual(parsePublicDiscordTrigger(guild("!img a cat")), { kind: "img", prompt: "a cat" });
   assert.deepEqual(parsePublicDiscordTrigger(guild("!img")), { kind: "img", prompt: "" });
   assert.deepEqual(parsePublicDiscordTrigger(guild("Stella, what is up?")),
-    { kind: "persona", prompt: "what is up?" });
+    { kind: "persona", prompt: "what is up?", persona: "Stella" });
   assert.deepEqual(parsePublicDiscordTrigger(guild("hey spmt tell me a joke")),
-    { kind: "persona", prompt: "tell me a joke" });
+    { kind: "persona", prompt: "tell me a joke", persona: "Stella" });
   assert.deepEqual(parsePublicDiscordTrigger(guild(`<@${BOT}> hello`), BOT),
-    { kind: "persona", prompt: "hello" });
+    { kind: "persona", prompt: "hello", persona: "Stella" });
   assert.deepEqual(parsePublicDiscordTrigger(guild("adult mode on")), { kind: "adult" });
   assert.deepEqual(parsePublicDiscordTrigger(guild("stella adult mode")), { kind: "adult" });
   // Lounge/Nebula commands stay with their owners.
   assert.equal(parsePublicDiscordTrigger(guild("stella points")), undefined);
   assert.equal(parsePublicDiscordTrigger(guild("spmt tag join")), undefined);
   assert.equal(parsePublicDiscordTrigger(guild("!points")), undefined);
+  assert.deepEqual(parsePublicDiscordTrigger(guild("hey Athena guess what?")),
+    { kind: "persona", prompt: "guess what?", persona: "Athena" });
+  assert.deepEqual(parsePublicDiscordTrigger(guild("yo Blaze where you at?"), undefined, ["Blaze"]),
+    { kind: "persona", prompt: "where you at?", persona: "Blaze" });
   assert.equal(parsePublicDiscordTrigger(guild("just chatting")), undefined);
   // DMs never trigger publicly; bots never trigger.
   assert.equal(parsePublicDiscordTrigger({ text: "stella hi" }), undefined);
@@ -149,7 +153,8 @@ test("public persona reply: Stella embed, no adult strip, public memory conversa
     assert.match(input.presentation.instructions, /Adult Mode does not exist/);
     const post = f.calls.find((call) => call.method === "POST");
     assert.equal(post.body.embeds[0].description, "Public answer.");
-    assert.match(post.body.embeds[0].footer.text, /^Stella · /);
+    assert.match(post.body.embeds[0].author.name, /^Stella · spacemountainlive$/);
+    assert.match(post.body.embeds[0].footer.text, /Posted \d{2}:\d{2} UTC · Deletes \d{2}:\d{2} UTC/);
     const patch = f.calls.find((call) => call.method === "PATCH");
     const field = patch.body.embeds[0].fields.at(-1);
     assert.ok(!field.value.includes("&a=a"), "no adult toggle publicly");

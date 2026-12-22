@@ -378,12 +378,13 @@ async function assistantFixture(options = {}) {
     close: async () => { assistant.close(); await rm(directory, { recursive: true, force: true }); } };
 }
 
-test("chat lane unchanged by default; footer shows provider/model", async () => {
+test("chat lane unchanged by default; footer shows prompter + UTC, no provider", async () => {
   const f = await assistantFixture();
   try {
     await f.assistant.handle(dm("hello Athena"));
     assert.equal(f.embeds()[0].description, "Chat answer.");
-    assert.equal(f.embeds()[0].footer.text, "Athena · prov-chat/m-chat");
+    assert.match(f.embeds()[0].footer.text, /Posted \d{2}:\d{2} UTC/);
+    assert.equal(f.embeds()[0].author.name, "Athena · spacemountainlive");
   } finally { await f.close(); }
 });
 
@@ -405,7 +406,7 @@ test("unwired voice/image lanes degrade honestly instead of faking", async () =>
   } finally { await f.close(); }
 });
 
-test("wired lane executor runs through rotation; footer + image slot set", async () => {
+test("wired lane executor runs through rotation; author + image slot set", async () => {
   const seen = [];
   const f = await assistantFixture({
     laneChainConfig: { public: { image: { providers: [
@@ -431,8 +432,10 @@ test("wired lane executor runs through rotation; footer + image slot set", async
     }));
     assert.deepEqual(seen, ["img-a", "img-b"]); // round robin, not hammering img-a
     assert.equal(f.embeds()[0].image.url, "https://cdn.example.com/gen.png");
-    assert.equal(f.embeds()[0].footer.text, "Athena · prov-a/m-a");
-    assert.equal(f.embeds()[1].footer.text, "Athena · prov-b/m-b");
+    assert.match(f.embeds()[0].footer.text, /Posted \d{2}:\d{2} UTC/);
+    assert.equal(f.embeds()[0].author.name, "Athena · spacemountainlive");
+    assert.match(f.embeds()[1].footer.text, /Posted \d{2}:\d{2} UTC/);
+    assert.equal(f.embeds()[1].author.name, "Athena · spacemountainlive");
     // Control strip still attached last, no components.
     const patch = f.calls.find((c) => c.method === "PATCH");
     assert.equal(patch.body.embeds[0].fields.at(-1).name, "\u200B");
