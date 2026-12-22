@@ -20,7 +20,7 @@ import {
   cdnUrlFresh, deleteDiscordMessage, discordRest, fetchAttachmentUrlResult,
   loadPrivateDmDevStore, loadPrivateDmState,
   resolvePrivateDmControlSecret, savePrivateDmState, savePrivateDmStatePatch,
-  type DevStoreLike, type DiscordEmbedScope, type PrivateDmState,
+  type DevStoreLike, type DiscordEmbedScope, type PrivateDmState, type PrivateDmStatePatch,
 } from "./private-dm-controls.js";
 import { generatePrivateSpaceImage } from "./dm-wan-video.js";
 
@@ -811,7 +811,7 @@ export class DmImageGalleryWeb {
           if (!target) {
             return sendHtml(response, 404, this.page("Not found", "<p>That item is no longer in the gallery.</p>"));
           }
-          const patch: Partial<PrivateDmState> = {
+          const patch: PrivateDmStatePatch = {
             gallery: (state.gallery ?? []).filter((entry) => entry.messageId !== target.messageId),
             // Tombstone so union merges + the recovery scan can never
             // resurrect a deleted item.
@@ -843,14 +843,14 @@ export class DmImageGalleryWeb {
         if (!gifUrl && botToken) {
           const result = await fetchAttachmentUrlResult(
             botToken, item.channelId ?? payload.c, item.messageId, fetchImpl)
-            .catch(() => ({ status: 0 }));
+            .catch((): { url?: string; status: number } => ({ status: 0 }));
           if (result.status === 404) {
             return sendHtml(response, 200, this.page("That GIF is gone",
               `<p>Its Discord message was deleted, so it can't be the shown GIF. Delete the card to clear it, or send Athena a new video/GIF.</p><p><a href="${galleryPath}?k=${encodeURIComponent(token)}">Back to gallery</a></p>`));
           }
           gifUrl = result.url ?? item.url;
         }
-        const patch: Partial<PrivateDmState> = {
+        const patch: PrivateDmStatePatch = {
           gifMessageId: item.messageId,
           gifEnabled: true,
           ...((item.channelId ?? (payload.c === PUBLIC_GALLERY_SENTINEL_CHANNEL ? undefined : payload.c))
@@ -933,14 +933,14 @@ export class DmImageGalleryWeb {
       // Stored fresh CDN URL renders with ZERO Discord calls. Only
       // missing/expired URLs fetch, bounded to 4 at a time — the old
       // sequential fetch-every-item load was the rate-limit storm.
-      const resolved = new Map<string, { src?: string; status: number }>();
+      const resolved = new Map<string, { src?: string | undefined; status: number }>();
       const needsFetch = items.filter((item) => !cdnUrlFresh(item.url));
       for (let at = 0; at < needsFetch.length; at += 4) {
         await Promise.all(needsFetch.slice(at, at + 4).map(async (item) => {
           if (!botToken) { resolved.set(item.messageId, { src: item.url, status: 0 }); return; }
           const result = await fetchAttachmentUrlResult(
             botToken, item.channelId ?? payload.c, item.messageId, fetchImpl)
-            .catch(() => ({ status: 0 }));
+            .catch((): { url?: string; status: number } => ({ status: 0 }));
           if (result.url && result.url !== item.url) {
             item.url = result.url; // persist refreshed signed CDN URL below
             urlsRefreshed = true;

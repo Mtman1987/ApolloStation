@@ -200,7 +200,7 @@ export class LocalGpuQueueWeb {
       const jobs = (archived.localJobs ?? []).map((entry) =>
         entry.id === job.id ? { ...entry, status: "done" as const } : entry);
       await savePrivateDmStatePatch(store, {
-        gallery: archived.gallery, localJobs: jobs,
+        ...(archived.gallery ? { gallery: archived.gallery } : {}), localJobs: jobs,
       }, "private");
       console.info(`[local-gpu] job done id=${job.id} bytes=${bytes.length} message=${posted.id}`);
       return sendJson(response, 200, { ok: true, messageId: posted.id });

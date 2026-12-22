@@ -510,9 +510,11 @@ export async function savePrivateDmState(store: DevStoreLike, state: PrivateDmSt
  * overwritten by a concurrent gateway persist (MT 2026-12-22:
  * "selections don't stick"). Explicit `undefined` deletes the field.
  */
+export type PrivateDmStatePatch = { [K in keyof PrivateDmState]?: PrivateDmState[K] | undefined };
+
 export async function savePrivateDmStatePatch(
   store: DevStoreLike,
-  patch: Partial<PrivateDmState>,
+  patch: PrivateDmStatePatch,
   scope: DiscordEmbedScope = "private",
 ): Promise<PrivateDmState> {
   const fresh = await loadPrivateDmState(store, scope);
