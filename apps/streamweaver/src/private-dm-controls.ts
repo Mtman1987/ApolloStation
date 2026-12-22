@@ -486,7 +486,7 @@ export function normalizePrivateDmState(value: unknown): PrivateDmState {
         && typeof entry.channelId === "string" && /^\d{5,30}$/.test(entry.channelId)
         && typeof entry.messageId === "string" && /^\d{5,30}$/.test(entry.messageId)
         && typeof entry.deleteAt === "number" && Number.isFinite(entry.deleteAt));
-    }).slice(-100);
+    }).sort((a, b) => a.deleteAt - b.deleteAt).slice(0, 500);
     if (pending.length) state.pendingDeletes = pending;
   }
   // Gallery index is normalized inline (no import cycle with dm-image-gallery).
