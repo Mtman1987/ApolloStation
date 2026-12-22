@@ -210,3 +210,28 @@ test("gallery delete removes entry, clears shown GIF, deletes Discord message", 
   assert.match(dmGalleryUrl("https://apollo-node-2.hostless.app", DM_CHANNEL, "s"),
     /private-chat\/gallery/);
 });
+
+test("public: overdue pending deletes restore at boot, no trigger needed", async () => {
+  const f = await fixture({ seed: { [PUBLIC_DISCORD_STATE_KEY]: {
+    gifEnabled: false, voiceEnabled: false,
+    pendingDeletes: [{ channelId: CHANNEL, messageId: "888888888888888888",
+      deleteAt: Date.now() - 60_000 }] } } });
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.ok(f.calls.some((c) => c.method === "DELETE"
+      && c.url.endsWith("/messages/888888888888888888")),
+      "boot restore deleted the overdue embed");
+  } finally { await f.close(); }
+});
+
+test("public: non-trigger guild message does not load state", async () => {
+  const f = await fixture();
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    let loads = 0;
+    const original = f.store.load;
+    f.store.load = async (key) => { loads += 1; return original(key); };
+    assert.equal(await f.assistant.handlePublic(guildMsg("just chatting, no bot")), false);
+    assert.equal(loads, 0);
+  } finally { await f.close(); }
+});
