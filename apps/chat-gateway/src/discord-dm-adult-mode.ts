@@ -17,7 +17,7 @@ import {
   privateWanSpace, wanQuotaNote, WanVideoError,
   synthesizeDmVoice, deleteDiscordMessage, patchEmbedMessage,
   devStoreRotationPersistence, discordRest, dmFooterLabel, DmLaneRotation,
-  DmLaneUnavailableError, fetchGifAttachmentUrl, loadPrivateDmDevStore, resolveShownGif,
+  DmLaneUnavailableError, loadPrivateDmDevStore, resolveShownGif,
   discordEmbedStateKey, mergeGalleryInto, normalizePrivateDmState, parseDmChainConfigJson,
   privateDmControlBaseUrl, resolveDmLaneConfig,
   resolvePrivateDmControlSecret, routeDmIntentWithClassifier, sanitizeHordeReason, savePrivateDmState,
@@ -526,7 +526,7 @@ export class DiscordDmAdultModeAssistant {
     message: DmMessage,
     payload: Record<string, unknown>,
     file?: { bytes: Buffer; contentType: string; filename: string },
-  ): Promise<{ id: string; url?: string; status: number }> {
+  ): Promise<{ id: string; url?: string; attachmentId?: string; status: number }> {
     const token = this.botToken();
     const send = async (url: string, body: Record<string, unknown>, auth: boolean) => {
       if (file) {
@@ -550,10 +550,12 @@ export class DiscordDmAdultModeAssistant {
     };
     const parse = async (response: Response) => {
       const body = await response.json().catch(() => null) as
-        { id?: unknown; attachments?: Array<{ url?: unknown }> } | null;
+        { id?: unknown; attachments?: Array<{ id?: unknown; url?: unknown }> } | null;
       const url = body?.attachments?.[0]?.url;
+      const attachmentId = body?.attachments?.[0]?.id;
       return { id: typeof body?.id === "string" ? body.id : "", status: response.status,
-        ...(typeof url === "string" ? { url } : {}) };
+        ...(typeof url === "string" ? { url } : {}),
+        ...(typeof attachmentId === "string" ? { attachmentId } : {}) };
     };
     if (this.isPublic()) {
       const hook = await this.personaWebhook(message.channelId).catch(() => undefined);
@@ -816,7 +818,7 @@ export class DiscordDmAdultModeAssistant {
           merged as unknown as PrivateDmState,
           fresh as unknown as PrivateDmState);
       }
-      await savePrivateDmState(store, this.state, this.scope());
+      await savePrivateDmState(store, this.state, this.scope(), { freshAlreadyMerged: true });
       this.stateSnapshot = JSON.stringify(this.state);
       return true;
     } catch (error) {
@@ -1273,6 +1275,7 @@ export class DiscordDmAdultModeAssistant {
         kind: "image", messageId: posted.id, channelId: message.channelId, prompt: prompt.slice(0, 500),
         provider: generated.provider,
         ...(posted.url ? { url: posted.url } : {}),
+        ...(posted.attachmentId ? { attachmentId: posted.attachmentId } : {}),
       });
       await this.persistState();
     }
@@ -1481,6 +1484,7 @@ export class DiscordDmAdultModeAssistant {
         kind: "video", messageId: posted.id, channelId: message.channelId,
         prompt: label.slice(0, 500), provider: generated.provider,
         ...(posted.url ? { url: posted.url } : {}),
+        ...(posted.attachmentId ? { attachmentId: posted.attachmentId } : {}),
       });
       await this.persistState();
     }
@@ -1539,7 +1543,7 @@ export class DiscordDmAdultModeAssistant {
   private async postAttachment(
     message: DmMessage, bytes: Buffer, contentType: string, filename: string,
     embedText: string, provider?: string,
-  ): Promise<{ id: string; url?: string } | undefined> {
+  ): Promise<{ id: string; url?: string; attachmentId?: string } | undefined> {
     if (!this.botToken()) return undefined;
     const embed = this.personaEmbed(message, embedText, provider);
     if (contentType.startsWith("image/")) embed.image = { url: `attachment://${filename}` };
@@ -1549,12 +1553,16 @@ export class DiscordDmAdultModeAssistant {
       allowed_mentions: { parse: [] },
     }, { bytes, contentType, filename }).catch(() => undefined);
     if (!posted?.id) return undefined;
-    // Discord CDN URL is the gallery storage pointer: if the post
-    // response lacked the attachment URL, fetch the message for it
-    // before archiving (missing URL = invisible gallery item).
-    const url = posted.url ?? await fetchGifAttachmentUrl(
-      this.botToken() ?? "", message.channelId, posted.id, this.fetchImpl()).catch(() => undefined);
-    return { id: posted.id, ...(url ? { url } : {}) };
+    // Discord CDN URL + attachment id from the upload response are
+    // the gallery storage pointers. No immediate re-fetch if the URL
+    // is missing — that GET lands in the burst draining the channel
+    // bucket; the gallery heals it paced (MT 2026-12-22).
+    if (!posted.url) {
+      console.warn(`[discord-dm] media upload response had no attachment URL message=${posted.id}; gallery will heal it paced`);
+    }
+    return { id: posted.id,
+      ...(posted.url ? { url: posted.url } : {}),
+      ...(posted.attachmentId ? { attachmentId: posted.attachmentId } : {}) };
   }
 
   /**
@@ -2156,6 +2164,7 @@ export class DiscordDmAdultModeAssistant {
       this.state = archiveDmGalleryItem(state, {
         kind: "gif", messageId: posted.id, channelId: message.channelId,
         ...(typeof url === "string" ? { url } : {}),
+        ...(posted.attachmentId ? { attachmentId: posted.attachmentId } : {}),
       });
       await this.persistState();
       // The GIF upload message IS the reply embed; patch the control
@@ -2257,7 +2266,7 @@ export class DiscordDmAdultModeAssistant {
 
   private async postSpecialGif(
     message: DmMessage, _token: string, galleryLink: string | undefined, bytes: Buffer,
-  ): Promise<{ ok: boolean; status: number; id?: string; url?: string }> {
+  ): Promise<{ ok: boolean; status: number; id?: string; url?: string; attachmentId?: string }> {
     const embed = this.personaEmbed(message, specialGifEmbedText(galleryLink, this.isPublic()));
     embed.image = { url: "attachment://special.gif" };
     const posted = await this.postMessage(message, {
@@ -2266,13 +2275,19 @@ export class DiscordDmAdultModeAssistant {
       allowed_mentions: { parse: [] },
     }, { bytes, contentType: "image/gif", filename: "special.gif" })
       .catch(() => ({ id: "", status: 0 }));
-    const url = ("url" in posted && posted.url) ? posted.url
-      : posted.id ? await fetchGifAttachmentUrl(
-        this.botToken() ?? "", message.channelId, posted.id, this.fetchImpl()).catch(() => undefined)
-      : undefined;
+    // The upload response carries the CDN URL + attachment id; archive
+    // BOTH so the gallery renders with zero Discord calls. If the URL
+    // is ever missing, do NOT immediately re-fetch the message (that
+    // extra GET lands in the same burst that drains the channel
+    // bucket) — the gallery heals it paced on a later visit.
+    const url = ("url" in posted && posted.url) ? posted.url : undefined;
+    if (posted.id && !url) {
+      console.warn(`[discord-dm] GIF upload response had no attachment URL message=${posted.id}; gallery will heal it paced`);
+    }
     return { ok: Boolean(posted.id), status: posted.status,
       ...(posted.id ? { id: posted.id } : {}),
-      ...(url ? { url } : {}) };
+      ...(url ? { url } : {}),
+      ...(posted.attachmentId ? { attachmentId: posted.attachmentId } : {}) };
   }
 
   /** One ladder rung: fps + scale + single-pass palette/dither + cap. */
