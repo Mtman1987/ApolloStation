@@ -2553,9 +2553,9 @@ const PUBLIC_LOUNGE_WORDS = new Set([
  * DMs never trigger here (no guildId) — the DM sweep owns those.
  */
 export function parsePublicDiscordTrigger(
-  message: { text: string; guildId?: string; isBot?: boolean;
-    actor?: { isBot?: boolean }; mentions?: Array<{ providerUserId: string }>;
-    replyTo?: { messageId: string; authorProviderUserId?: string | undefined; authorUsername?: string | undefined; authorIsBot?: boolean | undefined } },
+  message: { text: string; guildId?: string | undefined; isBot?: boolean | undefined;
+    actor?: { isBot?: boolean | undefined } | undefined; mentions?: Array<{ providerUserId: string }> | undefined;
+    replyTo?: { messageId: string; authorProviderUserId?: string | undefined; authorUsername?: string | undefined; authorIsBot?: boolean | undefined } | undefined },
   botDiscordUserId?: string,
   extraAliases: string[] = [],
   options: { aliasAllowed?: boolean } = {},
