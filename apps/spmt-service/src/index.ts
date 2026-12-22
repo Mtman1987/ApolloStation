@@ -249,8 +249,10 @@ export function createSpmtService(options: SpmtServiceOptions) {
     if (linkedUserId && !linkedProfile) {
       return { ok: false, status: 409, body: { error: "linked_account_unavailable", message: "The verified provider identity is linked, but its Apollo account record could not be loaded." } };
     }
+    // Verified owner: canonical username profile wins over a stale
+    // provider-link mapping (see ownerBootstrap note above).
     let profile: ReturnType<PlatformDataService["getProfileByUsername"]> | undefined =
-      linkedProfile ?? usernameProfile;
+      (ownerBootstrap && usernameProfile) ? usernameProfile : linkedProfile ?? usernameProfile;
     if (!profile && (!allowBootstrap || (!ownerBootstrap && process.env.APOLLO_SPMT_BRIDGE_BOOTSTRAP !== "1"))) {
       return { ok: false, status: 403, body: { error: "workspace_not_linked", message: "No existing Apollo workspace is linked to this SPMT account. Sign-in will not create an empty workspace." } };
     }
@@ -1096,6 +1098,64 @@ export function createSpmtService(options: SpmtServiceOptions) {
     tursoSyncTimer = setInterval(() => { void runTursoSync(); }, 60_000); tursoSyncTimer.unref();
   };
 
+
+  // Owner sandbox tenant (2026-12-21 DM embed): every Node 2 lane defaults
+  // to tenant "spacemountainlive" (DM sweep, Nebula, DSH), but that tenant
+  // was never provisioned in the authority DB — identity resolve 404'd and
+  // assistant invoke threw "Tenant spacemountainlive does not exist", so
+  // MT's DM never got an embed. Ensure it after Turso hydrate (so a real
+  // restored MT profile is adopted, never shadowed): tenant owned by MT's
+  // SPMT user, his Discord identity linked to that user, first-party apps
+  // installed. Idempotent; a Discord link owned by someone else is never
+  // stolen. Production only, and failure degrades loudly instead of
+  // taking Node 1 down.
+  const ensureOwnerSandboxTenant = () => {
+    if (runtimeMode !== "production") return;
+    const tenantId = "spacemountainlive";
+    const ownerDiscordId = "767875979561009173";
+    try {
+      const tenant = store.getTenant(tenantId);
+      const link = store.getProviderLink("discord", ownerDiscordId);
+      const activeLink = link && !link.revokedAt ? link : undefined;
+      const usernameProfile = data.getProfileByUsername("mtman1987");
+      // Canonical owner username wins over a stale provider mapping
+      // (same doctrine as resolveDonorWorkspace); an existing tenant's
+      // owner is never reassigned.
+      const ownerUserId = tenant?.ownerUserId
+        ?? usernameProfile?.userId
+        ?? (activeLink && platformStore.getUserProfile(activeLink.userId) ? activeLink.userId : undefined)
+        ?? "usr_owner_mtman1987";
+      authority.ensureUser(ownerUserId);
+      let profile = platformStore.getUserProfile(ownerUserId);
+      if (!profile) {
+        // Random password nobody holds: password login stays closed.
+        try {
+          profile = data.registerUser({ userId: ownerUserId, username: "mtman1987", displayName: "MT", password: randomBytes(32).toString("base64url"), tenantIds: [tenantId] });
+        } catch {
+          profile = data.registerUser({ userId: ownerUserId, username: "mtman1987-sandbox", displayName: "MT", password: randomBytes(32).toString("base64url"), tenantIds: [tenantId] });
+        }
+      }
+      const createdTenant = !tenant;
+      if (!tenant) control.registerTenant({ tenantId, ownerUserId, displayName: "SpaceMountainLive" });
+      authority.getOrCreateWorkspace(tenantId);
+      ensureFirstPartyInstalls(control, tenantId);
+      if (!profile.tenantIds.includes(tenantId)) {
+        platformStore.putUserProfile({ ...profile, tenantIds: [...profile.tenantIds, tenantId].sort(), updatedAt: new Date().toISOString() });
+      }
+      let linked = false;
+      if (!activeLink) {
+        authority.linkProvider(ownerUserId, "discord", ownerDiscordId);
+        linked = true;
+      } else if (activeLink.userId !== ownerUserId) {
+        console.warn(`[spmt-service] owner sandbox tenant ready tenant=${tenantId} owner=${ownerUserId} createdTenant=${createdTenant}; Discord identity already linked to a different user, left untouched.`);
+        return;
+      }
+      console.info(`[spmt-service] owner sandbox tenant ready tenant=${tenantId} owner=${ownerUserId} createdTenant=${createdTenant} discordLinked=${linked}`);
+    } catch (error) {
+      console.error("[spmt-service] owner sandbox tenant ensure failed:", error instanceof Error ? error.message : "unknown error");
+    }
+  };
+
   return {
     speechPresence, store, platformStore, mediaAssets, setupStore, commlinkLiveChat, authority, auth, control, billing, data, accounts, executionJobs, stellarPrivacy, operations, outbox, providerCredentials, server,
     registerOAuthClient(input: Parameters<PlatformDataService["registerOAuthClient"]>[0]): ReturnType<PlatformDataService["registerOAuthClient"]> { return data.registerOAuthClient(input); },
@@ -1121,6 +1181,7 @@ export function createSpmtService(options: SpmtServiceOptions) {
         health.setDependency("turso-hydrate", "unavailable", message.slice(0, 200));
         console.error("[spmt] turso hydrate failed:", message);
       }
+      ensureOwnerSandboxTenant();
       return new Promise<void>((done, reject) => {
         server.once("error", reject);
         server.listen(port, host, () => {

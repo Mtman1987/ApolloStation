@@ -81,8 +81,9 @@ test("verified owner sign-in recovers an active owned tenant missing from the pr
     const body = await response.json();
     assert.equal(response.status, 200, JSON.stringify(body));
     assert.equal(body.profile.userId, "owner-existing");
-    assert.deepEqual(body.tenantIds, ["recovered-owner-tenant"]);
-    assert.deepEqual(service.data.getProfile("owner-existing").tenantIds, ["recovered-owner-tenant"]);
+    // Recovered tenant plus the ensured owner sandbox tenant.
+    assert.deepEqual([...body.tenantIds].sort(), ["recovered-owner-tenant", "spacemountainlive"]);
+    assert.deepEqual([...service.data.getProfile("owner-existing").tenantIds].sort(), ["recovered-owner-tenant", "spacemountainlive"]);
     assert.equal(body.tenantIds.includes("another-users-tenant"), false);
   } finally {
     await service.close().catch(() => undefined);
