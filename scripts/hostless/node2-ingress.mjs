@@ -69,6 +69,22 @@ export function shellRedirectAppId(path, searchParams, accept) {
   return match[1];
 }
 
+// Discord Activity iframe framing: strip same-origin CORP/COOP/XFO
+// that Chromium blocks with ERR_BLOCKED_BY_RESPONSE (MT 2026-12-22).
+export function isDiscordActivityRequest(url) {
+  return ['/activity','/activity-lite','/watch'].includes(url.pathname) ||
+    url.searchParams.has('frame_id') || url.searchParams.has('instance_id');
+}
+export function discordActivityHeaders(headers) {
+  const out = { ...headers };
+  delete out['x-frame-options'];
+  delete out['cross-origin-opener-policy'];
+  delete out['cross-origin-embedder-policy'];
+  out['cross-origin-resource-policy'] = 'cross-origin';
+  out['content-security-policy'] = 'frame-ancestors https://discord.com https://*.discord.com https://*.discordsays.com';
+  out['permissions-policy'] = 'camera=(self), microphone=(self), autoplay=(self), display-capture=(self)';
+  return out;
+}
 export function createNode2Ingress({ streamweaverPort = 3202, nebulaPort = 3100, hearMeOutPort = 3203, movieNightPort = 3204, healthUpstreamTimeoutMs = 10000, spmtOrigin = process.env.SPMT_ORIGIN || 'https://apollo-node-1.hostless.app', shellOrigin = process.env.APOLLO_SHELL_ORIGIN || 'https://apollo-node-1.hostless.app' } = {}) {
   const server = createServer((req, res) => {
     const url = new URL(req.url || '/', 'http://localhost');
@@ -108,7 +124,7 @@ export function createNode2Ingress({ streamweaverPort = 3202, nebulaPort = 3100,
     const path = url.pathname === '/health/nebula-arcade' || url.pathname === '/health/hearmeout' ? '/health/ready' + url.search : req.url;
     const port = hearMeOut ? hearMeOutPort : movieNight ? movieNightPort : nebula ? nebulaPort : streamweaverPort;
     const upstream = httpRequest({ hostname: '127.0.0.1', port, path, method: req.method, headers: req.headers }, reply => {
-      res.writeHead(reply.statusCode || 502, reply.headers);
+      res.writeHead(reply.statusCode || 502, isDiscordActivityRequest(url) ? discordActivityHeaders(reply.headers) : reply.headers);
       reply.pipe(res);
     });
     const appId = hearMeOut ? 'hearmeout' : movieNight ? 'movie-night' : nebula ? 'nebula-arcade' : 'streamweaver';
