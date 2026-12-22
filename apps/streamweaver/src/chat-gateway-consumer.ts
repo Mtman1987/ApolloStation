@@ -1,6 +1,7 @@
 import type {StreamWeaverResearchConversation} from "./research-mode.js";
 import { DatabaseSync } from "node:sqlite";
 import type { AssistantMemoryPolicyV1, CommunityAssistantPresentationInputV1, ExecutionJobV1, NormalizedChatDeliveryV1, NormalizedChatMessageV1, OutboundChatMessageV1 } from "@spmt/contracts";
+import { decideSister, isSisterName, markSisterBusy, sisterInstructions } from "./sister-personas.js";
 
 export interface StreamWeaverPersonaConfigV1 {
   schemaVersion: 1;
@@ -16,6 +17,10 @@ export interface StreamWeaverPersonaConfigV1 {
   summonWindowMs: number;
   instructions: string;
   memoryPolicy: AssistantMemoryPolicyV1;
+  /** Persona interests (legacy StreamWeaver setting): for the
+   *  Athena/Stella sisters a clear topic match hands the reply
+   *  to the sister whose interest it is. */
+  interests?: string[];
 }
 
 export interface StreamWeaverPersonaInvocationV1 {
@@ -140,7 +145,10 @@ export class SpmtStreamWeaverPersonaRuntime implements StreamWeaverPersonaRuntim
   constructor(private readonly client: Pick<StreamWeaverAssistantClientV1, "invokeCommunityAssistant">,private readonly research?:StreamWeaverResearchConversation) {}
   async invoke(input: StreamWeaverPersonaInvocationV1) {
     const prepared=this.research?.prepare(input);if(prepared?.reply)return {status:"reply" as const,text:prepared.reply};
-    return this.client.invokeCommunityAssistant(input.tenantId, { userId: input.userId, message: input.message, surface: "stream", conversationId: input.conversationId, routingPreference: "automatic", remember: input.presentation.memoryPolicy === "conversation", presentation: presentationWithGestureHints(input.presentation),...(prepared?.research?{research:prepared.research}:{}) }, input.idempotencyKey);
+    // Sisters: mark busy while answering so the other sister can
+    // take over elsewhere instead of replies slowing to a trigger.
+    const releaseSister=isSisterName(input.presentation.displayName)?markSisterBusy(input.presentation.displayName):undefined;
+    try{return await this.client.invokeCommunityAssistant(input.tenantId, { userId: input.userId, message: input.message, surface: "stream", conversationId: input.conversationId, routingPreference: "automatic", remember: input.presentation.memoryPolicy === "conversation", presentation: presentationWithGestureHints(input.presentation),...(prepared?.research?{research:prepared.research}:{}) }, input.idempotencyKey);}finally{releaseSister?.()}
   }
 }
 
@@ -269,7 +277,14 @@ export function planStreamWeaverPersonaRoute(delivery: NormalizedChatDeliveryV1,
     return { kind: "ignored", reason: !home && !active && (nameAddressed || aliasAddressed || summon)
       ? "outside-summon-window" : "not-addressed" };
   }
-  const presentation:CommunityAssistantPresentationInputV1={personaId:config.personaId,displayName:config.displayName,instructions:config.instructions,memoryPolicy:config.memoryPolicy};
+  // Sisters (MT 2026-12-22): Athena/Stella share one central
+  // storage; interest handoff + busy takeover may switch who
+  // answers, with royal-We / light-jab sister instructions.
+  const sisterDecision=isSisterName(config.displayName)
+    ? decideSister(config.displayName, message.text, config.displayName==="Athena"?{athenaInterests:config.interests}:{stellaInterests:config.interests})
+    : undefined;
+  const answeringName=sisterDecision?.persona??config.displayName;
+  const presentation:CommunityAssistantPresentationInputV1={personaId:config.personaId,displayName:answeringName,instructions:sisterDecision?config.instructions+"\n"+sisterInstructions(answeringName,"public",sisterDecision,config.displayName==="Athena"?{athenaInterests:config.interests}:{stellaInterests:config.interests}):config.instructions,memoryPolicy:config.memoryPolicy};
   const invocation: StreamWeaverPersonaInvocationV1 = { schemaVersion: 1, tenantId: config.tenantId, personaId: config.personaId, userId, message: stripAddress(message.text, [...accountNames, ...config.aliases]), surface: "stream", provider: message.provider, channelId: message.channelId, conversationId: "streamweaver:" + config.personaId + ":chat:" + message.provider + ":" + message.channelId, idempotencyKey: "streamweaver-persona:" + delivery.deliveryId, occurredAt: message.occurredAt, presentation };
   const openSummonUntil = !home ? new Date(now + 10 * 60 * 1000).toISOString() : undefined;
   return { kind: "invoke", invocation, ...(openSummonUntil ? { openSummonUntil } : {}) };

@@ -163,7 +163,7 @@ test("public persona reply: Stella embed, no adult strip, public memory conversa
     const input = f.invocations[0].input;
     assert.equal(input.surface, "stream"); // public memory, never private context
     assert.equal(input.conversationId,
-      `streamweaver:discord-public-stella:chat:discord:${CHANNEL}`);
+      `streamweaver:discord-sisters:chat:discord:${CHANNEL}`);
     assert.ok(!input.conversationId.includes("private"));
     assert.equal(input.presentation.displayName, "Stella");
     assert.match(input.presentation.instructions, /Adult Mode does not exist/);

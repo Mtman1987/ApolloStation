@@ -35,6 +35,9 @@ export function dmVoiceText(text: string): string {
 
 export interface DmVoiceOptions {
   scope?: "private" | "public";
+  /** Answering sister (MT 2026-12-22): voice follows who answered,
+   *  not the surface — Stella in DM speaks as Stella. */
+  persona?: string;
   env?: NodeJS.ProcessEnv;
   fetchImpl?: typeof fetch;
 }
@@ -96,7 +99,7 @@ export async function synthesizeDmVoice(
   if (!/^[a-f0-9]{32}$/i.test(accountId) || !token) {
     throw new Error("cloudflare TTS not configured");
   }
-  const attempts = options.scope === "public"
+  const attempts = (options.persona ? options.persona === "Stella" : options.scope === "public")
     ? [["@cf/deepgram/aura-1", "stella"], ["@cf/deepgram/aura-2-en", "luna"]] as const
     : [["@cf/deepgram/aura-2-en", "athena"], ["@cf/deepgram/aura-1", "athena"]] as const;
   const failures: string[] = [];
