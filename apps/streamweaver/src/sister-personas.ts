@@ -140,6 +140,18 @@ export function decideSister(
   return { persona: addressed };
 }
 
+/** Puck-pass line (MT 2026-12-22): the addressed sister posts this
+ *  small embed first, then that same message is EDITED into the
+ *  answering sister's reply — avatar/author swap in place, one
+ *  message, like passing a puck between sisters. */
+export function puckPassText(decision: SisterDecision): string {
+  if (!decision.handoff) return "";
+  const { from, reason, interest } = decision.handoff;
+  return reason === "busy"
+    ? `🏒 ${from} is tied up — passing to ${decision.persona}, she's got this one…`
+    : `🏒 ${from} passes to ${decision.persona} — ${interest ?? "that"} is her kind of thing…`;
+}
+
 /**
  * The sister instructions injected into every Athena/Stella chat
  * presentation, private and public. `surface` keeps the privacy
