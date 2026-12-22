@@ -481,7 +481,7 @@ export class DiscordDmAdultModeAssistant {
   private personaEmbed(message: DmMessage, text: string, provider?: string) {
     return buildPersonaEmbed(text, provider, this.personaFor(message), {
       ...(this.state?.embedSettings ? { settings: this.state.embedSettings } : {}),
-      ...(this.botAvatarCached ? { fallbackAvatarUrl: this.botAvatarCached } : {}),
+      fallbackAvatarUrl: this.botAvatarCached ?? "https://spacemountain.live/favicon.ico",
       prompterName: message.displayName || message.username || "user",
       ...(message.avatarUrl ? { prompterAvatarUrl: message.avatarUrl } : {}),
       prompt: message.text,
@@ -2429,7 +2429,6 @@ export class DiscordDmAdultModeAssistant {
     const state = await this.loadState().catch(() => undefined);
     const secret = resolvePrivateDmControlSecret() || token;
     const baseUrl = this.options.controlBaseUrl ?? privateDmControlBaseUrl();
-    this.botAvatarCached = await this.botAvatarUrl().catch(() => undefined) ?? this.botAvatarCached;
     let gifUrl: string | undefined;
     // Public GIF default-closed (MT 2026-12-22): anyone opens it via
     // 🎞️ and it auto-recloses; new public replies never start open.
