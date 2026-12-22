@@ -96,7 +96,7 @@ export function verifyLocalGpuToken(token: string, secret: string, nowMs: number
 }
 
 export function localGpuWorkerUrl(baseUrl: string, channelId: string, secret: string): string {
-  return `${baseUrl.replace(/\/$/, "")}/local-gpu?k=${encodeURIComponent(signLocalGpuToken(channelId, secret))}`;
+  return `${baseUrl.replace(/\/$/, "")}/local-gpu?auto=1&k=${encodeURIComponent(signLocalGpuToken(channelId, secret))}`;
 }
 
 export function enqueueLocalGpuJob(
@@ -183,6 +183,13 @@ export class LocalGpuQueueWeb {
         await savePrivateDmStatePatch(store,
           { localJobs: jobs, localWorkerSeenAt: nowMs }, "private");
         console.info(`[local-gpu] job claimed id=${job.id}`);
+        const botToken = env.DISCORD_BOT_TOKEN?.trim() ?? "";
+        if (botToken) {
+          await this.postEmbed(fetchImpl, botToken, payload.c,
+            `🎬 Rendering on your PC GPU now: ${job.prompt.slice(0, 300)}\n`
+            + "The worker window shows progress and closes itself when the queue is done. "
+            + "I'll post the clip here + gallery when it lands.");
+        }
         return sendJson(response, 200, {
           job: { id: job.id, prompt: job.prompt, adultMode: Boolean(job.adultMode) },
         });
