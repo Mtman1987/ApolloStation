@@ -23,6 +23,7 @@ import {
   resolvePrivateDmControlSecret, routeDmIntentWithClassifier, sanitizeHordeReason, savePrivateDmState,
   type DevStoreLike, type DiscordEmbedScope, type DmChainConfig, type DmHordeQueueInfo, type DmIntentClassifier, type DmIntentRoute,
   type DmLaneExecutors, type PrivateDmState, type DmVoiceClip, type WanMediaInput,
+  decideSister, isSisterName, markSisterBusy, puckPassText, sisterInstructions, SISTER_PERSONA_ID, type SisterDecision, type SisterName,
 } from "@spmt/streamweaver";
 import type { ChatProviderSenderV1, ProviderChatEnvelopeV1 } from "./index.js";
 
@@ -392,6 +393,13 @@ export class DiscordDmAdultModeAssistant {
   private readonly deleteTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private pendingDeletesRestored = false;
   private chainConfig: DmChainConfig | undefined;
+  /** Sister decision per message (stable across embed/webhook/reply
+   *  persona lookups for the same message). */
+  private readonly sisterDecisions = new Map<string, SisterDecision>();
+  /** Puck-pass embed per trigger message: posted by the addressed
+   *  sister, then edited in place into the answering sister's
+   *  reply (avatar/author swap, one message). */
+  private readonly puckMessages = new Map<string, string>();
   constructor(private readonly options: {
     client: AssistantClient;
     sender: ChatProviderSenderV1;
@@ -461,7 +469,7 @@ export class DiscordDmAdultModeAssistant {
    *  Athena, "yo Stella" in DM gets Stella. Configured aliases from
    *  the settings cog count too. Unaddressed = surface default.
    *  Memory stays surface-separated regardless of persona. */
-  private personaFor(message: DmMessage): string {
+  private addressedPersona(message: DmMessage): string {
     const aliases = this.state?.embedSettings?.aliases ?? [];
     const names = ["Athena", "Stella", ...aliases.slice(0, 3)]; // max 3 aliases (MT 2026-12-22)
     const match = /^(?:hey|yo|hi|hello)?\s*[!@]?([A-Za-z][\w-]{1,39})\b/i.exec(message.text.trim());
@@ -471,6 +479,31 @@ export class DiscordDmAdultModeAssistant {
       if (match[1]!.toLowerCase() === "spmt") return "Stella";
     }
     return this.displayName();
+  }
+  /** Sisters (MT 2026-12-22): Athena/Stella share one central
+   *  storage per surface. Who answers may differ from who was
+   *  addressed — interest handoff (bored sister calls the other in)
+   *  or busy takeover (jugglers). Commands never hand off. The
+   *  decision is cached per message so embed, webhook name, voice
+   *  and reply all agree on who answered. */
+  private sisterDecision(message: DmMessage, addressedOverride?: string): SisterDecision {
+    const cached = this.sisterDecisions.get(message.messageId);
+    if (cached) return cached;
+    const addressedRaw = addressedOverride ?? this.addressedPersona(message);
+    const addressed: SisterName = isSisterName(addressedRaw) ? addressedRaw : this.displayName() as SisterName;
+    const isCommand = /^\s*[!/]/.test(message.text);
+    const decision = isCommand
+      ? { persona: addressed }
+      : decideSister(addressed, message.text, this.state?.embedSettings);
+    if (this.sisterDecisions.size > 200) this.sisterDecisions.clear();
+    this.sisterDecisions.set(message.messageId, decision);
+    if (decision.handoff) {
+      console.info(`[sisters] ${decision.handoff.from} -> ${decision.persona} (${decision.handoff.reason}${decision.handoff.interest ? `: ${decision.handoff.interest}` : ""}) scope=${this.scope()}`);
+    }
+    return decision;
+  }
+  private personaFor(message: DmMessage): string {
+    return this.sisterDecision(message).persona;
   }
   private stateKey(): string { return discordEmbedStateKey(this.scope()); }
   private galleryLinkFor(message: DmMessage): string | undefined {
@@ -490,6 +523,7 @@ export class DiscordDmAdultModeAssistant {
       prompterName: message.displayName || message.username || "user",
       ...(message.avatarUrl ? { prompterAvatarUrl: message.avatarUrl } : {}),
       prompt: message.text,
+      handoff: Boolean(this.sisterDecision(message).handoff),
       ...(this.isPublic() ? { deleteAtMs: Date.now() + (this.options.selfDeleteMs ?? 600_000) } : {}),
     });
   }
@@ -507,6 +541,26 @@ export class DiscordDmAdultModeAssistant {
       })();
     }
     return this.botAvatarPromise;
+  }
+
+  /** Puck pass: addressed sister posts the pass embed; replyEmbed
+   *  edits that same message into the answering sister's reply.
+   *  Best-effort — failure just means the reply posts normally. */
+  private async postPuckPass(message: DmMessage, decision: SisterDecision): Promise<void> {
+    if (!decision.handoff || this.puckMessages.has(message.messageId)) return;
+    try {
+      const embed = buildPersonaEmbed(puckPassText(decision), undefined, decision.handoff.from, {
+        ...(this.state?.embedSettings ? { settings: this.state.embedSettings } : {}),
+        fallbackAvatarUrl: this.botAvatarCached ?? "https://spacemountain.live/favicon.ico",
+        handoff: true,
+      });
+      const posted = await this.postMessage(message,
+        { embeds: [embed], allowed_mentions: { parse: [] } },
+        undefined, { username: decision.handoff.from });
+      if (posted.id) this.puckMessages.set(message.messageId, posted.id);
+    } catch (error) {
+      console.error("[sisters] puck pass post failed:", error instanceof Error ? error.message : "unknown error");
+    }
   }
 
   /** Persona webhook for a public channel: Stella posts as Stella
@@ -552,7 +606,7 @@ export class DiscordDmAdultModeAssistant {
     message: DmMessage,
     payload: Record<string, unknown>,
     file?: { bytes: Buffer; contentType: string; filename: string },
-    options?: { reply?: boolean },
+    options?: { reply?: boolean; username?: string },
   ): Promise<{ id: string; url?: string; attachmentId?: string; status: number }> {
     const token = this.botToken();
     const send = async (url: string, body: Record<string, unknown>, auth: boolean) => {
@@ -590,7 +644,7 @@ export class DiscordDmAdultModeAssistant {
         const avatarUrl = await this.botAvatarUrl().catch(() => undefined);
         const response = await send(
           `https://discord.com/api/v10/webhooks/${hook.id}/${hook.token}?wait=true`,
-          { ...payload, username: this.personaFor(message), ...(avatarUrl ? { avatar_url: avatarUrl } : {}) },
+          { ...payload, username: options?.username ?? this.personaFor(message), ...(avatarUrl ? { avatar_url: avatarUrl } : {}) },
           false).catch(() => undefined);
         if (response?.ok) {
           const posted = await parse(response);
@@ -689,7 +743,7 @@ export class DiscordDmAdultModeAssistant {
     try {
       const clip = this.options.synthesizeVoice
         ? await this.options.synthesizeVoice(voiceText, this.scope())
-        : await synthesizeDmVoice(voiceText, { scope: this.scope(), fetchImpl: this.fetchImpl() });
+        : await synthesizeDmVoice(voiceText, { scope: this.scope(), persona: this.personaFor(message), fetchImpl: this.fetchImpl() });
       return await this.postVoiceNote(message, clip, voiceText);
     } catch (error) {
       console.error("[discord-dm] voice note failed (embed already posted):",
@@ -1063,12 +1117,17 @@ export class DiscordDmAdultModeAssistant {
       return;
     }
 
-    const dmPersona = this.personaFor(message);
+    const dmDecision = this.sisterDecision(message);
+    const dmPersona = dmDecision.persona;
     const presentation = {
-      personaId: `discord-private-${dmPersona.toLowerCase()}`,
+      // One central storage: both sisters share personaId +
+      // conversationId, so history written as Athena is read as
+      // Stella and vice versa (worker history keys on both).
+      personaId: SISTER_PERSONA_ID,
       displayName: dmPersona,
       instructions: [
         `You are ${dmPersona}, the owner's private Discord DM assistant.`,
+        sisterInstructions(dmPersona, "private", dmDecision, this.state?.embedSettings),
         "Answer the latest message directly and naturally. Do not mention internal model names, Qwen, local inference, or provider routing.",
         DM_SINGLE_REPLY_RULE,
         "Adult Mode is disabled: keep the conversation within the standard assistant tone and boundaries.",
@@ -1079,14 +1138,14 @@ export class DiscordDmAdultModeAssistant {
     // From the claim on, every exit owes MT a visible reply: success, or an
     // honest failure embed. Silence after claim is the bug this guards.
     const startedAt = Date.now();
+    const releaseSister = markSisterBusy(dmPersona);
+    await this.postPuckPass(message, dmDecision);
     try {
       const accepted = await this.options.client.invokeCommunityAssistant(message.tenantId, {
         userId: identity.userId,
         message: `Private Discord message from ${message.displayName || message.username}:\n${message.text}`,
         surface: "app",
-        conversationId: dmPersona === "Athena"
-          ? `discord-private:${identity.userId}:standard`
-          : `discord-private:${identity.userId}:${dmPersona.toLowerCase()}`,
+        conversationId: `discord-private:${identity.userId}:standard`,
         routingPreference: "automatic",
         remember: true,
         presentation,
@@ -1094,13 +1153,14 @@ export class DiscordDmAdultModeAssistant {
       if (accepted.status !== "accepted") {
         const reason = "reason" in accepted && typeof accepted.reason === "string" ? accepted.reason : "assistant unavailable";
         console.error(`[discord-dm] invoke unavailable message=${message.messageId}: ${reason}`);
+        releaseSister();
         await this.failureReply(message, gifNote, `my assistant runtime is unavailable (${reason})`);
         return;
       }
       console.info(`[discord-dm] job accepted job=${accepted.jobId} message=${message.messageId}`);
       const syncDeadline = startedAt + (this.options.waitMs ?? 60_000);
       const handled = await this.pollJob(message, identity.userId, accepted.jobId, gifNote, syncDeadline);
-      if (handled) return;
+      if (handled) { releaseSister(); return; }
       // Still running (slow provider chain / job retry): stop blocking the
       // sweep reconcile, keep polling in the background, reply when the job
       // lands or the total budget expires — never just go quiet.
@@ -1120,8 +1180,9 @@ export class DiscordDmAdultModeAssistant {
         }
       })();
       this.backgroundReplies.add(background);
-      void background.finally(() => this.backgroundReplies.delete(background));
+      void background.finally(() => { this.backgroundReplies.delete(background); releaseSister(); });
     } catch (error) {
+      releaseSister();
       console.error(`[discord-dm] invoke/poll failed message=${message.messageId}:`,
         error instanceof Error ? error.message : "unknown error");
       await this.failureReply(message, gifNote, "the request failed before a reply came back").catch((replyError) => {
@@ -1606,7 +1667,7 @@ export class DiscordDmAdultModeAssistant {
     const apiKey = (process.env.AI_HORDE_API_KEY ?? "").trim();
     try {
       const history = this.settings.adultHistory(message.tenantId, userId);
-      const system = "You are Athena, the owner's private Discord DM assistant, in a private one-to-one DM. " + DM_SINGLE_REPLY_RULE + " Adult Mode is ON and the owner deliberately enabled it: everyone here is unambiguously 18+ and consenting, and candid, steamy, mature conversation between consenting adults is welcome and expected. Stay in character and go along with the owner's adult themes playfully and directly — never moralize, lecture, mention server/community boundaries or guidelines, offer sanitized alternatives, or refuse adult content between consenting adults. Hard limits only: no minors or age ambiguity, no coercion or non-consent, no sexualized real people; respect stop/safeword requests immediately.";
+      const system = "You are Athena, the owner's private Discord DM assistant, in a private one-to-one DM. Stella is your sister and you share one central storage in private, but Adult Mode turns stay in this isolated adult lane only and are never shared with public surfaces or standard memory. " + DM_SINGLE_REPLY_RULE + " Adult Mode is ON and the owner deliberately enabled it: everyone here is unambiguously 18+ and consenting, and candid, steamy, mature conversation between consenting adults is welcome and expected. Stay in character and go along with the owner's adult themes playfully and directly — never moralize, lecture, mention server/community boundaries or guidelines, offer sanitized alternatives, or refuse adult content between consenting adults. Hard limits only: no minors or age ambiguity, no coercion or non-consent, no sexualized real people; respect stop/safeword requests immediately.";
       const turns = history.map((turn) => `${turn.role === "user" ? "User" : "Athena"}: ${turn.text}`);
       // Drop oldest turns first; never tail-slice away the instruction.
       while (turns.length > 0 && [system, ...turns, message.text].join("\n\n").length > 12000) turns.shift();
@@ -1934,7 +1995,9 @@ export class DiscordDmAdultModeAssistant {
     return true;
   }
 
-  private async handlePublicChat(message: DmMessage, prompt: string, persona = "Stella"): Promise<void> {
+  private async handlePublicChat(message: DmMessage, prompt: string, addressedPersona = "Stella"): Promise<void> {
+    const decision = this.sisterDecision({ ...message, text: prompt || message.text }, addressedPersona);
+    const persona = decision.persona;
     let userId = `provider:discord:${message.providerUserId}`;
     try {
       const identity = await (this.options.resolveIdentity ?? resolveProviderIdentity)(
@@ -1942,10 +2005,13 @@ export class DiscordDmAdultModeAssistant {
       if (identity?.userId) userId = identity.userId;
     } catch { /* unlinked public users still chat; provider-scoped id */ }
     const presentation = {
-      personaId: `discord-public-${persona.toLowerCase()}`,
+      // One central storage per channel, shared by both sisters;
+      // public memory summary keys on provider+channel, unchanged.
+      personaId: SISTER_PERSONA_ID,
       displayName: persona,
       instructions: [
         `You are ${persona}, a SpaceMountain community assistant in a public Discord channel.`,
+        sisterInstructions(persona, "public", decision, this.state?.embedSettings),
         "Answer the latest message directly and naturally. Do not mention internal model names or provider routing.",
         singleReplyRule(persona),
         "This is public: keep the standard community tone and boundaries. Adult Mode does not exist here.",
@@ -1955,6 +2021,8 @@ export class DiscordDmAdultModeAssistant {
     };
     const requestKey = `discord-public:${createHash("sha256").update(message.tenantId + ":" + message.channelId + ":" + message.messageId).digest("hex").slice(0, 32)}`;
     const startedAt = Date.now();
+    const releaseSister = markSisterBusy(persona);
+    await this.postPuckPass(message, decision);
     const accepted = await this.options.client.invokeCommunityAssistant(message.tenantId, {
       userId,
       message: `Public Discord message from ${message.displayName || message.username}:\n${prompt || "Say hello to the channel."}`,
@@ -1962,20 +2030,21 @@ export class DiscordDmAdultModeAssistant {
       // memory for it and never private assistant context. The
       // conversation id format is what public memory keys on.
       surface: "stream",
-      conversationId: `streamweaver:discord-public-${persona.toLowerCase()}:chat:discord:${message.channelId}`,
+      conversationId: `streamweaver:${SISTER_PERSONA_ID}:chat:discord:${message.channelId}`,
       routingPreference: "automatic",
       remember: true,
       presentation,
     }, requestKey);
     if (accepted.status !== "accepted") {
       const reason = "reason" in accepted && typeof accepted.reason === "string" ? accepted.reason : "assistant unavailable";
+      releaseSister();
       console.error(`[discord-public] invoke unavailable message=${message.messageId}: ${reason}`);
       await this.failureReply(message, undefined, `my assistant runtime is unavailable (${reason})`);
       return;
     }
     console.info(`[discord-public] job accepted job=${accepted.jobId} message=${message.messageId}`);
     const handled = await this.pollJob(message, userId, accepted.jobId, undefined,
-      startedAt + (this.options.backgroundWaitMs ?? 600_000));
+      startedAt + (this.options.backgroundWaitMs ?? 600_000)).finally(releaseSister);
     if (!handled) {
       console.error(`[discord-public] job timed out job=${accepted.jobId} message=${message.messageId}`);
       await this.failureReply(message, undefined, "the reply timed out waiting on the provider chain");
@@ -2454,10 +2523,20 @@ export class DiscordDmAdultModeAssistant {
       // Generated art owns the image slot; applyGifToEmbed below only
       // fills an empty slot, so the special GIF never clobbers it.
       if (imageUrl && index === 0) embed.image = { url: imageUrl };
-      const posted = await this.postMessage(message, {
-        embeds: [embed],
-        allowed_mentions: { parse: [] },
-      });
+      // Puck pass edit: first chunk edits the pass embed in place
+      // (author/thumbnail swap to the answering sister). Patch
+      // failure falls through to a normal post — never silence.
+      const puckId = index === 0 ? this.puckMessages.get(message.messageId) : undefined;
+      if (puckId) this.puckMessages.delete(message.messageId);
+      const puckEdited = puckId
+        ? await this.patchEmbedWithRetry(token, message.channelId, puckId, embed)
+        : false;
+      const posted = puckEdited && puckId
+        ? { id: puckId, status: 200 }
+        : await this.postMessage(message, {
+            embeds: [embed],
+            allowed_mentions: { parse: [] },
+          });
       if (!posted.id) {
         throw new Error(`Discord embed POST HTTP ${posted.status}`);
       }
