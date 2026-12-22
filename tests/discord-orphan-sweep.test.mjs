@@ -2,7 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   classifyMessage,
+  confirmPhraseForScope,
   estimateDurations,
+  isDeletable,
   scanChannel,
 } from "../scripts/discord-orphan-sweep.mjs";
 
@@ -81,4 +83,57 @@ test("orphan sweep: scan paginates before-cursor and stops at cutoff", async () 
   assert.equal(stats.safe.length, 1);
   assert.equal(stats.categories.human, 99);
   assert.match(calls[1], /before=4902/);
+});
+
+test("orphan sweep all-bot: every SPMT bot / persona-webhook post, with keeps", () => {
+  const botText = {
+    id: "10", timestamp: old, author: { id: "111", username: "SPMT", bot: true },
+    attachments: [], embeds: [],
+  };
+  const goLive = {
+    ...botText, id: "11",
+    embeds: [{ title: "someone is LIVE!", author: { name: "someone is now LIVE!" } }],
+  };
+  const personaWebhookText = {
+    id: "12", timestamp: old, webhook_id: "999",
+    author: { id: "999", username: "Stella", bot: true },
+    attachments: [], embeds: [],
+  };
+  for (const raw of [botText, goLive, personaWebhookText, personaEmbed]) {
+    const c = classifyMessage(raw, opts);
+    assert.equal(isDeletable(c, "all-bot"), true, raw.id);
+  }
+  // Safe scope still only takes the self-clean categories.
+  assert.equal(isDeletable(classifyMessage(botText, opts), "safe"), false);
+  assert.equal(isDeletable(classifyMessage(personaEmbed, opts), "safe"), true);
+
+  // Kept even in all-bot scope: pinned, gallery media, too fresh.
+  const pinned = classifyMessage({ ...botText, pinned: true }, opts);
+  assert.equal(pinned.category, "bot-pinned");
+  assert.equal(isDeletable(pinned, "all-bot"), false);
+  const media = classifyMessage(
+    { ...botText, attachments: [{ filename: "special.gif" }] }, opts);
+  assert.equal(media.mediaAttachment, true);
+  assert.equal(isDeletable(media, "all-bot"), false);
+  const fresh = classifyMessage(
+    { ...botText, timestamp: new Date(nowMs - 60_000).toISOString() }, opts);
+  assert.equal(fresh.category, "too-fresh");
+  assert.equal(fresh.source, "bot");
+  assert.equal(isDeletable(fresh, "all-bot"), false);
+  // Voice notes are not media storage; they stay deletable.
+  const voice = classifyMessage(
+    { ...botText, attachments: [{ filename: "voice-reply.ogg" }] }, opts);
+  assert.equal(isDeletable(voice, "all-bot"), true);
+
+  // Never ours: humans, other bots, other webhooks.
+  for (const raw of [
+    { id: "13", timestamp: old, author: { id: "222", username: "mtman" }, attachments: [], embeds: [] },
+    { id: "14", timestamp: old, author: { id: "333", username: "OtherBot", bot: true }, attachments: [], embeds: [] },
+    { id: "15", timestamp: old, webhook_id: "888", author: { id: "888", username: "AlliedHook", bot: true }, attachments: [], embeds: [] },
+  ]) {
+    assert.equal(isDeletable(classifyMessage(raw, opts), "all-bot"), false, raw.id);
+  }
+
+  assert.equal(confirmPhraseForScope("safe"), "DELETE SAFE ORPHANS");
+  assert.equal(confirmPhraseForScope("all-bot"), "DELETE ALL SPMT BOT MESSAGES");
 });
