@@ -51,6 +51,10 @@ export interface PrivateDmState {
   lastKnownId?: string;
   /** !img gallery index (generated images + archived GIFs); see dm-image-gallery.ts. */
   gallery?: import("./dm-image-gallery.js").DmGalleryItem[];
+  /** Tombstones: messageIds deleted from the gallery. Union merges
+   *  (gateway + web process save concurrently) must never resurrect
+   *  a deleted item, and the recovery scan must never re-archive it. */
+  galleryDeleted?: string[];
   gifEnabled: boolean;
   adultMode?: boolean;
   /** Speaker toggle (MT 2026-12-21): every bot reply also spoken as a
@@ -315,7 +319,47 @@ export function normalizePrivateDmState(value: unknown): PrivateDmState {
     }
     if (gallery.length) state.gallery = gallery;
   }
+  if (Array.isArray(record.galleryDeleted)) {
+    const deleted = [...new Set(record.galleryDeleted
+      .filter((item): item is string => typeof item === "string" && /^\d{5,30}$/.test(item)))].slice(-200);
+    if (deleted.length) state.galleryDeleted = deleted;
+  }
   return state;
+}
+
+/**
+ * Gallery union merge (MT 2026-12-21: items vanished from the index).
+ * The chat-gateway archives while the web process toggles/deletes in
+ * the same dev-store record; whole-array overwrite by either side
+ * clobbered just-archived entries. Union by Discord messageId,
+ * `primary` order first, minus tombstones from either side.
+ */
+export function mergeGalleryInto(primary: PrivateDmState, other: PrivateDmState): PrivateDmState {
+  const deleted = [...new Set([...(primary.galleryDeleted ?? []), ...(other.galleryDeleted ?? [])])].slice(-200);
+  const seen = new Set<string>();
+  const gallery: NonNullable<PrivateDmState["gallery"]> = [];
+  for (const item of [...(primary.gallery ?? []), ...(other.gallery ?? [])]) {
+    if (seen.has(item.messageId) || deleted.includes(item.messageId)) continue;
+    seen.add(item.messageId);
+    gallery.push(item);
+    if (gallery.length >= 60) break;
+  }
+  const pendingSeen = new Set<string>();
+  const pendingDeletes = [...(primary.pendingDeletes ?? []), ...(other.pendingDeletes ?? [])]
+    .filter((entry) => {
+      const key = `${entry.channelId}:${entry.messageId}`;
+      if (pendingSeen.has(key)) return false;
+      pendingSeen.add(key);
+      return true;
+    }).slice(-100);
+  const merged: PrivateDmState = {
+    ...primary,
+    ...(deleted.length ? { galleryDeleted: deleted } : {}),
+    ...(pendingDeletes.length ? { pendingDeletes } : {}),
+  };
+  if (gallery.length) merged.gallery = gallery;
+  else delete merged.gallery;
+  return merged;
 }
 
 let cachedDevStore: DevStoreLike | undefined;
@@ -352,7 +396,15 @@ export async function loadPrivateDmState(store: DevStoreLike, scope: DiscordEmbe
 }
 
 export async function savePrivateDmState(store: DevStoreLike, state: PrivateDmState, scope: DiscordEmbedScope = "private"): Promise<void> {
-  const value = { ...state, updatedAt: new Date().toISOString() };
+  // Merge gallery/tombstones/pending-deletes over the fresh record so
+  // a web-process toggle save can never clobber a gallery item the
+  // gateway archived a moment earlier (and vice versa).
+  let merged = state;
+  try {
+    const fresh = await loadPrivateDmState(store, scope);
+    merged = mergeGalleryInto(state, fresh);
+  } catch { /* fresh read failed: save what we have */ }
+  const value = { ...merged, updatedAt: new Date().toISOString() };
   const key = discordEmbedStateKey(scope);
   if (store.saveNow) await store.saveNow(key, value);
   else store.save(key, value);
