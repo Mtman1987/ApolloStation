@@ -520,8 +520,8 @@ export async function savePrivateDmStatePatch(
   const fresh = await loadPrivateDmState(store, scope);
   const next: PrivateDmState = { ...fresh };
   for (const [key, value] of Object.entries(patch)) {
-    if (value === undefined) delete (next as Record<string, unknown>)[key];
-    else (next as Record<string, unknown>)[key] = value;
+    if (value === undefined) delete (next as unknown as Record<string, unknown>)[key];
+    else (next as unknown as Record<string, unknown>)[key] = value;
   }
   const merged = mergeGalleryInto(next, fresh);
   // mergeGalleryInto keeps primary scalars, but a patch that cleared
@@ -684,7 +684,7 @@ export async function resolveShownGif(
     const stored = freshByMessage.get(candidate.messageId);
     if (stored && !candidate.isSlot) return { url: stored, channelId: candidate.channelId, messageId: candidate.messageId };
     const result = await fetchAttachmentUrlResult(token, candidate.channelId, candidate.messageId, fetchImpl)
-      .catch(() => ({ status: 0 }));
+      .catch((): { url?: string; status: number } => ({ status: 0 }));
     if (result.url) return { url: result.url, channelId: candidate.channelId, messageId: candidate.messageId };
     if (candidate.isSlot && result.status !== 404) slotTransient = true;
     // Slot definitively gone (404 in both channels): fall through to
