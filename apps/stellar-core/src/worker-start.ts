@@ -17,7 +17,8 @@ if (!(["sprite", "fly", "companion", "hosted"] as const).includes(executionTarge
 const executionTarget = executionTargetValue as ExecutionTargetV1;
 if (!spmtOrigin || credential.length < 32) throw new Error("SPMT_ORIGIN and a 32+ character STELLAR_WORKER_CREDENTIAL are required");
 const workerId = process.env.STELLAR_WORKER_ID ?? `stellar-${executionTarget}-${process.pid}`;
-const client = new SpmtClient({ baseUrl: spmtOrigin, appId: "stellar-core", getAccessToken: createStellarWorkerTokenProvider({ spmtOrigin, credential }) });
+const stellarToken = createStellarWorkerTokenProvider({ spmtOrigin, credential });
+const client = new SpmtClient({ baseUrl: spmtOrigin, appId: "stellar-core", getAccessToken: stellarToken });
 // Strict-free failover chain: each free slot is skipped unless its key
 // is set. See chat-chain.ts for the order and env names.
 const localProvider = providerOrigin ? new OpenAiCompatibleChatProvider({ origin: providerOrigin, model }) : undefined;
@@ -26,7 +27,7 @@ if (!chain.chain) throw new Error("At least one free chat provider must be confi
 const provider = chain.chain;
 process.stdout.write(`Stellar chat providers in failover order: ${chain.enabled.join(" -> ")}\n`);
 const research=new StellarResearchService(process.env.SPMT_OUTBOUND_MODE!=="disabled"&&process.env.STELLAR_BRAVE_SEARCH_CREDENTIAL?new BraveStellarSearchProvider(process.env.STELLAR_BRAVE_SEARCH_CREDENTIAL):undefined);
-const worker = new StellarChatWorker(client, provider, { workerId, executionTarget,research });
+const worker = new StellarChatWorker(client, provider, { workerId, executionTarget,research, onAuthError: () => stellarToken.invalidate() });
 const kokoroUrl = process.env.STELLAR_KOKORO_URL;
 const kokoroToken = process.env.STELLAR_KOKORO_AUTH_TOKEN;
 if (Boolean(kokoroUrl) !== Boolean(kokoroToken) || (kokoroToken && kokoroToken.length < 32)) throw new Error("STELLAR_KOKORO_URL and a 32+ character STELLAR_KOKORO_AUTH_TOKEN must be configured together");
@@ -47,7 +48,7 @@ async function reportReadiness(signal: AbortSignal) {
     const memoryRssBytes = await providerRssBytes(process.env.STELLAR_PROVIDER_PID);
     try {
       await client.reportExecutionWorker({ executionOwner: "stellar-core", workerId, executionTarget, state: providerHealthy ? "ready" : coldStartMs === undefined ? "starting" : "degraded", capabilityIds: [STELLAR_CHAT_CAPABILITY_ID], providerHealthy, startedAt, metrics: { ...worker.metrics(), ...(coldStartMs === undefined ? {} : { coldStartMs }), ...(memoryRssBytes === undefined ? {} : { memoryRssBytes }) }, leaseMs: 30_000 });
-    } catch { /* SPMT may still be starting; the next leased report retries safely. */ }
+    } catch (error) { if (error && typeof error === "object" && "status" in error && (error.status === 401 || error.status === 403)) stellarToken.invalidate(); /* SPMT may still be starting; the next leased report retries safely. */ }
     await pause(10_000, signal);
   }
 }

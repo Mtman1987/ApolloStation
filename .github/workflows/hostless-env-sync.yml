@@ -157,6 +157,9 @@ jobs:
           # DM jobs queue with nobody to run them (2026-12-21 Hello).
           APOLLO_RUNTIME_NODE1_STELLAR_WORKER_CREDENTIAL: ${{ secrets.STELLAR_WORKER_CREDENTIAL }}
           APOLLO_RUNTIME_NODE1_SPMT_STELLAR_CHAT_ENABLED: "1"
+          # Node 1 must look for the worker on the hosted target Node 2
+          # reports; default sprite = "no fresh healthy worker" forever.
+          APOLLO_RUNTIME_NODE1_STELLAR_EXECUTION_TARGET: "hosted"
           APOLLO_RUNTIME_NODE2_STELLAR_WORKER_CREDENTIAL: ${{ secrets.STELLAR_WORKER_CREDENTIAL }}
           APOLLO_RUNTIME_NODE2_VENICE_API_KEY: ${{ secrets.VENICE_API_KEY }}
           APOLLO_RUNTIME_NODE2_OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
