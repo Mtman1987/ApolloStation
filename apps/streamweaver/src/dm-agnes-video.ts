@@ -104,7 +104,7 @@ async function errorDetail(response: Response): Promise<string> {
   try {
     const text = (await response.text()).slice(0, 300);
     const parsed = JSON.parse(text) as Record<string, unknown>;
-    const msg = parsed.detail ?? parsed.message ?? parsed.error;
+    const msg = [parsed.code, parsed.detail ?? parsed.message ?? parsed.error].filter((v) => typeof v === "string" && v).join(": ") || undefined;
     return typeof msg === "string" && msg ? ` Agnes said: ${msg.slice(0, 200)}` : "";
   } catch { return ""; }
 }
@@ -129,6 +129,14 @@ function httpError(status: number, response: Response, detail = ""): AgnesVideoE
     return bench(new AgnesVideoError("bad-request",
       "Agnes rejected that request shape (HTTP 400) — benched 5min, server GIF covers !vid meanwhile.",
       5 * 60_000));
+  }
+  if (/video_queue_full|queue is full/i.test(detail)) {
+    // Proven live 2026-12-22: key/model fine (GET /v1/models 200,
+    // Flash listed), create 503 video_queue_full — rejected before
+    // task creation, so the console counts 0 calls/0 tokens.
+    return bench(new AgnesVideoError("quota",
+      `Agnes free video queue is full right now — benched 15min, server GIF covers !vid meanwhile.${detail}`,
+      15 * 60_000));
   }
   return bench(new AgnesVideoError("network",
     `Agnes answered HTTP ${status} — benched 60s, server GIF covers !vid meanwhile.${detail}`,
