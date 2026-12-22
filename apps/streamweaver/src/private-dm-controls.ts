@@ -348,7 +348,23 @@ export function mergeGalleryInto(primary: PrivateDmState, other: PrivateDmState)
   const seen = new Set<string>();
   const gallery: NonNullable<PrivateDmState["gallery"]> = [];
   for (const item of [...(primary.gallery ?? []), ...(other.gallery ?? [])]) {
-    if (seen.has(item.messageId) || deleted.includes(item.messageId)) continue;
+    if (deleted.includes(item.messageId)) continue;
+    const at = gallery.findIndex((entry) => entry.messageId === item.messageId);
+    if (at >= 0) {
+      // Same item both sides: keep whichever carries the CDN url /
+      // channel / prompt — a stale urlless copy must never shadow
+      // the recovered one (that made recovery repeat every load).
+      const kept = gallery[at]!;
+      gallery[at] = {
+        ...item, ...kept,
+        ...(kept.url ?? item.url ? { url: kept.url ?? item.url } : {}),
+        ...(kept.channelId ?? item.channelId ? { channelId: kept.channelId ?? item.channelId } : {}),
+        ...(kept.prompt ?? item.prompt ? { prompt: kept.prompt ?? item.prompt } : {}),
+        ...(kept.provider ?? item.provider ? { provider: kept.provider ?? item.provider } : {}),
+      };
+      continue;
+    }
+    if (seen.has(item.messageId)) continue;
     seen.add(item.messageId);
     gallery.push(item);
     if (gallery.length >= 60) break;
