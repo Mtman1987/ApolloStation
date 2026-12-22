@@ -211,7 +211,7 @@ export async function handleHearMeOutBroadcastWindow(request:IncomingMessage,res
       return send(response,201,{...broadcastView(program,Boolean(worker),false,undefined,roomId),canManage:true,screen:screens?.state(roomId)??{active:false,ready:false}});
     }
     if(request.method!=='GET'&&request.method!=='HEAD')return send(response,405,{error:'Method not allowed'});
-    if(entry){guest(request,response);response.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});response.end(renderHearMeOutBroadcastWindow(clientId));return true;}
+    if(entry){guest(request,response);response.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff','cross-origin-resource-policy':'cross-origin','content-security-policy':'frame-ancestors https://discord.com https://*.discord.com https://*.discordsays.com','permissions-policy':'camera=(self), microphone=(self), autoplay=(self), display-capture=(self)'});response.end(renderHearMeOutBroadcastWindow(clientId));return true;}
     if(feed){
       if(liveLoungeSelected){
         if(!liveLoungeBroadcast)return send(response,503,{error:'The permanent Lounge broadcast is unavailable'});
