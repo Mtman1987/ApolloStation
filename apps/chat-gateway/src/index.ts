@@ -69,6 +69,7 @@ export interface ProviderChatEnvelopeV1 {
   isBot?: boolean;
   roles?: Array<"broadcaster" | "moderator" | "member">;
   mentions?: Array<{ token: string; providerUserId: string; canonicalUserId?: string; username: string }>;
+  replyTo?: NormalizedChatMessageV1["replyTo"];
 }
 
 export interface ChatGatewayConsumerV1 {
@@ -274,6 +275,7 @@ export function normalizeProviderChatEnvelope(envelope: ProviderChatEnvelopeV1):
       roles: [...new Set(envelope.roles ?? (["member"] as const))],
     },
     mentions: (envelope.mentions ?? []).map((mention) => ({ ...mention })),
+    ...(envelope.replyTo ? { replyTo: { ...envelope.replyTo } } : {}),
   };
   return assertNormalizedChatMessageV1(message);
 }

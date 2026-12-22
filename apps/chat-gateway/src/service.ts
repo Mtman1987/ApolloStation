@@ -269,10 +269,16 @@ export class SupervisedChatGatewayService {
       // adult toggle, separate gallery/GIF/memory from the private DM.
       this.discordPublicAssistant = new DiscordDmAdultModeAssistant({ client: streamweaverClient, databasePath: options.databasePath, sender: adapters.discord, ...(process.env.DISCORD_BOT_TOKEN?.trim() ? { discordBotToken: process.env.DISCORD_BOT_TOKEN.trim() } : {}), ...(fetchImpl ? { fetchImpl } : {}), sweepTenantId: process.env.NEBULA_ARCADE_TENANT_ID || "spacemountainlive", sweepConnectionId: SHARED_DISCORD_CONNECTION_ID, scope: "public", ...(process.env.DISCORD_CLIENT_ID?.trim() ? { botDiscordUserId: process.env.DISCORD_CLIENT_ID.trim() } : {}) });
       const publicAssistant = this.discordPublicAssistant;
+      // Alias triggers are owner/admin only (MT 2026-12-22); the sync
+      // gate knows owner id + moderator role, handlePublic re-checks
+      // against configured admin usernames from state.
+      const aliasAllowedFor = (message: { actor: { providerUserId: string; roles: string[] } }) =>
+        message.actor.providerUserId === (process.env.DEV_STORE_DISCORD_USER_ID || "767875979561009173")
+        || message.actor.roles.includes("moderator");
       consumers.push({
         id: "discord.public-embed",
         accepts: (message) => egressMode === "provider" && message.provider === "discord"
-          && Boolean(parsePublicDiscordTrigger(message, process.env.DISCORD_CLIENT_ID)),
+          && Boolean(parsePublicDiscordTrigger(message, process.env.DISCORD_CLIENT_ID, publicAssistant.cachedAliases(), { aliasAllowed: aliasAllowedFor(message) })),
         deliver: async (delivery) => {
           const message = delivery.message;
           await publicAssistant.handlePublic({
@@ -286,6 +292,7 @@ export class SupervisedChatGatewayService {
             username: message.actor.username,
             ...(message.actor.displayName ? { displayName: message.actor.displayName } : {}),
             isBot: message.actor.isBot, roles: message.actor.roles, mentions: message.mentions,
+            ...(message.replyTo ? { replyTo: message.replyTo } : {}),
           });
         },
       } as ChatGatewayConsumerV1);
@@ -464,7 +471,7 @@ export class SupervisedChatGatewayService {
     const routedConsumers = consumers.map((consumer) =>
       consumer.id.startsWith("streamweaver.") || consumer.id === "lounge.commands"
         ? { ...consumer, accepts: (message: Parameters<ChatGatewayConsumerV1["accepts"]>[0]) =>
-            !(message.provider === "discord" && parsePublicDiscordTrigger(message, process.env.DISCORD_CLIENT_ID))
+            !(message.provider === "discord" && parsePublicDiscordTrigger(message, process.env.DISCORD_CLIENT_ID, this.discordPublicAssistant?.cachedAliases() ?? [], { aliasAllowed: message.actor.providerUserId === (process.env.DEV_STORE_DISCORD_USER_ID || "767875979561009173") || message.actor.roles.includes("moderator") }))
             && consumer.accepts(message) }
         : consumer);
     this.gateway = new ChatGatewayRuntime(this.chatStore, routedConsumers, senders, observers,async mutation=>{await client.mutateCommlinkLiveChat(mutation.tenantId,mutation);await client.publishEvent(mutation.tenantId,"spmt.chat.message.mutated.v1",{schemaVersion:1,provider:mutation.provider,connectionId:mutation.connectionId,channelId:mutation.channelId,messageId:mutation.messageId,operation:mutation.operation,occurredAt:mutation.occurredAt},`chat-mutation:${mutation.provider}:${mutation.connectionId}:${mutation.channelId}:${mutation.messageId}:${mutation.operation}:${mutation.occurredAt}`);});
