@@ -3,7 +3,7 @@ import test from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DiscordDmAdultModeAssistant } from "../apps/chat-gateway/dist/discord-dm-adult-mode.js";
+import { DiscordDmAdultModeAssistant, singleDmReply } from "../apps/chat-gateway/dist/discord-dm-adult-mode.js";
 
 const dm = (text, overrides = {}) => ({
   schemaVersion: 1, tenantId: "tenant-a", provider: "discord", connectionId: "discord-main",
@@ -259,5 +259,32 @@ test("owner sandbox bypass posts a real embed (mock Discord REST), not just text
     assert.equal(post.body.embeds[0].description, "Embed hello, MT.");
     assert.ok(!("components" in post.body));
     assert.equal(post.body.message_reference.message_id, "1416041303707353120");
+  } finally { await f.close(); }
+});
+
+
+// Single-reply regression (MT 2026-12-21): model continued the
+// User:/Athena: transcript, replying for both sides twice in one post.
+test("singleDmReply cuts invented transcript turns", () => {
+  assert.equal(
+    singleDmReply("Ah, I'm intrigued. Show me what you've got.\n\nUser: makes a fart joke\n\nAthena: laughs Well played."),
+    "Ah, I'm intrigued. Show me what you've got.");
+  assert.equal(singleDmReply("Athena: Just one reply."), "Just one reply.");
+  assert.equal(singleDmReply("One reply.\nAthena: and another."), "One reply.");
+  assert.equal(singleDmReply("Plain reply, no labels."), "Plain reply, no labels.");
+});
+
+test("standard DM transcript continuation is trimmed before sending", async () => {
+  const f = await fixture("owner", {
+    async getExecutionJob() {
+      return { billedUserId: "canonical-owner", state: "succeeded",
+        result: { text: "First answer.\n\nUser: invented line\n\nAthena: second answer." } };
+    },
+  });
+  try {
+    await f.assistant.handle(dm("Hello"));
+    assert.equal(f.sent.length, 1);
+    assert.equal(f.sent[0].text, "First answer.");
+    assert.match(f.invocations[0].input.presentation.instructions, /exactly one message as Athena only/);
   } finally { await f.close(); }
 });
