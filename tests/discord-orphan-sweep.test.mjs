@@ -137,3 +137,33 @@ test("orphan sweep all-bot: every SPMT bot / persona-webhook post, with keeps", 
   assert.equal(confirmPhraseForScope("safe"), "DELETE SAFE ORPHANS");
   assert.equal(confirmPhraseForScope("all-bot"), "DELETE ALL SPMT BOT MESSAGES");
 });
+
+test("orphan sweep delete: archived thread is unarchived, deleted in, re-archived", async () => {
+  const { deleteSafe } = await import("../scripts/discord-orphan-sweep.mjs");
+  const calls = [];
+  let archived = true;
+  const client = {
+    async request(method, path, body) {
+      calls.push(`${method} ${path} ${body ? JSON.stringify(body) : ""}`.trim());
+      if (method === "GET") {
+        return { status: 200, body: { thread_metadata: { archived, locked: false } } };
+      }
+      if (method === "PATCH") { archived = body.archived; return { status: 200, body: {} }; }
+      if (method === "DELETE") return { status: archived ? 403 : 204, body: null };
+      return { status: 500, body: null };
+    },
+  };
+  const result = await deleteSafe(client, [
+    { channelId: "77", messageId: "1", at: nowMs - 90 * 24 * 3600_000 },
+    { channelId: "77", messageId: "2", at: nowMs - 90 * 24 * 3600_000 },
+  ], {
+    nowMs, maxDeletes: 10, deadlineMs: Date.now() + 60_000,
+    channelMeta: new Map([["77", { type: 11 }]]),
+    oldSleepMs: 0, fallbackSleepMs: 0,
+  });
+  assert.equal(result.deleted, 2);
+  assert.equal(result.failed, 0);
+  assert.equal(archived, true);
+  assert.match(calls[1], /PATCH .*archived":false/);
+  assert.match(calls[calls.length - 1], /PATCH .*archived":true/);
+});
