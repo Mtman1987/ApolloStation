@@ -393,6 +393,8 @@ export class DiscordDmAdultModeAssistant {
   private readonly userMessageDeleted = new Set<string>();
   private readonly deleteTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private lastPendingRestoreAt = 0;
+  private lastOrphanSweepAt = 0;
+  private readonly pendingPersistRetries = new Set<string>();
   private lastPublicStateRefreshAt = Date.now();
   private readonly deleteAttempts = new Map<string, number>();
   private chainConfig: DmChainConfig | undefined;
@@ -578,7 +580,13 @@ export class DiscordDmAdultModeAssistant {
       const posted = await this.postMessage(message,
         { embeds: [embed], allowed_mentions: { parse: [] } },
         undefined, { username: decision.handoff.from });
-      if (posted.id) this.puckMessages.set(message.messageId, posted.id);
+      if (posted.id) {
+        this.puckMessages.set(message.messageId, posted.id);
+        // Register self-delete NOW, not after generation: a redeploy
+        // while the answering sister is still thinking orphaned the
+        // pass embed forever (MT 2026-12-22). Final schedule dedupes.
+        if (this.isPublic()) await this.scheduleSelfDelete(message, [posted.id]);
+      }
     } catch (error) {
       console.error("[sisters] puck pass post failed:", error instanceof Error ? error.message : "unknown error");
     }
@@ -713,8 +721,24 @@ export class DiscordDmAdultModeAssistant {
           pending.push({ channelId: message.channelId, messageId: id, deleteAt });
         }
       }
-      this.state = { ...state, pendingDeletes: pending.slice(-100) };
-      await this.persistState();
+      pending.sort((a, b) => a.deleteAt - b.deleteAt);
+      this.state = { ...state, pendingDeletes: pending.slice(0, 500) };
+      const persisted = await this.persistState();
+      if (!persisted) {
+        // Timer is armed either way, but a redeploy before deleteAt
+        // would orphan these if the dev-store save never landed.
+        // Retry the registration once shortly; orphan sweep backstops.
+        console.error(`[discord-public] pending-delete persist failed ids=${messageIds.join(",")}; retrying registration in 30s`);
+        for (const id of messageIds) {
+          if (this.pendingPersistRetries.has(id)) continue;
+          this.pendingPersistRetries.add(id);
+          const retry = setTimeout(() => {
+            this.pendingPersistRetries.delete(id);
+            void this.scheduleSelfDelete(message, [id]).catch(() => undefined);
+          }, 30_000);
+          retry.unref?.();
+        }
+      }
     }
     for (const id of messageIds) this.armDeleteTimer(message.channelId, id, deleteAt);
   }
@@ -754,7 +778,59 @@ export class DiscordDmAdultModeAssistant {
     this.deleteTimers.set(messageId, timer);
   }
 
-  private async restorePendingDeletes(): Promise<void> {
+  /**
+   * Orphan sweep (MT 2026-12-22): redeploys used to orphan public
+   * embeds posted before their pending-delete registration landed
+   * (puck pass during generation, chat embed during voice synth, a
+   * failed/clobbered dev-store save). Pending deletes live in the
+   * dev-store, not Turso, so boot re-arm covers registered ones;
+   * this scan of known public channels covers the rest. Only our
+   * own persona embeds with no attachment (gallery media carries an
+   * attachment and stays) and our voice notes, older than the
+   * self-clean window plus grace. Throttled hourly per process.
+   */
+  private async sweepOrphanPublicMessages(state: PrivateDmState | undefined, extraChannelId?: string): Promise<void> {
+    if (!this.isPublic() || Date.now() - this.lastOrphanSweepAt < 3_600_000) return;
+    const token = this.botToken();
+    if (!token) return;
+    const channels = [...new Set([
+      ...(extraChannelId ? [extraChannelId] : []),
+      ...(state?.pendingDeletes ?? []).map((item) => item.channelId),
+      ...(state?.gallery ?? []).map((item) => item.channelId).filter((id): id is string => Boolean(id)),
+      ...(state?.gifChannelId ? [state.gifChannelId] : []),
+    ])].slice(0, 10);
+    if (channels.length === 0) return;
+    this.lastOrphanSweepAt = Date.now();
+    const cutoff = Date.now() - ((this.options.selfDeleteMs ?? 600_000) + 120_000);
+    const botId = this.options.botDiscordUserId ?? process.env.DISCORD_CLIENT_ID;
+    for (const channelId of channels) {
+      const listed = await discordRest(token, "GET",
+        `/channels/${channelId}/messages?limit=100`, undefined, this.fetchImpl()).catch(() => undefined);
+      if (listed?.status !== 200 || !Array.isArray(listed.body)) continue;
+      for (const raw of listed.body as Array<Record<string, unknown>>) {
+        const id = typeof raw.id === "string" ? raw.id : "";
+        const at = typeof raw.timestamp === "string" ? Date.parse(raw.timestamp) : NaN;
+        if (!id || !Number.isFinite(at) || at > cutoff) continue;
+        const author = raw.author as Record<string, unknown> | undefined;
+        const ours = Boolean(raw.webhook_id) || (botId !== undefined && author?.id === botId);
+        if (!ours) continue;
+        const attachments = Array.isArray(raw.attachments) ? raw.attachments as Array<Record<string, unknown>> : [];
+        const embeds = Array.isArray(raw.embeds) ? raw.embeds as Array<Record<string, unknown>> : [];
+        const personaEmbed = attachments.length === 0 && embeds.some((embed) => {
+          const name = (embed.author as Record<string, unknown> | undefined)?.name;
+          return typeof name === "string" && /^(Athena|Stella)\b/.test(name);
+        });
+        const voiceNote = attachments.length > 0 && attachments.every((item) =>
+          typeof item.filename === "string" && /^voice-(message|reply)\./.test(item.filename));
+        if (!personaEmbed && !voiceNote) continue;
+        if (await deleteDiscordMessage(token, channelId, id, this.fetchImpl()).catch(() => false)) {
+          console.info(`[discord-public] orphan sweep deleted message=${id} channel=${channelId}`);
+        }
+      }
+    }
+  }
+
+  private async restorePendingDeletes(extraChannelId?: string): Promise<void> {
     if (!this.isPublic()) return;
     // Throttled, not one-shot: a 429 on the boot load must not disable
     // cleanup for the life of the process.
@@ -765,6 +841,7 @@ export class DiscordDmAdultModeAssistant {
     for (const item of state?.pendingDeletes ?? []) {
       this.armDeleteTimer(item.channelId, item.messageId, item.deleteAt);
     }
+    void this.sweepOrphanPublicMessages(state, extraChannelId).catch(() => undefined);
   }
 
   /**
@@ -806,7 +883,10 @@ export class DiscordDmAdultModeAssistant {
         allowed_mentions: { parse: [] },
       }, { bytes: clip.bytes, contentType: "audio/ogg", filename: "voice-message.ogg" }, { reply: false })
         .catch(() => undefined);
-      if (posted?.id) return posted.id;
+      if (posted?.id) {
+        if (this.isPublic()) await this.scheduleSelfDelete(message, [posted.id]);
+        return posted.id;
+      }
       console.error(`[discord-dm] voice-message post failed status=${posted?.status ?? "?"}; falling back to audio attachment`);
     }
     const extension = clip.contentType === "audio/ogg" ? "ogg" : "mp3";
@@ -815,6 +895,7 @@ export class DiscordDmAdultModeAssistant {
       allowed_mentions: { parse: [] },
     }, { bytes: clip.bytes, contentType: clip.contentType, filename: `voice-reply.${extension}` }, { reply: false })
       .catch(() => undefined);
+    if (posted?.id && this.isPublic()) await this.scheduleSelfDelete(message, [posted.id]);
     return posted?.id || undefined;
   }
 
@@ -928,6 +1009,23 @@ export class DiscordDmAdultModeAssistant {
         const merged: Record<string, unknown> = { ...fresh };
         for (const key of Object.keys(local)) {
           if (JSON.stringify(local[key]) !== JSON.stringify(snapshot[key])) merged[key] = local[key];
+        }
+        // Pending deletes merge by diff, never whole-array: a dirty
+        // local array used to clobber registrations another process
+        // added since our snapshot, orphaning those embeds across
+        // the next redeploy. Apply only our adds/removes to fresh.
+        {
+          const snap = Array.isArray(snapshot.pendingDeletes) ? snapshot.pendingDeletes as Array<{channelId:string;messageId:string;deleteAt:number}> : [];
+          const localPending = Array.isArray(local.pendingDeletes) ? local.pendingDeletes as Array<{channelId:string;messageId:string;deleteAt:number}> : [];
+          const freshPending = Array.isArray(fresh.pendingDeletes) ? fresh.pendingDeletes as Array<{channelId:string;messageId:string;deleteAt:number}> : [];
+          const snapIds = new Set(snap.map((i) => i.messageId));
+          const localIds = new Set(localPending.map((i) => i.messageId));
+          const byId = new Map(freshPending.filter((i) => localIds.has(i.messageId) || !snapIds.has(i.messageId)).map((i) => [i.messageId, i]));
+          for (const item of localPending) {
+            const existing = byId.get(item.messageId);
+            if (!existing || item.deleteAt < existing.deleteAt) byId.set(item.messageId, item);
+          }
+          merged.pendingDeletes = [...byId.values()].sort((a,b) => a.deleteAt - b.deleteAt).slice(0, 500);
         }
         const cursor = [merged.lastKnownId, fresh.lastKnownId]
           .filter((id): id is string => typeof id === "string")
@@ -2174,7 +2272,7 @@ export class DiscordDmAdultModeAssistant {
    */
   async handlePublic(message: DmMessage): Promise<boolean> {
     if (!this.isPublic() || message.provider !== "discord" || !message.guildId || message.isBot) return false;
-    void this.restorePendingDeletes().catch(() => undefined);
+    void this.restorePendingDeletes(message.channelId).catch(() => undefined);
     // Do NOT load state for every guild message: each load is a
     // Discord REST read + CDN download in MT's DM channel, and doing
     // it per message kept that bucket drained (429 storm, slow
@@ -2831,6 +2929,9 @@ export class DiscordDmAdultModeAssistant {
         throw new Error(`Discord embed POST HTTP ${posted.status}`);
       }
       postedIds.push(posted.id);
+      // Register before control-strip patch + voice synth: a redeploy
+      // in that window orphaned the embed (MT 2026-12-22).
+      if (this.isPublic()) await this.scheduleSelfDelete(message, [posted.id]);
       if (!secret) continue;
       // Two-step like the donor: the control token needs the message id,
       // so attach the strip (and GIF image) with a follow-up PATCH. A
