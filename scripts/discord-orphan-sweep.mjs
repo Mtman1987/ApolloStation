@@ -76,8 +76,11 @@ export function classifyMessage(raw, { botId, cutoffMs, nowMs }) {
   const pinned = raw.pinned === true;
   // A non-voice attachment on one of our posts is gallery/media
   // storage, not an orphan; all-bot scope still keeps those.
+  // Exception (MT, 2026-12-22): walk-on shoutout .txt files are not
+  // gallery media and delete in all-bot scope like plain bot posts.
   const mediaAttachment = attachments.some((item) =>
-    !/^voice-(message|reply)\./.test(item?.filename ?? ""));
+    !/^voice-(message|reply)\./.test(item?.filename ?? "") &&
+    !/^walk-on-shoutout-.*\.txt$/i.test(item?.filename ?? ""));
   const base = { at, source, pinned, mediaAttachment };
 
   if (at < cutoffMs) return { category: "before-cutoff", ...base };
