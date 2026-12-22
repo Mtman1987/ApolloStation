@@ -422,7 +422,7 @@ export function normalizePrivateDmState(value: unknown): PrivateDmState {
       ...(typeof raw.ownerName === "string" && raw.ownerName.trim() ? { ownerName: raw.ownerName.trim().slice(0, 80) } : {}),
       ...(https(raw.ownerAvatarUrl) ? { ownerAvatarUrl: https(raw.ownerAvatarUrl) } : {}),
       ...(https(raw.idleAvatarUrl) ? { idleAvatarUrl: https(raw.idleAvatarUrl) } : {}),
-      ...(list(raw.aliases, 20)?.length ? { aliases: list(raw.aliases, 20) } : {}),
+      ...(list(raw.aliases, 3)?.length ? { aliases: list(raw.aliases, 3) } : {}), // max 3 aliases (MT 2026-12-22)
       ...(list(raw.adminUsernames, 20)?.length ? { adminUsernames: list(raw.adminUsernames, 20) } : {}),
     };
     if (Object.keys(settings).length) state.embedSettings = settings;
@@ -988,7 +988,7 @@ export class PrivateDmControlWeb {
           + field("ownerName", "Bot owner name (author line)", cfg.ownerName ?? "spacemountainlive")
           + field("ownerAvatarUrl", "Owner logo URL (https, blank = SPMT/bot avatar)", cfg.ownerAvatarUrl ?? "")
           + field("idleAvatarUrl", "AI idle avatar URL (thumbnail, blank = owner logo)", cfg.idleAvatarUrl ?? "")
-          + field("aliases", "Extra persona aliases (comma separated)", (cfg.aliases ?? []).join(", "))
+          + field("aliases", "Extra persona aliases, max 3, owner/admin only (comma separated)", (cfg.aliases ?? []).join(", "))
           + field("adminUsernames", "Admin usernames for trash/settings (comma separated)", (cfg.adminUsernames ?? []).join(", "))
           + `<label style="display:block;text-align:left;margin:10px 0"><input name="voice" type="checkbox" value="1"${state?.voiceEnabled ? " checked" : ""}> Voice replies on</label>`
           + `<button type="submit">⚙️ Save settings</button></form>`;
@@ -1039,14 +1039,14 @@ export class PrivateDmControlWeb {
         const store = this.options.devStore ?? await loadPrivateDmDevStore();
         if (!store) return sendHtml(response, 503, controlPage("Settings store unavailable", "The dev-store is not reachable right now; nothing was changed."));
         const https = (v: string | null) => { const t = (v ?? "").trim(); return t.startsWith("https://") && t.length <= 2048 ? t : undefined; };
-        const list = (v: string | null) => [...new Set((v ?? "").split(",").map((x) => x.trim()).filter(Boolean))].slice(0, 20);
+        const list = (v: string | null, max = 20) => [...new Set((v ?? "").split(",").map((x) => x.trim()).filter(Boolean))].slice(0, max);
         const colorHex = /^#([0-9a-f]{6})$/i.exec((formBody.get("color") ?? "").trim())?.[1];
         const settings: EmbedSettings = {
           ...(colorHex ? { color: Number.parseInt(colorHex, 16) } : {}),
           ...((formBody.get("ownerName") ?? "").trim() ? { ownerName: (formBody.get("ownerName") ?? "").trim().slice(0, 80) } : {}),
           ...(https(formBody.get("ownerAvatarUrl")) ? { ownerAvatarUrl: https(formBody.get("ownerAvatarUrl")) } : {}),
           ...(https(formBody.get("idleAvatarUrl")) ? { idleAvatarUrl: https(formBody.get("idleAvatarUrl")) } : {}),
-          ...(list(formBody.get("aliases")).length ? { aliases: list(formBody.get("aliases")) } : {}),
+          ...(list(formBody.get("aliases"), 3).length ? { aliases: list(formBody.get("aliases"), 3) } : {}),
           ...(list(formBody.get("adminUsernames")).length ? { adminUsernames: list(formBody.get("adminUsernames")) } : {}),
         };
         await savePrivateDmStatePatch(store,
