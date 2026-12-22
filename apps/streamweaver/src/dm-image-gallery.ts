@@ -491,6 +491,49 @@ function sendHtml(response: ServerResponse, status: number, body: string): boole
   return true;
 }
 
+
+/** Sentinel channel for public tokens minted from the private page:
+ *  the DM channel id must NEVER ride in a public token, or the public
+ *  recovery scan would archive private DM media into the public index
+ *  (the 2026-12-22 leak MT caught). */
+export const PUBLIC_GALLERY_SENTINEL_CHANNEL = "00000";
+
+/**
+ * Purge private media that leaked into the public index: any public
+ * item living in the private DM channel, or whose message is in the
+ * private gallery / private shown-GIF slot, is removed + tombstoned
+ * so recovery/union merges can never resurrect it publicly. The
+ * private record itself is untouched. Returns purged count.
+ */
+export function purgePrivateLeaksFromPublic(
+  publicState: PrivateDmState,
+  privateState: PrivateDmState,
+  privateChannelId?: string,
+): { state: PrivateDmState; purged: number } {
+  const privateMessageIds = new Set((privateState.gallery ?? []).map((i) => i.messageId));
+  if (privateState.gifMessageId) privateMessageIds.add(privateState.gifMessageId);
+  const leaked = (publicState.gallery ?? []).filter((item) =>
+    (privateChannelId && item.channelId === privateChannelId) ||
+    privateMessageIds.has(item.messageId));
+  const gifLeaked = Boolean(publicState.gifMessageId) &&
+    (privateMessageIds.has(publicState.gifMessageId!) ||
+      (privateChannelId && publicState.gifChannelId === privateChannelId));
+  if (!leaked.length && !gifLeaked) return { state: publicState, purged: 0 };
+  const leakedIds = new Set(leaked.map((i) => i.messageId));
+  if (gifLeaked && publicState.gifMessageId) leakedIds.add(publicState.gifMessageId);
+  const next: PrivateDmState = {
+    ...publicState,
+    gallery: (publicState.gallery ?? []).filter((i) => !leakedIds.has(i.messageId)),
+    galleryDeleted: [...new Set([...(publicState.galleryDeleted ?? []), ...leakedIds])].slice(-200),
+  };
+  if (gifLeaked) {
+    delete next.gifMessageId; delete next.gifUrl; delete next.gifChannelId;
+    next.gifEnabled = false;
+  }
+  console.warn(`[dm-gallery] purged ${leakedIds.size} private item(s) from public gallery`);
+  return { state: next, purged: leakedIds.size };
+}
+
 /**
  * Recovery scan (MT 2026-12-21: 1 GIF + 2 images never showed in the
  * gallery). Discord itself is the media storage — every generated
@@ -632,7 +675,19 @@ export class DmImageGalleryWeb {
     const fetchImpl = this.options.fetchImpl ?? fetch;
     const botToken = env.DISCORD_BOT_TOKEN?.trim() ?? "";
     try {
-      const state = await loadPrivateDmState(store, scope);
+      let state = await loadPrivateDmState(store, scope);
+      // Isolation audit on every load: private media must never sit in
+      // the public index (recovery-scan leak, 2026-12-22). Purge +
+      // tombstone before rendering or acting, whichever page loaded.
+      {
+        const privateState = scope === "private" ? state : await loadPrivateDmState(store, "private");
+        const publicState = scope === "public" ? state : await loadPrivateDmState(store, "public");
+        const { state: purgedPublic, purged } = purgePrivateLeaksFromPublic(publicState, privateState, expectedChannel);
+        if (purged > 0) {
+          await savePrivateDmState(store, purgedPublic, "public").catch(() => undefined);
+          if (scope === "public") state = purgedPublic;
+        }
+      }
       if (request.method === "POST") {
         let body = "";
         for await (const chunk of request) {
@@ -679,7 +734,7 @@ export class DmImageGalleryWeb {
         await savePrivateDmState(store, {
           ...state,
           gifMessageId: item.messageId,
-          gifChannelId: item.channelId ?? payload.c,
+          ...((item.channelId ?? (payload.c === PUBLIC_GALLERY_SENTINEL_CHANNEL ? undefined : payload.c)) ? { gifChannelId: item.channelId ?? payload.c } : {}),
           gifEnabled: true,
           ...(freshUrl ?? item.url ? { gifUrl: freshUrl ?? item.url } : {}),
         }, scope);
@@ -692,8 +747,31 @@ export class DmImageGalleryWeb {
       // Recovery: Discord CDN is the storage; re-archive any
       // generated.*/special.gif attachment the index lost, then
       // persist so it stays recovered.
-      const { state: recoveredState, recovered } = await recoverGalleryFromChannel(
-        state, botToken, payload.c, fetchImpl).catch(() => ({ state, recovered: 0 }));
+      // Recovery is scope-bound: private scans the DM channel; public
+      // scans ONLY channels already holding public items (never the
+      // token channel blindly — a public token minted from the private
+      // page used to carry the DM channel and leak private media in).
+      let recoveredState = state;
+      let recovered = 0;
+      const recoveryChannels = scope === "private"
+        ? [payload.c]
+        : [...new Set([
+            ...(state.gallery ?? []).map((i) => i.channelId),
+            state.gifChannelId,
+          ].filter((c): c is string => Boolean(c) && c !== expectedChannel && c !== PUBLIC_GALLERY_SENTINEL_CHANNEL))];
+      for (const channelId of recoveryChannels) {
+        const result = await recoverGalleryFromChannel(
+          recoveredState, botToken, channelId, fetchImpl).catch(() => ({ state: recoveredState, recovered: 0 }));
+        recoveredState = result.state;
+        recovered += result.recovered;
+      }
+      // Belt-and-braces: re-purge after recovery before render/save.
+      if (scope === "public") {
+        const privateState = await loadPrivateDmState(store, "private").catch(() => undefined);
+        if (privateState) {
+          recoveredState = purgePrivateLeaksFromPublic(recoveredState, privateState, expectedChannel).state;
+        }
+      }
       let viewState = recoveredState;
       const items = viewState.gallery ?? [];
       const cards: string[] = [];
@@ -754,8 +832,8 @@ export class DmImageGalleryWeb {
       : `<span class="nav-locked" title="Send !img in your DMs for your private link">🔒 Private gallery (locked — send <code>!img</code> in DM)</span>`;
     const publicBtn = scope === "public"
       ? `<span class="nav-on">🌐 Public gallery</span>`
-      : `<a class="nav-btn" href="${PUBLIC_DISCORD_GALLERY_PATH}?k=${encodeURIComponent(signDmGalleryToken(channelId, secret, Date.now(), "public"))}">🌐 Public gallery</a>`;
-    void token;
+      : `<a class="nav-btn" href="${PUBLIC_DISCORD_GALLERY_PATH}?k=${encodeURIComponent(signDmGalleryToken(PUBLIC_GALLERY_SENTINEL_CHANNEL, secret, Date.now(), "public"))}">🌐 Public gallery</a>`;
+    void token; void channelId;
     return `<nav class="gallery-nav">${privateBtn}${publicBtn}</nav>`;
   }
 

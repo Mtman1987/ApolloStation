@@ -281,9 +281,13 @@ test("adult DM !img acks queue, returns unblocked, posts image when done", async
 });
 
 function fakeStore(initial) {
-  let value = initial;
-  return { enabled: true, load: async () => value, save: (k, v) => { value = v; },
-    saveNow: async (k, v) => { value = v; }, read: () => value };
+  const values = new Map([["discord-dm-assistant:spacemountainlive", initial]]);
+  return { enabled: true,
+    load: async (k) => values.get(k) ?? { gifEnabled: false },
+    save: (k, v) => { values.set(k, v); },
+    saveNow: async (k, v) => { values.set(k, v); },
+    read: (k = "discord-dm-assistant:spacemountainlive") => values.get(k),
+    seed: (k, v) => values.set(k, v) };
 }
 function mockExchange(method, body = "") {
   const req = { method, async *[Symbol.asyncIterator]() { if (body) yield Buffer.from(body); } };
@@ -697,4 +701,37 @@ test("gallery recovery scan re-archives missing items, nav toggle, tombstones st
   assert.equal(pubGet.res.statusCode, 200);
   assert.match(pubGet.res.body, /Private gallery \(locked/);
   assert.doesNotMatch(pubGet.res.body, /\/api\/private-chat\/gallery\?k=/);
+});
+
+test("public gallery never leaks private DM media (recovery-scan leak regression)", async () => {
+  const store = fakeStore({ gifEnabled: true, gifMessageId: "111111111111111111", gifChannelId: CHANNEL, gallery: [
+    { id: "priv-gif", kind: "gif", messageId: "111111111111111111", channelId: CHANNEL, url: "https://cdn.example/private.gif", createdAt: "2026-12-21T00:00:00Z" },
+  ] });
+  store.seed("discord-public-assistant:spacemountainlive", { gifEnabled: true,
+    gifMessageId: "111111111111111111", gifChannelId: CHANNEL, gallery: [
+    { id: "leaked", kind: "gif", messageId: "111111111111111111", channelId: CHANNEL, url: "https://cdn.example/private.gif", createdAt: "2026-12-21T00:00:00Z" },
+    { id: "pub-img", kind: "image", messageId: "333333333333333333", channelId: "999999999999999999", url: "https://cdn.example/public.png", prompt: "public cat", createdAt: "2026-12-21T01:00:00Z" },
+  ] });
+  const fetched = [];
+  const web = new DmImageGalleryWeb({
+    env: { DISCORD_BOT_TOKEN: SECRET, DEV_STORE_CHANNEL_ID: CHANNEL },
+    devStore: store,
+    fetchImpl: async (url) => { fetched.push(String(url)); return Response.json([]); },
+  });
+  // Old-style public token carrying the DM channel (the leak vector).
+  const token = signDmGalleryToken(CHANNEL, SECRET, Date.now(), "public");
+  const get = mockExchange("GET");
+  await web.handle(get.req, get.res,
+    new URL(`https://x/api/public-chat/gallery?k=${encodeURIComponent(token)}`));
+  assert.equal(get.res.statusCode, 200);
+  assert.doesNotMatch(get.res.body, /private\.gif/);
+  assert.match(get.res.body, /public cat/);
+  assert.ok(!fetched.some((u) => u.includes(`/channels/${CHANNEL}/messages`)),
+    "public load must never scan the private DM channel");
+  const pub = store.read("discord-public-assistant:spacemountainlive");
+  assert.deepEqual(pub.gallery.map((i) => i.messageId), ["333333333333333333"]);
+  assert.ok(pub.galleryDeleted.includes("111111111111111111"), "leaked item tombstoned");
+  assert.equal(pub.gifMessageId, undefined, "leaked shown-GIF slot cleared");
+  // Private record untouched.
+  assert.equal(store.read().gallery.length, 1);
 });
