@@ -3,7 +3,13 @@ name: hf-wan-setup
 # private ZeroGPU Wan Spaces, upload the I2V app, duplicate Animate.
 # Free tier only: hardware zero-a10g, visibility private. No paid GPU.
 on:
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "setup = upload I2V app + wait RUNNING; logs = filtered Space logs; smoke = one SFW generate_video call (spends ZeroGPU quota)"
+        type: choice
+        default: setup
+        options: [setup, logs, smoke]
 permissions:
   contents: read
 jobs:
@@ -16,11 +22,12 @@ jobs:
           python-version: "3.12"
       - name: Probe token + create private ZeroGPU Spaces
         env:
+          MODE: ${{ inputs.mode }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
           pip install -q "huggingface_hub>=0.26"
           python3 - <<'PY'
-          import os, sys
+          import os, sys, time
           token = os.environ.get("HF_TOKEN", "").strip()
           if not token:
               print("HF_TOKEN secret is EMPTY/missing in Actions — seal it as a repository secret named exactly HF_TOKEN")
@@ -35,6 +42,48 @@ jobs:
           print(f"::notice::hf-wan whoami=200 user={user} type={me.get('type')} isPro={me.get('isPro')} emailVerified={me.get('emailVerified')}")
           i2v = f"{user}/spacemountain-wan-i2v"
           animate = f"{user}/spacemountain-wan-animate"
+          mode = os.environ.get("MODE", "setup").strip() or "setup"
+          def stage_of(sid):
+              try:
+                  rt = getattr(api.space_info(sid), "runtime", None)
+                  if isinstance(rt, dict): return rt.get("stage")
+                  return getattr(rt, "stage", None)
+              except Exception as e:
+                  return f"info-failed:{type(e).__name__}"
+          def show_logs(sid, build=False):
+              keys = ("NameError","ftfy","Traceback","Error","error","spacemountain-i2v","expand_timesteps","ZeroGPU","Running on","BUILD","RUNTIME")
+              try:
+                  try: lines = list(api.fetch_space_logs(repo_id=sid, build=build))
+                  except TypeError: lines = list(api.fetch_space_logs(sid, build=build))
+              except Exception as e:
+                  print(f"::error::hf-wan logs-failed build={build} {type(e).__name__}: {str(e)[:300]}"); return
+              text = "".join(lines) if lines and isinstance(lines[0], str) else "\n".join(str(x) for x in lines)
+              hits = [ln.strip() for ln in text.splitlines() if any(k in ln for k in keys)]
+              print(f"::notice::hf-wan logs {sid} build={build} total_lines={len(text.splitlines())} hits={len(hits)}")
+              for ln in hits[-40:]:
+                  print("::notice::hf-log " + ln.replace("::","")[:300])
+          if mode == "logs":
+              for sid in (i2v, animate):
+                  print(f"::notice::hf-wan stage {sid}={stage_of(sid)}")
+              show_logs(i2v, build=False); show_logs(i2v, build=True); sys.exit(0)
+          if mode == "smoke":
+              print(f"::notice::hf-wan smoke stage={stage_of(i2v)}")
+              import subprocess; subprocess.check_call([sys.executable,"-m","pip","install","-q","gradio_client","pillow"])
+              from PIL import Image, ImageDraw
+              img = Image.new("RGB",(832,480),(70,110,160)); d=ImageDraw.Draw(img)
+              d.ellipse([300,120,530,350],fill=(240,200,90)); img.save("/tmp/smoke.png")
+              from gradio_client import Client, handle_file
+              try: client = Client(i2v, token=token)
+              except TypeError: client = Client(i2v, hf_token=token)
+              try:
+                  out = client.predict(image=handle_file("/tmp/smoke.png"),
+                      prompt="a golden sun rising slowly over calm blue hills, gentle clouds drifting",
+                      duration_seconds=2, seed=42, api_name="/generate_video")
+                  print(f"::notice::hf-wan smoke-ok result_type={type(out).__name__} result={str(out)[:200]}")
+              except Exception as e:
+                  print(f"::error::hf-wan smoke-failed {type(e).__name__}: {str(e)[:500]}")
+                  show_logs(i2v, build=False); sys.exit(1)
+              sys.exit(0)
           # I2V Space (private, Gradio, ZeroGPU)
           try:
               api.create_repo(i2v, repo_type="space", space_sdk="gradio", space_hardware="zero-a10g", private=True, exist_ok=True)
@@ -53,9 +102,19 @@ jobs:
               print("::notice::hf-wan i2v-hardware=zero-a10g")
           except Exception as e:
               print(f"::error::hf-wan i2v-hardware-failed {type(e).__name__}: {str(e)[:400]}")
+          for _ in range(30):
+              st = stage_of(i2v)
+              print(f"::notice::hf-wan i2v-stage={st}")
+              if st == "RUNNING": break
+              if st and ("ERROR" in str(st)): show_logs(i2v, build=True); show_logs(i2v, build=False); sys.exit(1)
+              time.sleep(30)
+          show_logs(i2v, build=False)
           # Animate Space: duplicate the proven ZeroGPU Space, private.
+          if stage_of(animate) not in (None,) and "info-failed" not in str(stage_of(animate)):
+              print(f"::notice::hf-wan animate-exists={animate} stage={stage_of(animate)} (duplicate skipped)")
           try:
-              api.duplicate_repo("alexnasa/Wan2.2-Animate-ZEROGPU", to_id=animate,
+              if "info-failed" in str(stage_of(animate)):
+                  api.duplicate_repo("alexnasa/Wan2.2-Animate-ZEROGPU", to_id=animate,
                                   repo_type="space", private=True, space_hardware="zero-a10g", exist_ok=True)
               print(f"::notice::hf-wan animate-duplicated={animate} private=true hardware=zero-a10g")
           except Exception as e:

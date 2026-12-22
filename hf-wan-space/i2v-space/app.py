@@ -9,6 +9,10 @@ import spaces  # MUST be first: ZeroGPU CUDA hijack before torch/gradio
 import math
 import os
 import tempfile
+import traceback
+
+import ftfy  # diffusers Wan prompt_clean() calls ftfy.fix_text unconditionally;
+# without it every generate raises NameError: name 'ftfy' is not defined
 
 import gradio as gr
 import torch
@@ -22,8 +26,15 @@ MAX_AREA = 832 * 480  # 480p class: keeps a clip inside free ZeroGPU quota
 
 # Module-scope load (ZeroGPU requirement): weights resident, GPU attached per call.
 _vae = AutoencoderKLWan.from_pretrained(MODEL_ID, subfolder="vae", torch_dtype=torch.float32)
-pipe = WanImageToVideoPipeline.from_pretrained(MODEL_ID, vae=_vae, torch_dtype=torch.bfloat16)
+# TI2V-5B checkpoint is WanPipeline/expand_timesteps in model_index.json;
+# I2V conditioning needs it explicit here (image_encoder stays None).
+_expand = "TI2V" in MODEL_ID.upper()
+pipe = WanImageToVideoPipeline.from_pretrained(
+    MODEL_ID, vae=_vae, torch_dtype=torch.bfloat16, expand_timesteps=_expand
+)
 pipe.to("cuda")
+print(f"[spacemountain-i2v] ftfy={ftfy.__version__} expand_timesteps={_expand} "
+      f"pipe={type(pipe).__name__} model={MODEL_ID}", flush=True)
 
 
 def _fit(image: Image.Image) -> Image.Image:
@@ -40,6 +51,7 @@ def _fit(image: Image.Image) -> Image.Image:
 
 @spaces.GPU(duration=120)
 def generate_video(image, prompt, duration_seconds=3, seed=42):
+    print("[spacemountain-i2v] generate_video start", flush=True)
     if image is None:
         raise gr.Error("Upload a starting image first.")
     prompt = (prompt or "").strip() or "natural smooth motion, cinematic"
