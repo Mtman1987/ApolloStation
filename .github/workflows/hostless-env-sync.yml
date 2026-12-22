@@ -151,6 +151,12 @@ jobs:
           # Stellar worker chain (Node 2): env-sync must be able to restore
           # the whole chain on its own, not only via fast-deploy. Same names
           # as hostless-node2-fast-deploy.yml; empty secrets are skipped.
+          # Same credential on both nodes (HearMeOut pattern): Node 1
+          # validates the worker token + enables Stellar Chat, Node 2
+          # runs the worker. Without this the worker defers forever and
+          # DM jobs queue with nobody to run them (2026-12-21 Hello).
+          APOLLO_RUNTIME_NODE1_STELLAR_WORKER_CREDENTIAL: ${{ secrets.STELLAR_WORKER_CREDENTIAL }}
+          APOLLO_RUNTIME_NODE1_SPMT_STELLAR_CHAT_ENABLED: "1"
           APOLLO_RUNTIME_NODE2_STELLAR_WORKER_CREDENTIAL: ${{ secrets.STELLAR_WORKER_CREDENTIAL }}
           APOLLO_RUNTIME_NODE2_VENICE_API_KEY: ${{ secrets.VENICE_API_KEY }}
           APOLLO_RUNTIME_NODE2_OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}

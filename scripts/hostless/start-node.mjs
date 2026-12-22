@@ -523,7 +523,10 @@ if (role === "node2" && stellarCredential && hasHostedChatProvider) {
   console.info("[stellar-core] Hosted worker configured: Venice-first with provider-chain fallback.");
   console.info("[stellar-core] Hosted AI worker enabled on Node 2; provider failover is active.");
 } else if (role === "node2") {
-  console.warn("[stellar-core] Hosted AI worker deferred: requires STELLAR_WORKER_CREDENTIAL and at least one hosted provider API key.");
+  // Booleans/names only, never values: which half is missing decides the fix.
+  const providerNames = ["VENICE_API_KEY","GEMINI_API_KEY","OPENAI_API_KEY","TOGETHER_API_KEY","GROQ_API_KEY","OPENROUTER_API_KEY","CLOUDFLARE_API_TOKEN"]
+    .filter((name) => process.env[name]?.trim());
+  console.warn(`[stellar-core] Hosted AI worker deferred: credentialPresent=${Boolean(stellarCredential)} providerKeysPresent=${providerNames.join(",") || "none"}`);
 }
 const services = ({ node1, node2 })[role];
 if (!services) throw new Error("APOLLO_NODE_ROLE must be node1 or node2");
