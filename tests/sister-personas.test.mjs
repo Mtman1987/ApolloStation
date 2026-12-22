@@ -126,4 +126,8 @@ test("sisters: seeded static lore rides both surfaces, no autonomous events", ()
   }
   const stella = sisterInstructions("Stella", "private");
   assert.match(stella, /Stella owes Athena one \(1\) dramatic entrance/);
+  // Reversed-names regression (MT 2026-12-22): identity line names the
+  // answering sister and explicitly not her sister, both ways.
+  assert.match(sisterInstructions("Stella", "private"), /you are Stella, not Athena/);
+  assert.match(sisterInstructions("Athena", "private"), /you are Athena, not Stella/);
 });

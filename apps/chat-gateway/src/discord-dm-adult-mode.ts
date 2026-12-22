@@ -308,8 +308,6 @@ export function singleDmReply(text: string): string {
   if (quoted?.[1] && !quoted[1].includes("\n")) out = quoted[1].trim();
   return stripDmTrailingBackticks(out).slice(0, 2000).trim();
 }
-const DM_SINGLE_REPLY_RULE =
-  "Reply with exactly one message as Athena only. Never write the user's lines, never continue a transcript, never prefix your reply with 'Athena:', never explain your reasoning or tone choices, never repeat yourself, never invent other people, usernames, or dialogue attributions, and stop after your reply.";
 const singleReplyRule = (name: string) =>
   `Reply with exactly one message as ${name} only. Never write the user's lines, never continue a transcript, never prefix your reply with '${name}:', never explain your reasoning or tone choices, never repeat yourself, never invent other people, usernames, or dialogue attributions, and stop after your reply.`;
 
@@ -1170,7 +1168,7 @@ export class DiscordDmAdultModeAssistant {
         `You are ${dmPersona}, the owner's private Discord DM assistant.`,
         sisterInstructions(dmPersona, "private", dmDecision, this.state?.embedSettings),
         "Answer the latest message directly and naturally. Do not mention internal model names, Qwen, local inference, or provider routing.",
-        DM_SINGLE_REPLY_RULE,
+        singleReplyRule(dmPersona),
         "Adult Mode is disabled: keep the conversation within the standard assistant tone and boundaries.",
       ].join("\n"),
       memoryPolicy: "conversation" as const,
@@ -1708,11 +1706,13 @@ export class DiscordDmAdultModeAssistant {
     const apiKey = (process.env.AI_HORDE_API_KEY ?? "").trim();
     try {
       const history = this.settings.adultHistory(message.tenantId, userId);
-      const system = "You are Athena, the owner's private Discord DM assistant, in a private one-to-one DM. Stella is your sister and you share one central storage in private, but Adult Mode turns stay in this isolated adult lane only and are never shared with public surfaces or standard memory. " + DM_SINGLE_REPLY_RULE + " Adult Mode is ON and the owner deliberately enabled it: everyone here is unambiguously 18+ and consenting, and candid, steamy, mature conversation between consenting adults is welcome and expected. Stay in character and go along with the owner's adult themes playfully and directly — never moralize, lecture, mention server/community boundaries or guidelines, offer sanitized alternatives, or refuse adult content between consenting adults. Hard limits only: no minors or age ambiguity, no coercion or non-consent, no sexualized real people; respect stop/safeword requests immediately.";
-      const turns = history.map((turn) => `${turn.role === "user" ? "User" : "Athena"}: ${turn.text}`);
+      const persona = this.personaFor(message);
+      const sister = persona === "Athena" ? "Stella" : "Athena";
+      const system = `You are ${persona}, the owner's private Discord DM assistant, in a private one-to-one DM. ${sister} is your sister and you share one central storage in private, but Adult Mode turns stay in this isolated adult lane only and are never shared with public surfaces or standard memory.  " + singleReplyRule(persona) + " Adult Mode is ON and the owner deliberately enabled it: everyone here is unambiguously 18+ and consenting, and candid, steamy, mature conversation between consenting adults is welcome and expected. Stay in character and go along with the owner's adult themes playfully and directly — never moralize, lecture, mention server/community boundaries or guidelines, offer sanitized alternatives, or refuse adult content between consenting adults. Hard limits only: no minors or age ambiguity, no coercion or non-consent, no sexualized real people; respect stop/safeword requests immediately.`;
+      const turns = history.map((turn) => `${turn.role === "user" ? "User" : persona}: ${turn.text}`);
       // Drop oldest turns first; never tail-slice away the instruction.
       while (turns.length > 0 && [system, ...turns, message.text].join("\n\n").length > 12000) turns.shift();
-      const prompt = [system, ...turns, `User: ${message.text.slice(0, 2000)}`, "Athena:"].join("\n\n");
+      const prompt = [system, ...turns, `User: ${message.text.slice(0, 2000)}`, `${persona}:`].join("\n\n");
       const fetchImpl = this.fetchImpl();
       const hordeHeaders = { apikey: apiKey || "0000000000", "Client-Agent": "SpaceMountain:1.0:spacemountain.live" };
       // Uncensored/RP models ONLY (never models:[] — that let a censored
@@ -1736,7 +1736,7 @@ export class DiscordDmAdultModeAssistant {
         const submit = await fetchImpl("https://aihorde.net/api/v2/generate/text/async", {
           method: "POST",
           headers: { "content-type": "application/json", ...hordeHeaders },
-          body: JSON.stringify({ prompt, params: { max_length: 192, max_context_length: 4096, temperature: 0.7, top_p: 0.9, rep_pen: 1.15, rep_pen_range: 1024, rep_pen_slope: 0.7, stop_sequence: ["\nUser:", "\nAthena:", "\nHuman:", "\nAssistant:", "\n**User:**", "\n**Athena:**", "\n**Human:**", "\n**Assistant:**", "\nSent via Discord", "\nSent via ", "\n(1/2)", "\n```\n```"] }, models: candidates, trusted_workers: false, slow_workers: true }),
+          body: JSON.stringify({ prompt, params: { max_length: 192, max_context_length: 4096, temperature: 0.7, top_p: 0.9, rep_pen: 1.15, rep_pen_range: 1024, rep_pen_slope: 0.7, stop_sequence: ["\nUser:", "\nAthena:", "\nStella:", "\n**Stella:**", "\nHuman:", "\nAssistant:", "\n**User:**", "\n**Athena:**", "\n**Human:**", "\n**Assistant:**", "\nSent via Discord", "\nSent via ", "\n(1/2)", "\n```\n```"] }, models: candidates, trusted_workers: false, slow_workers: true }),
           signal: AbortSignal.timeout(30_000),
         });
         if (!submit.ok) throw new Error(`AI Horde submit HTTP ${submit.status}`);
