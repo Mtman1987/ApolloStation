@@ -63,30 +63,38 @@ interface EffectDial {
   xSpeed: string;
   ySpeed: string;
   blur: number;
-  /** Post-displacement color motion (hue/brightness breathing). */
+  /** Post-displacement breathing (brightness/saturation only, never hue). */
   grade: string;
 }
 
+// Dials tightened 2026-12-22 after the Bailey example: the first
+// ember pass at ±16px plus a hue grade produced red/green
+// chromatic ghosting, doubled edges, and red-looking eyes. Every
+// effect now stays within ±8px, maps are forced true grayscale
+// (format=gray in serverGifFilter, so chroma subsampling in the
+// gradient source cannot leak color into the displacement), and
+// breathing is brightness/saturation only — hue shifting is what
+// turned eyes red, so it is gone entirely.
 const EFFECT_DIALS: Record<ServerGifEffect, EffectDial> = {
-  // Gentle living-photo wobble: small shifts, slow maps.
+  // Gentle living-photo wobble: ±6px, slow maps.
   sway: {
-    lo: "0x74", hi: "0x8c", xSpeed: "0.02", ySpeed: "0.015", blur: 18,
-    grade: "hue=h='5*sin(2*PI*t/3)':s=1.03,eq=brightness='0.02*sin(2*PI*t/3)':eval=frame",
+    lo: "0x7a", hi: "0x86", xSpeed: "0.02", ySpeed: "0.015", blur: 18,
+    grade: "eq=brightness='0.015*sin(2*PI*t/3)':saturation=1.02:eval=frame",
   },
-  // Water: stronger horizontal displacement, faster maps.
+  // Water: the strongest dial, still capped at ±8px.
   ripple: {
-    lo: "0x68", hi: "0x98", xSpeed: "0.05", ySpeed: "0.03", blur: 12,
-    grade: "hue=h='4*sin(2*PI*t/3)':s=1.05,eq=brightness='0.03*sin(2*PI*t/1.5)':eval=frame",
+    lo: "0x78", hi: "0x88", xSpeed: "0.05", ySpeed: "0.03", blur: 12,
+    grade: "eq=brightness='0.02*sin(2*PI*t/1.5)':saturation=1.03:eval=frame",
   },
-  // Firelight: warm breathing on top of the wobble.
+  // Firelight: ±8px with warm brightness breathing, no hue.
   ember: {
-    lo: "0x70", hi: "0x90", xSpeed: "0.03", ySpeed: "0.04", blur: 14,
-    grade: "hue=h='-6+6*sin(2*PI*t/1.5)':s=1.08,eq=brightness='0.04*sin(2*PI*t/1.5)':eval=frame",
+    lo: "0x78", hi: "0x88", xSpeed: "0.03", ySpeed: "0.04", blur: 14,
+    grade: "eq=brightness='0.03*sin(2*PI*t/1.5)':saturation=1.04:eval=frame",
   },
-  // Magic/neon: hue drifts further, saturation pulses.
+  // Magic/neon: ±7px, saturation pulse instead of hue drift.
   sparkle: {
-    lo: "0x72", hi: "0x8e", xSpeed: "0.025", ySpeed: "0.02", blur: 16,
-    grade: "hue=h='14*sin(2*PI*t/3)':s='1.05+0.08*sin(2*PI*t/1.5)',eq=brightness='0.03*sin(2*PI*t/1.5)':eval=frame",
+    lo: "0x79", hi: "0x87", xSpeed: "0.025", ySpeed: "0.02", blur: 16,
+    grade: "eq=brightness='0.02*sin(2*PI*t/1.5)':saturation='1.03+0.04*sin(2*PI*t/1.5)':eval=frame",
   },
 };
 
@@ -111,8 +119,8 @@ export function serverGifFilter(width: number, height: number, effect: ServerGif
   const dial = EFFECT_DIALS[effect];
   return [
     `[0:v]scale=${width}:${height}:flags=lanczos,fps=${SERVER_GIF_FPS}[base]`,
-    `[1:v]gblur=sigma=${dial.blur}[xmap]`,
-    `[2:v]gblur=sigma=${dial.blur}[ymap]`,
+    `[1:v]format=gray,gblur=sigma=${dial.blur}[xmap]`,
+    `[2:v]format=gray,gblur=sigma=${dial.blur}[ymap]`,
     `[base][xmap][ymap]displace=edge=mirror,${dial.grade},split[s0][s1]`,
     `[s0]palettegen=max_colors=${SERVER_GIF_MAX_COLORS}[p]`,
     `[s1][p]paletteuse=dither=bayer:bayer_scale=5`,
