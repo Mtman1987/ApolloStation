@@ -27,43 +27,49 @@ jobs:
               sys.exit(1)
           from huggingface_hub import HfApi
           api = HfApi(token=token)
-          me = api.whoami()
+          try:
+              me = api.whoami()
+          except Exception as e:
+              print(f"::error::hf-wan whoami-failed {type(e).__name__}: {str(e)[:400]}"); sys.exit(1)
           user = me.get("name") or me.get("fullname") or "?"
-          print(f"HF whoami: 200 user={user} type={me.get('type')}")
+          print(f"::notice::hf-wan whoami=200 user={user} type={me.get('type')}")
           i2v = f"{user}/spacemountain-wan-i2v"
           animate = f"{user}/spacemountain-wan-animate"
           # I2V Space (private, Gradio, ZeroGPU)
           try:
               api.create_repo(i2v, repo_type="space", space_sdk="gradio", private=True, exist_ok=True)
-              print(f"space ready: {i2v} (private)")
+              print(f"::notice::hf-wan i2v-space-ready={i2v} private=true")
           except Exception as e:
-              print(f"create {i2v} failed: {type(e).__name__}: {e}"); sys.exit(1)
+              print(f"::error::hf-wan create-i2v-failed {type(e).__name__}: {str(e)[:400]}"); sys.exit(1)
           for name in ["app.py", "requirements.txt", "README.md"]:
-              api.upload_file(path_or_fileobj=f"hf-wan-space/i2v-space/{name}",
-                              path_in_repo=name, repo_id=i2v, repo_type="space")
-              print(f"uploaded {name}")
+              try:
+                  api.upload_file(path_or_fileobj=f"hf-wan-space/i2v-space/{name}",
+                                  path_in_repo=name, repo_id=i2v, repo_type="space")
+              except Exception as e:
+                  print(f"::error::hf-wan upload-failed {name} {type(e).__name__}: {str(e)[:400]}"); sys.exit(1)
+              print(f"::notice::hf-wan uploaded={name}")
           try:
               api.request_space_hardware(i2v, hardware="zero-a10g")
-              print("i2v hardware: zero-a10g requested")
+              print("::notice::hf-wan i2v-hardware=zero-a10g")
           except Exception as e:
-              print(f"i2v hardware request note: {type(e).__name__}: {e}")
+              print(f"::error::hf-wan i2v-hardware-failed {type(e).__name__}: {str(e)[:400]}")
           # Animate Space: duplicate the proven ZeroGPU Space, private.
           try:
               api.duplicate_space("alexnasa/Wan2.2-Animate-ZEROGPU", to_id=animate,
                                   private=True, hardware="zero-a10g")
-              print(f"space duplicated: {animate} (private, zero-a10g)")
+              print(f"::notice::hf-wan animate-duplicated={animate} private=true hardware=zero-a10g")
           except Exception as e:
               msg = str(e)
               if "already" in msg.lower() or "exists" in msg.lower() or "409" in msg:
-                  print(f"animate space already exists: {animate}")
+                  print(f"::notice::hf-wan animate-exists={animate}")
               else:
-                  print(f"duplicate animate failed: {type(e).__name__}: {e}")
+                  print(f"::error::hf-wan duplicate-animate-failed {type(e).__name__}: {str(e)[:400]}")
                   print("Fallback: duplicate alexnasa/Wan2.2-Animate-ZEROGPU manually as private ZeroGPU")
           for sid in (i2v, animate):
               try:
                   info = api.space_info(sid)
-                  print(f"{sid}: private={info.private} sdk={info.sdk} hardware={getattr(info,'runtime',None)}")
+                  print(f"::notice::hf-wan space-info {sid} private={info.private} sdk={info.sdk} runtime={getattr(info,'runtime',None)}")
               except Exception as e:
-                  print(f"{sid}: info failed {type(e).__name__}")
+                  print(f"::error::hf-wan space-info-failed {sid} {type(e).__name__}: {str(e)[:300]}")
           print("Next: run hostless-env-sync so Node 2 gets HF_TOKEN + private Space ids")
           PY
