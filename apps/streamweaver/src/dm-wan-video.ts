@@ -303,7 +303,7 @@ function buildData(params: GradioParam[], fields: Record<string, FieldValue>): u
   });
 }
 
-interface SseOutcome { data?: unknown; error?: string }
+interface SseOutcome { data?: unknown; error?: string; ended?: boolean }
 
 async function readSse(
   response: Response, space: string,
@@ -352,17 +352,77 @@ async function readSse(
       }
     }
   } finally { await reader.cancel().catch(() => undefined); }
-  return { error: "the Space queue stream ended before the clip finished" };
+  return { ended: true };
 }
 
 /** Join the Space queue (modern call API, legacy queue fallback) and
  *  wait on its SSE stream for the result payload. */
+/**
+ * Read a queue SSE stream with resume: ZeroGPU/Gradio streams drop
+ * mid-job (proxy idle timeouts, Space restarts — MT hit "queue stream
+ * ended before the clip finished" on Animate while the Space stayed
+ * RUNNING). A clean end or a transient fetch failure reconnects to the
+ * SAME event/session until the deadline instead of failing the job;
+ * only a Space-reported error, quota, or the deadline ends it.
+ */
+async function readSseResumable(
+  openStream: () => Promise<Response>, space: string,
+  deadlineMs: number, fetchImpl: typeof fetch,
+  onStatus?: (status: WanQueueStatus) => void,
+): Promise<unknown> {
+  void fetchImpl;
+  let reconnects = 0;
+  for (;;) {
+    let outcome: SseOutcome | undefined;
+    try {
+      const stream = await openStream();
+      if (!stream.ok) {
+        const detail = await stream.text().catch(() => "");
+        // 404/410 on reconnect usually means the event already
+        // completed and was reaped — but we never saw the result, so
+        // surface it honestly after a couple of tries.
+        if ((stream.status === 404 || stream.status === 410) && reconnects >= 2) {
+          throw spaceError(space, detail || "queue event expired before the result was read", stream.status);
+        }
+        if (stream.status === 402 || stream.status === 429) throw spaceError(space, detail, stream.status);
+        outcome = { ended: true };
+      } else {
+        outcome = await readSse(stream, space, onStatus);
+      }
+    } catch (error) {
+      if (error instanceof WanVideoError) throw error;
+      if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
+        if (Date.now() >= deadlineMs) {
+          throw new WanVideoError("timeout",
+            `the Wan Space (${space}) didn't finish in time — the job may still be queued there, but no result came back; quota may have been spent`);
+        }
+        outcome = { ended: true };
+      } else {
+        outcome = { ended: true };
+        console.info(`[dm-wan] stream drop space=${space} reconnect=${reconnects + 1}: ${
+          error instanceof Error ? error.message.slice(0, 160) : "unknown"}`);
+      }
+    }
+    if (outcome && !outcome.ended) {
+      if (outcome.error) throw spaceError(space, outcome.error);
+      return outcome.data;
+    }
+    reconnects += 1;
+    if (Date.now() >= deadlineMs || reconnects > 40) {
+      throw spaceError(space,
+        "the Space queue stream ended before the clip finished and reconnecting didn't recover it — the Space may have restarted; try again");
+    }
+    console.info(`[dm-wan] stream ended space=${space}, resuming (reconnect ${reconnects})`);
+    await new Promise((resolve) => setTimeout(resolve, Math.min(15_000, 2_000 * reconnects)));
+  }
+}
+
 async function callSpace(
   base: string, space: string, apiName: string, data: unknown[],
   headers: Record<string, string>, fetchImpl: typeof fetch,
   timeoutMs: number, onStatus?: (status: WanQueueStatus) => void,
 ): Promise<unknown> {
-  const deadline = AbortSignal.timeout(timeoutMs);
+  const deadlineMs = Date.now() + timeoutMs;
   const timedOut = (error: unknown): WanVideoError =>
     error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")
       ? new WanVideoError("timeout",
@@ -380,18 +440,12 @@ async function callSpace(
   if (join.ok) {
     const body = await join.json().catch(() => ({})) as { event_id?: string } | null;
     if (!body?.event_id) throw spaceError(space, "queue join returned no event id");
-    const stream = await fetchImpl(
-      `${base}/gradio_api/call/${apiName}/${encodeURIComponent(body.event_id)}`,
-      { headers: { ...headers, accept: "text/event-stream" }, signal: deadline },
-    ).catch((error: unknown) => { throw timedOut(error); });
-    if (!stream.ok) {
-      throw spaceError(space, await stream.text().catch(() => ""), stream.status);
-    }
-    const outcome = await readSse(stream, space, onStatus).catch((error: unknown) => {
-      throw error instanceof WanVideoError ? error : timedOut(error);
-    });
-    if (outcome.error) throw spaceError(space, outcome.error);
-    return outcome.data;
+    return readSseResumable(
+      () => fetchImpl(
+        `${base}/gradio_api/call/${apiName}/${encodeURIComponent(body.event_id!)}`,
+        { headers: { ...headers, accept: "text/event-stream" },
+          signal: AbortSignal.timeout(Math.max(30_000, deadlineMs - Date.now())) }),
+      space, deadlineMs, fetchImpl, onStatus);
   }
   if (join.status !== 404 && join.status !== 405) {
     throw spaceError(space, await join.text().catch(() => ""), join.status);
@@ -408,16 +462,12 @@ async function callSpace(
   if (!legacy.ok) {
     throw spaceError(space, await legacy.text().catch(() => ""), legacy.status);
   }
-  const stream = await fetchImpl(
-    `${base}/gradio_api/queue/data?session_hash=${sessionHash}`,
-    { headers: { ...headers, accept: "text/event-stream" }, signal: deadline },
-  ).catch((error: unknown) => { throw timedOut(error); });
-  if (!stream.ok) throw spaceError(space, await stream.text().catch(() => ""), stream.status);
-  const outcome = await readSse(stream, space, onStatus).catch((error: unknown) => {
-    throw error instanceof WanVideoError ? error : timedOut(error);
-  });
-  if (outcome.error) throw spaceError(space, outcome.error);
-  return outcome.data;
+  return readSseResumable(
+    () => fetchImpl(
+      `${base}/gradio_api/queue/data?session_hash=${sessionHash}`,
+      { headers: { ...headers, accept: "text/event-stream" },
+        signal: AbortSignal.timeout(Math.max(30_000, deadlineMs - Date.now())) }),
+    space, deadlineMs, fetchImpl, onStatus);
 }
 
 /** First video file reference in a Gradio output payload (recursive:
