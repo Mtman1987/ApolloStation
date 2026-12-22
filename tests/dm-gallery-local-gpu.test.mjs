@@ -334,3 +334,15 @@ test("discordRest honors full retry_after and surfaces bucket/scope", async () =
   assert.equal(limited.bucket, "bucket-y");
   assert.equal(limited.scope, "global");
 });
+
+test("worker preflight, heartbeat, dead-link stop, 8GB preset (MT node2/worker check)", () => {
+  assert.match(LOCAL_GPU_TEST_JS, /preflightWorker/);
+  assert.match(LOCAL_GPU_TEST_JS, /WanPipeline\.checkAvailability/);
+  assert.match(LOCAL_GPU_TEST_JS, /was NOT claimed or lost/);
+  assert.match(LOCAL_GPU_TEST_JS, /\/api\/local-gpu\/heartbeat/);
+  assert.match(LOCAL_GPU_TEST_JS, /worker link was rejected/);
+  assert.match(LOCAL_GPU_TEST_HTML, /value="672x384" selected/);
+  // log lives in the worker section, visible in auto mode (not inside .manual)
+  const workerSection = LOCAL_GPU_TEST_HTML.split("Local GPU worker")[1] ?? "";
+  assert.match(workerSection, /id="log"/);
+});

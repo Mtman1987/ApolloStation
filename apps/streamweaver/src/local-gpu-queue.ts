@@ -21,6 +21,7 @@ import { archiveDmGalleryItem, dmGalleryUrl } from "./dm-image-gallery.js";
 export const LOCAL_GPU_CLAIM_PATH = "/api/local-gpu/claim";
 export const LOCAL_GPU_COMPLETE_PATH = "/api/local-gpu/complete";
 export const LOCAL_GPU_FAIL_PATH = "/api/local-gpu/fail";
+export const LOCAL_GPU_HEARTBEAT_PATH = "/api/local-gpu/heartbeat";
 const TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_CLIP_BYTES = Math.floor(19.5 * 1024 * 1024);
 const CLAIM_STALE_MS = 30 * 60_000;
@@ -142,7 +143,7 @@ export class LocalGpuQueueWeb {
   constructor(private readonly options: LocalGpuQueueWebOptions = {}) {}
 
   async handle(request: IncomingMessage, response: ServerResponse, url: URL): Promise<boolean> {
-    if (![LOCAL_GPU_CLAIM_PATH, LOCAL_GPU_COMPLETE_PATH, LOCAL_GPU_FAIL_PATH].includes(url.pathname)) {
+    if (![LOCAL_GPU_CLAIM_PATH, LOCAL_GPU_COMPLETE_PATH, LOCAL_GPU_FAIL_PATH, LOCAL_GPU_HEARTBEAT_PATH].includes(url.pathname)) {
       return false;
     }
     const env = this.options.env ?? process.env;
@@ -158,6 +159,20 @@ export class LocalGpuQueueWeb {
     if (!store) return sendJson(response, 503, { error: "dev-store unavailable" });
     const fetchImpl = this.options.fetchImpl ?? fetch;
     try {
+      if (url.pathname === LOCAL_GPU_HEARTBEAT_PATH) {
+        // Render-time heartbeat (MT 2026-12-22): a long render must not
+        // look offline to !vid routing. Never claims a job.
+        for await (const chunk of request) { void chunk; }
+        const state = await loadPrivateDmState(store, "private");
+        const nowMs = Date.now();
+        if (nowMs - (state.localWorkerSeenAt ?? 0) >= HEARTBEAT_WRITE_MS) {
+          await savePrivateDmStatePatch(store, { localWorkerSeenAt: nowMs }, "private")
+            .catch(() => undefined);
+        }
+        const queued = (state.localJobs ?? [])
+          .filter((entry) => entry.channelId === payload.c && entry.status === "queued").length;
+        return sendJson(response, 200, { ok: true, queued });
+      }
       if (url.pathname === LOCAL_GPU_CLAIM_PATH) {
         for await (const chunk of request) { void chunk; }
         const state = await loadPrivateDmState(store, "private");
@@ -176,7 +191,9 @@ export class LocalGpuQueueWeb {
             await savePrivateDmStatePatch(store, { localWorkerSeenAt: nowMs }, "private")
               .catch(() => undefined);
           }
-          return sendJson(response, 200, { job: null });
+          const queued = (state.localJobs ?? [])
+            .filter((entry) => entry.channelId === payload.c && entry.status === "queued").length;
+          return sendJson(response, 200, { job: null, queued });
         }
         const jobs = (state.localJobs ?? []).map((entry) =>
           entry.id === job.id ? { ...entry, status: "claimed" as const, claimedAt: nowMs } : entry);
