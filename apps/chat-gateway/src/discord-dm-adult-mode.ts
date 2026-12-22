@@ -519,13 +519,17 @@ export class DiscordDmAdultModeAssistant {
   /**
    * Post one message (embed and/or single attachment). Public surface
    * goes through the Stella persona webhook when available; private
-   * DMs post as the bot with a reply reference. Returns the posted
+   * DMs post as the bot with a reply reference, unless the caller asks
+   * for a plain follow-up directly below the previous message (voice
+   * notes — MT 2026-12-22: a second reply reference adds the quoted
+   * message header and the gap he doesn't want). Returns the posted
    * message id + first attachment URL.
    */
   private async postMessage(
     message: DmMessage,
     payload: Record<string, unknown>,
     file?: { bytes: Buffer; contentType: string; filename: string },
+    options?: { reply?: boolean },
   ): Promise<{ id: string; url?: string; attachmentId?: string; status: number }> {
     const token = this.botToken();
     const send = async (url: string, body: Record<string, unknown>, auth: boolean) => {
@@ -576,7 +580,7 @@ export class DiscordDmAdultModeAssistant {
     const response = await send(
       `https://discord.com/api/v10/channels/${message.channelId}/messages`,
       { ...payload,
-        ...(this.isPublic() ? {} : { message_reference: { message_id: message.messageId, fail_if_not_exists: false } }) },
+        ...(this.isPublic() || options?.reply === false ? {} : { message_reference: { message_id: message.messageId, fail_if_not_exists: false } }) },
       true);
     return parse(response);
   }
@@ -682,7 +686,7 @@ export class DiscordDmAdultModeAssistant {
           duration_secs: meta?.durationSecs ?? Math.max(1, voiceText.length / 14),
           waveform: meta?.waveform ?? syntheticWaveform() }],
         allowed_mentions: { parse: [] },
-      }, { bytes: clip.bytes, contentType: "audio/ogg", filename: "voice-message.ogg" })
+      }, { bytes: clip.bytes, contentType: "audio/ogg", filename: "voice-message.ogg" }, { reply: false })
         .catch(() => undefined);
       if (posted?.id) return posted.id;
       console.error(`[discord-dm] voice-message post failed status=${posted?.status ?? "?"}; falling back to audio attachment`);
@@ -691,7 +695,7 @@ export class DiscordDmAdultModeAssistant {
     const posted = await this.postMessage(message, {
       attachments: [{ id: 0, filename: `voice-reply.${extension}` }],
       allowed_mentions: { parse: [] },
-    }, { bytes: clip.bytes, contentType: clip.contentType, filename: `voice-reply.${extension}` })
+    }, { bytes: clip.bytes, contentType: clip.contentType, filename: `voice-reply.${extension}` }, { reply: false })
       .catch(() => undefined);
     return posted?.id || undefined;
   }

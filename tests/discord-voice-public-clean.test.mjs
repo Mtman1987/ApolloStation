@@ -140,6 +140,23 @@ test("public: webhook impersonates Stella, prompt in footer, user msg deleted, s
   } finally { await f.close(); }
 });
 
+test("private: embed replies, voice note is plain follow-up (no reply reference)", async () => {
+  const f = await fixture({ scope: "private",
+    seed: { [PRIVATE_DM_STATE_KEY]: { gifEnabled: false, voiceEnabled: true } } });
+  try {
+    await f.assistant.handle({ ...guildMsg("hello Athena"), guildId: undefined,
+      channelId: DM_CHANNEL, providerUserId: "767875979561009173" });
+    const embedPost = f.calls.find((c) => c.body?.embeds);
+    assert.ok(embedPost, "embed posted");
+    assert.equal(embedPost.body.message_reference.message_id, "666666666666666666");
+    const voicePost = f.calls.find((c) => c.form
+      && String(c.form.get("payload_json")).includes('"flags":8192'));
+    assert.ok(voicePost, "true voice-message post");
+    assert.ok(!String(voicePost.form.get("payload_json")).includes("message_reference"),
+      "voice note must not be a Discord reply (MT 2026-12-22)");
+  } finally { await f.close(); }
+});
+
 test("public voice OFF: no voice note; private adult ON: voice never synthesized (isolation)", async () => {
   const pub = await fixture();
   try {
