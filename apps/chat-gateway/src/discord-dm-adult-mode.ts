@@ -36,19 +36,31 @@ const MT_DM_CHANNEL_ID = "1416041303707353119";
 const MT_DISCORD_USER_ID = "767875979561009173";
 const MAX_VIDEO_BYTES = 25 * 1024 * 1024;
 const MAX_DOWNLOAD_BYTES = MAX_VIDEO_BYTES; // streamed to a temp file, never buffered in heap
-const MAX_GIF_BYTES = 8 * 1024 * 1024;
 /**
- * Embed-GIF size ladder (MT 2026-12-21: GIF too large, keep quality,
- * shave not far): rung 1 is the exact current recipe (480px, 12fps,
- * palette128, bayer5, first 10s); only on >8MiB (or Discord 413)
- * shave colors, then width, with 384/10/80 as the last resort.
- * Never raise fps above the current 12.
+ * Discord's default per-file upload limit is 20 MiB for users, bots,
+ * webhooks and interaction responses (docs.discord.com/developers/
+ * reference, Uploading Files; raised from 10 MiB in the Sep 2026
+ * changelog). Our old 8 MiB cap was the pre-2023 limit and rejected
+ * every rung of MT's clip (480px rung = 19,937,427 bytes, smallest
+ * rung = 10,009,963 bytes — Node 2 logs 2026-12-22T02:34Z) before
+ * Discord ever saw it. Cap at 19.5 MiB: under the 20 MiB limit with
+ * multipart margin, quality rung 1 (480/12/128) accepted as-is.
+ */
+export const MAX_GIF_BYTES = Math.floor(19.5 * 1024 * 1024);
+/**
+ * Embed-GIF size ladder (MT 2026-12-21: keep quality, shave not far):
+ * rung 1 is the exact current recipe (480px, 12fps, palette128,
+ * bayer5, first 10s); only when a rung exceeds MAX_GIF_BYTES (or
+ * Discord answers 413) shave colors, then width/fps, down to
+ * 256/8/64 as the last resort. Never raise fps above the current 12.
  */
 export const DM_GIF_LADDER = [
   { width: 480, fps: 12, durationSec: 10, maxColors: 128 },
   { width: 480, fps: 12, durationSec: 10, maxColors: 96 },
   { width: 432, fps: 12, durationSec: 10, maxColors: 96 },
   { width: 384, fps: 10, durationSec: 10, maxColors: 80 },
+  { width: 320, fps: 10, durationSec: 10, maxColors: 64 },
+  { width: 256, fps: 8, durationSec: 10, maxColors: 64 },
 ] as const;
 export type DmGifRung = (typeof DM_GIF_LADDER)[number];
 /** GIF logical-screen dimensions from the header, no decoder needed. */
@@ -1056,11 +1068,10 @@ export class DiscordDmAdultModeAssistant {
       const isGif = isGifAttachment(attachment);
       let needsConvert = isVideoAttachment(attachment) && !isGif;
       if (isGif && !needsConvert) {
-        // Direct GIF: keep as-is only when it already fits the slot
-        // (~480px wide, <=8MiB); bigger/wider goes through the ladder.
-        const head = await readFile(inputPath).then((b) => b.subarray(0, 10)).catch(() => undefined);
-        const dims = head ? gifDimensions(head) : undefined;
-        needsConvert = inputStat.size > MAX_GIF_BYTES || (dims?.width ?? 0) > DM_GIF_LADDER[0].width;
+        // Direct GIF: keep as-is whenever it fits Discord's limit —
+        // re-encoding a fitting GIF only loses quality. Only an
+        // over-limit GIF goes through the ladder.
+        needsConvert = inputStat.size > MAX_GIF_BYTES;
       }
       let response: Response | undefined;
       if (!needsConvert) {
@@ -1228,19 +1239,21 @@ export class DiscordDmAdultModeAssistant {
       execFile(binary, [
         "-hide_banner", "-loglevel", "error", "-threads", "1", "-y",
         "-t", String(rung.durationSec), "-i", inputPath, "-vf", filter, "-loop", "0", outputPath,
-      ], { timeout: 120_000, maxBuffer: 1024 * 1024 }, (error) => resolve(!error));
+      ], { timeout: 120_000, maxBuffer: 1024 * 1024 }, (error) => {
+        if (error) console.error(`[discord-dm] GIF convert failed at ${rung.width}px/${rung.fps}fps/${rung.maxColors}c:`, error.message);
+        resolve(!error);
+      });
     });
   }
 
   /**
    * Generated-GIF posting/gallery: same ladder until it fits the slot.
-   * Returns the original bytes when already small/narrow or when no
+   * Returns the original bytes when already within the limit or when no
    * ffmpeg is available and it fits anyway; undefined when too large
    * and unshrinkable.
    */
   private async shrinkGifBytes(bytes: Buffer): Promise<Buffer | undefined> {
-    const dims = gifDimensions(bytes);
-    if (bytes.length <= MAX_GIF_BYTES && (dims?.width ?? 0) <= DM_GIF_LADDER[0].width) return bytes;
+    if (bytes.length <= MAX_GIF_BYTES) return bytes;
     const directory = await mkdtemp(join(tmpdir(), "apollo-dm-gif-shrink-"));
     try {
       const inputPath = join(directory, "input.gif");

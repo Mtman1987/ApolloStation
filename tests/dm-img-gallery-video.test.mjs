@@ -497,15 +497,20 @@ test("video/GIF attachment converts+saves only, even Adult ON, no AI call", asyn
   }
 });
 
-// GIF too large (MT 2026-12-21, keep quality, shave not far): exact
-// current recipe first (480/12/palette128/bayer5/10s), then 480/12/96,
-// 432/12/96, 384/10/80 last — until it fits the 8MiB slot, for
-// video->GIF and oversized direct GIFs alike. Never above 12fps.
+// GIF too large (MT 2026-12-21): Discord's default bot upload limit is
+// 20 MiB, not the old 8 MiB cap that rejected every rung of MT's clip
+// (19,937,427 bytes at rung 1). Cap 19.5 MiB, exact current recipe
+// first (480/12/palette128/bayer5/10s), then shave stepwise to
+// 256/8/64 last. Never above 12fps.
 test("GIF size ladder shrinks video and oversized GIF until they fit", async () => {
-  const { DM_GIF_LADDER, gifDimensions } = await import(
+  const { DM_GIF_LADDER, MAX_GIF_BYTES, gifDimensions } = await import(
     "../apps/chat-gateway/dist/discord-dm-adult-mode.js");
+  assert.equal(MAX_GIF_BYTES, Math.floor(19.5 * 1024 * 1024),
+    "cap is 19.5 MiB, under Discord's 20 MiB bot limit");
+  assert.ok(MAX_GIF_BYTES > 19937427, "MT's 19.9MB rung-1 GIF now fits");
   assert.deepEqual(DM_GIF_LADDER.map((r) => [r.width, r.fps, r.maxColors, r.durationSec]),
-    [[480, 12, 128, 10], [480, 12, 96, 10], [432, 12, 96, 10], [384, 10, 80, 10]]);
+    [[480, 12, 128, 10], [480, 12, 96, 10], [432, 12, 96, 10], [384, 10, 80, 10],
+     [320, 10, 64, 10], [256, 8, 64, 10]]);
   const header = Buffer.alloc(10); header.write("GIF89a"); header.writeUInt16LE(1024, 6); header.writeUInt16LE(576, 8);
   assert.deepEqual(gifDimensions(header), { width: 1024, height: 576 });
 
@@ -513,7 +518,7 @@ test("GIF size ladder shrinks video and oversized GIF until they fit", async () 
   const { writeFile, chmod, readFile } = await import("node:fs/promises");
   const logPath = join(directory, "ffmpeg.log");
   const fakeFfmpeg = join(directory, "ffmpeg");
-  // Fake ffmpeg: both 480 rungs come out over the 8MiB slot, 432 fits.
+  // Fake ffmpeg: both 480 rungs come out over the 19.5MiB cap, 432 fits.
   await writeFile(fakeFfmpeg, `#!/usr/bin/env node
 const fs = require("node:fs");
 const args = process.argv.slice(2);
@@ -521,7 +526,7 @@ if (args[0] === "-version") { console.log("ffmpeg fake"); process.exit(0); }
 fs.appendFileSync(${JSON.stringify(logPath)}, args.join(" ") + "\\n");
 const vf = args[args.indexOf("-vf") + 1];
 const width = Number(/scale=(\\d+)/.exec(vf)[1]);
-const size = width > 432 ? 9 * 1024 * 1024 : 1024 * 1024;
+const size = width > 432 ? 21 * 1024 * 1024 : 1024 * 1024;
 const out = Buffer.alloc(size, 7); out.write("GIF89a"); out.writeUInt16LE(width, 6); out.writeUInt16LE(270, 8);
 fs.writeFileSync(args.at(-1), out);
 `);
@@ -529,7 +534,7 @@ fs.writeFileSync(args.at(-1), out);
 
   const store = fakeStore({ gifEnabled: false, adultMode: false });
   const uploads = [];
-  const bigGif = Buffer.concat([header, Buffer.alloc(9 * 1024 * 1024, 3)]);
+  const bigGif = Buffer.concat([header, Buffer.alloc(21 * 1024 * 1024, 3)]);
   const fetchImpl = async (url, init = {}) => {
     const href = String(url);
     if (href.includes("cdn.example/clip.mp4")) {
