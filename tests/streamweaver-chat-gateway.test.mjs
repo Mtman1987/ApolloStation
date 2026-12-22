@@ -182,3 +182,53 @@ test("persona replies strip a valid avatar gesture tag and publish one tenant-sc
     assert.deepEqual(await reconciler.runOnce("tenant-a"), { observed: 0, waiting: 0, sent: 0, deferred: 0, rejected: 0 });
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("cross-stream leave blacklists the channel until whoever set it lifts it", async () => {
+  const ownerActor = { providerUserId: "94371378", canonicalUserId: "owner-mt", username: "mtman1987", isBot: false, roles: ["member"] };
+  const streamerActor = { providerUserId: "s1", canonicalUserId: "streamer-1", username: "streamer1", isBot: false, roles: ["broadcaster", "member"] };
+  // Either the bot owner visiting, or that channel's streamer, may send it away.
+  assert.deepEqual(planStreamWeaverPersonaRoute(delivery("owner-leave", 0, "@athenabot87 leave", { actor: ownerActor }), config), { kind: "leave", by: "owner", userId: "owner-mt" });
+  assert.deepEqual(planStreamWeaverPersonaRoute(delivery("streamer-leave", 0, "!leave @athenabot87", { actor: streamerActor }), config), { kind: "leave", by: "streamer", userId: "streamer-1" });
+  assert.equal(planStreamWeaverPersonaRoute(delivery("reply-leave", 0, "leave", { actor: streamerActor, replyTo: { messageId: "m1", authorUsername: "athenabot87" } }), config).kind, "leave");
+  // Nobody else can, casual sentences do not, and home is never blacklisted.
+  assert.equal(planStreamWeaverPersonaRoute(delivery("viewer-leave", 0, "@athenabot87 leave"), config).kind, "ignored");
+  assert.equal(planStreamWeaverPersonaRoute(delivery("casual-leave", 0, "athena leave the door open", { actor: ownerActor }), config).kind, "ignored");
+  assert.equal(planStreamWeaverPersonaRoute(delivery("home-leave", 0, "@athenabot87 leave", { actor: ownerActor, channelId: "home-channel" }), config).kind, "ignored");
+  // Blacklisted: no summon by owner or streamer, no window interaction.
+  const blacklisted = { blacklistedBy: "streamer" };
+  assert.deepEqual(planStreamWeaverPersonaRoute(delivery("owner-summon-bl", 1, "@athenabot87 help", { actor: ownerActor }), config, at(30), blacklisted), { kind: "ignored", reason: "blacklisted" });
+  assert.deepEqual(planStreamWeaverPersonaRoute(delivery("viewer-bl", 1, "athena hello"), config, at(30), blacklisted), { kind: "ignored", reason: "blacklisted" });
+  // Only whoever set it lifts it: streamer-set is the streamer's call.
+  assert.deepEqual(planStreamWeaverPersonaRoute(delivery("owner-lift", 2, "@athenabot87 come back", { actor: ownerActor }), config, undefined, blacklisted), { kind: "ignored", reason: "blacklisted" });
+  assert.deepEqual(planStreamWeaverPersonaRoute(delivery("streamer-lift", 2, "@athenabot87 come back", { actor: streamerActor }), config, undefined, blacklisted), { kind: "unblacklist", by: "streamer", userId: "streamer-1" });
+  assert.equal(planStreamWeaverPersonaRoute(delivery("owner-lift-own", 2, "!unblacklist @athenabot87", { actor: ownerActor }), config, undefined, { blacklistedBy: "owner" }).kind, "unblacklist");
+});
+
+test("gateway consumer leave closes the window, blacklists, and unblacklist reopens summoning", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "spmt-streamweaver-leave-"));
+  const store = new SqliteStreamWeaverSummonStore(join(dir, "summons.db"));
+  const invoked = [], sent = [];
+  const consumer = new StreamWeaverChatGatewayConsumer(store, { get: () => config }, { invoke: async (input) => { invoked.push(input); return { status: "accepted", jobId: "job-" + invoked.length }; } }, { send: async (message) => { sent.push(message); return { providerMessageId: "out-" + sent.length }; } });
+  const ownerActor = { providerUserId: "94371378", canonicalUserId: "owner-mt", username: "mtman1987", isBot: false, roles: ["member"] };
+  const streamerActor = { providerUserId: "s1", canonicalUserId: "streamer-1", username: "streamer1", isBot: false, roles: ["broadcaster", "member"] };
+  try {
+    await consumer.deliver(delivery("summon-1", 0, "@athenabot87 visit", { actor: ownerActor }));
+    assert.equal(invoked.length, 1);
+    await consumer.deliver(delivery("leave-1", 1, "@athenabot87 leave", { actor: streamerActor }));
+    assert.equal(store.get("tenant-a", "twitch", "guest-channel", "persona-athena"), undefined, "leave closes the summon window");
+    assert.equal(store.getBlacklist("tenant-a", "twitch", "guest-channel", "persona-athena").byRole, "streamer");
+    assert.match(sent.at(-1).text, /leaving this channel and will ignore it until told otherwise/);
+    // Summon attempts while blacklisted are ignored, whoever sends them.
+    await consumer.deliver(delivery("summon-2", 2, "@athenabot87 visit", { actor: ownerActor }));
+    await consumer.deliver(delivery("summon-3", 2, "@athenabot87 visit", { actor: streamerActor }));
+    assert.equal(invoked.length, 1);
+    // Owner cannot lift the streamer's blacklist; the streamer can.
+    await consumer.deliver(delivery("lift-1", 3, "@athenabot87 come back", { actor: ownerActor }));
+    assert.ok(store.getBlacklist("tenant-a", "twitch", "guest-channel", "persona-athena"));
+    await consumer.deliver(delivery("lift-2", 3, "@athenabot87 come back", { actor: streamerActor }));
+    assert.equal(store.getBlacklist("tenant-a", "twitch", "guest-channel", "persona-athena"), undefined);
+    assert.match(sent.at(-1).text, /may be summoned in this channel again/);
+    await consumer.deliver(delivery("summon-4", 4, "@athenabot87 visit", { actor: ownerActor }));
+    assert.equal(invoked.length, 2);
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
+});

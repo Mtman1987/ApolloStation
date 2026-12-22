@@ -9,7 +9,18 @@
 - Later: `!ignore @botname` suppresses name/alias triggers for that
   user; full @account mention and reply still work.
 - Twitch cross-stream: only a full @botaccount mention or a reply to
-  the bot, only from the bot owner or that channel's streamer, summons
-  the bot. It then interacts normally for 10 minutes, refreshing on
+  the bot, only from the bot owner or that channel's streamer (either
+  one, nobody else), summons the bot — so a bot owner can call their
+  bot into another stream while supervising it, or that streamer can
+  call it in. It then interacts normally for 10 minutes, refreshing on
   each interaction, and leaves after 10 quiet minutes. Home stream has
   no restriction.
+- Leave/blacklist: the bot owner or that channel's streamer may tell
+  the bot to leave at any time ("@botaccount leave", "!leave
+  @botaccount", or reply "leave"). The summon window closes at once
+  and that channel (Twitch account) is blacklisted: the bot ignores
+  summons and window interaction there until told otherwise. Only
+  whoever set the blacklist lifts it ("@botaccount come back" or
+  "!unblacklist @botaccount") — a streamer-set blacklist is the
+  streamer's call, an owner-set one is the owner's. The home stream
+  is never blacklisted.
