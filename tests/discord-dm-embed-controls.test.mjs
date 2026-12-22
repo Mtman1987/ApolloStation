@@ -59,7 +59,8 @@ test("control field is an emoji masked-link strip with no components", () => {
   const adult = buildControlField({ baseUrl: "https://apollo-node-2.hostless.app", channelId: CHANNEL, messageId: MESSAGE, gifEnabled: false, adultMode: true, secret: SECRET, nowMs: 1_000 });
   assert.match(adult.value, /\[🔞\]\([^)]+&a=a\)/);
   const embed = buildAthenaEmbed("hello");
-  assert.equal(embed.footer.text, "Athena");
+  assert.equal(embed.author.name, "Athena · spacemountainlive");
+  assert.match(embed.footer.text, /^Posted \d{2}:\d{2} UTC$/);
   assert.ok(!("components" in embed));
   assert.ok(!embed.footer.text.includes("http"));
 });
@@ -96,7 +97,8 @@ test("control field stays within Discord's 1024-char field cap with GIF saved", 
     gifMessageId: GIF_MESSAGE, secret: SECRET, nowMs: 1_000, scope: "public",
   });
   assert.ok(pub.value.length <= 1024, `public field value ${pub.value.length} chars`);
-  for (const [, token, action] of pub.value.matchAll(/\?k=([^&)]+)&a=([gvd])/g)) {
+  assert.match(pub.value, /\[⚙️\]\([^)]+&a=s\)/);
+  for (const [, token, action] of pub.value.matchAll(/\?k=([^&)]+)&a=([gvds])/g)) {
     const payload = verifyPrivateDmControlToken(decodeURIComponent(token), action, SECRET, 2_000);
     assert.equal(payload.s, "public");
     assert.equal(payload.g, action === "g" ? GIF_MESSAGE : undefined);
@@ -198,7 +200,7 @@ test("owner DM reply is an embed POST then control-strip PATCH, no components", 
     assert.deepEqual(calls[0].body.allowed_mentions, { parse: [] });
     assert.equal(calls[0].body.message_reference.message_id, MESSAGE);
     assert.equal(calls[0].body.embeds[0].description, "Embed answer.");
-    assert.equal(calls[0].body.embeds[0].footer.text, "Athena");
+    assert.equal(calls[0].body.embeds[0].author.name, "Athena · spacemountainlive");
     assert.equal(calls[1].method, "PATCH");
     const field = calls[1].body.embeds[0].fields.at(-1);
     assert.equal(field.name, "\u200B");
