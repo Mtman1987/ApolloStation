@@ -160,14 +160,14 @@ function cutDmTranscriptLeak(text: string): string {
     } else if (fence && open && fence[1]![0] === open.marker[0] && fence[1]!.length >= open.marker.length
       && !(fence[2] ?? "").trim()) {
       const block = `${open.info}\n${text.slice(open.bodyStart, offset)}`;
-      if (DM_FENCE_LEAK.test(block) || DM_FENCE_END_LINE.test(block) || /\bend\b/i.test(open.info)) cut = Math.min(cut, open.start);
+      if (DM_FENCE_LEAK.test(block) || DM_FENCE_END_LINE.test(block) || /\bend\b/i.test(open.info) || !text.slice(open.bodyStart, offset).trim()) cut = Math.min(cut, open.start);
       open = undefined;
     }
     offset += line.length + 1;
   }
   if (open) {
     const block = `${open.info}\n${text.slice(open.bodyStart)}`;
-    if (DM_FENCE_LEAK.test(block) || DM_FENCE_END_LINE.test(block) || /\bend\b/i.test(open.info)) cut = Math.min(cut, open.start);
+    if (DM_FENCE_LEAK.test(block) || DM_FENCE_END_LINE.test(block) || /\bend\b/i.test(open.info) || !text.slice(open.bodyStart).trim()) cut = Math.min(cut, open.start);
   }
   return text.slice(0, cut).trimEnd();
 }
@@ -195,6 +195,42 @@ function stripDmTrailingBackticks(text: string): string {
     }
     return out;
   }
+}
+
+
+// Dataset/transcript garbage leak (MT 2026-12-21): an RP model finished
+// its reply, then continued into training-data scaffolding — "Sent via
+// Discord by @AthenaBot#9999 on your request. (1/2)", empty code fences,
+// and a list of invented other users' dialogue ("@LilyAnon - …",
+// "Thanks! - LilyAnon", "… - NuruMassage"). None of that is message
+// text. Cut at the earliest such marker; a single sign-off attribution
+// or an in-sentence @mention is legitimate and kept.
+const DM_GARBAGE_LINE = /^[ \t]*(?:Sent via (?:Discord|the app)\b[^ \n]*(?:[ \t]+by[ \t]+@\S+)?[^\n]*|\(\d+[ \t]*\/[ \t]*\d+\)[ \t]*|@[\w.-]{2,}(?:#\d{4})?[ \t]+[-—:][ \t]+\S.*|[`~]{3,}[ \t]+[`~]{3,}[`~ \t]*)$/im;
+const DM_ATTRIBUTION_LINE = /^[^\n]{1,160}?[ \t]+[-—][ \t]*[A-Z][\w.-]*\d*[ \t]*$/;
+export function dmReplyHasGarbageLeak(text: string): boolean {
+  const raw = String(text ?? "");
+  if (DM_GARBAGE_LINE.test(raw)) return true;
+  const attributions = raw.split("\n").filter((line) => DM_ATTRIBUTION_LINE.test(line.trim()));
+  if (attributions.length >= 2) return true;
+  // Two or more empty/whitespace-only code fences in a row.
+  return /(?:^|\n)[ \t]*`{3,}[^\n]*\n[ \t]*\n?[ \t]*`{3,}[ \t]*(?:\n[ \t]*`{3,}[^\n]*\n[ \t]*\n?[ \t]*`{3,}[ \t]*)+/.test(raw)
+    || /(?:^|\n)[ \t]*`{3,}[ \t]*\n[ \t]*`{3,}[ \t]*\n[ \t]*`{3,}/.test(raw);
+}
+function cutDmGarbageLeak(text: string): string {
+  let cut = text.length;
+  const marker = DM_GARBAGE_LINE.exec(text);
+  if (marker) cut = Math.min(cut, marker.index);
+  // Invented-dialogue attribution list: 2+ "… - Name" lines means the
+  // model left the conversation; cut at the first of them.
+  const lines = text.split("\n");
+  const attributionAt: number[] = [];
+  let offset = 0;
+  for (const line of lines) {
+    if (DM_ATTRIBUTION_LINE.test(line.trim())) attributionAt.push(offset);
+    offset += line.length + 1;
+  }
+  if (attributionAt.length >= 2) cut = Math.min(cut, attributionAt[0]!);
+  return text.slice(0, cut).trimEnd();
 }
 
 function dmNorm(text: string): string {
@@ -233,7 +269,7 @@ function dedupeDmText(text: string): string {
 export function singleDmReply(text: string): string {
   // Cut transcript scaffolding first, so a labeled/meta reply before it
   // is still selected normally and poisoned history cleans on read.
-  const raw = cutDmTranscriptLeak(String(text ?? "").trim());
+  const raw = cutDmGarbageLeak(cutDmTranscriptLeak(String(text ?? "").trim()));
   if (!raw) return "";
   // Split on transcript labels, plain or markdown-bold (**Athena:**) —
   // the bold form slipped past the first guard and looped (MT 2026-12-21).
@@ -271,9 +307,9 @@ export function singleDmReply(text: string): string {
   return stripDmTrailingBackticks(out).slice(0, 2000).trim();
 }
 const DM_SINGLE_REPLY_RULE =
-  "Reply with exactly one message as Athena only. Never write the user's lines, never continue a transcript, never prefix your reply with 'Athena:', never explain your reasoning or tone choices, never repeat yourself, and stop after your reply.";
+  "Reply with exactly one message as Athena only. Never write the user's lines, never continue a transcript, never prefix your reply with 'Athena:', never explain your reasoning or tone choices, never repeat yourself, never invent other people, usernames, or dialogue attributions, and stop after your reply.";
 const singleReplyRule = (name: string) =>
-  `Reply with exactly one message as ${name} only. Never write the user's lines, never continue a transcript, never prefix your reply with '${name}:', never explain your reasoning or tone choices, never repeat yourself, and stop after your reply.`;
+  `Reply with exactly one message as ${name} only. Never write the user's lines, never continue a transcript, never prefix your reply with '${name}:', never explain your reasoning or tone choices, never repeat yourself, never invent other people, usernames, or dialogue attributions, and stop after your reply.`;
 
 export class DiscordDmAdultModeStore {
   private readonly db: DatabaseSync;
@@ -299,7 +335,7 @@ export class DiscordDmAdultModeStore {
     // dropped if nothing real remains) so they can't teach repetition.
     const cleaned: Array<{role:string;text:string}> = [];
     for (const row of rows.reverse()) {
-      const text = row.role === "user" ? row.text.slice(0, 1200) : singleDmReply(row.text).slice(0, 1200);
+      const text = row.role === "user" ? cutDmGarbageLeak(cutDmTranscriptLeak(row.text)).slice(0, 1200) : singleDmReply(row.text).slice(0, 1200);
       if (!text) continue;
       const prev = cleaned[cleaned.length - 1];
       if (prev && prev.role === row.role && dmNorm(prev.text) === dmNorm(text)) continue;
@@ -1407,7 +1443,7 @@ export class DiscordDmAdultModeAssistant {
         const submit = await fetchImpl("https://aihorde.net/api/v2/generate/text/async", {
           method: "POST",
           headers: { "content-type": "application/json", ...hordeHeaders },
-          body: JSON.stringify({ prompt, params: { max_length: 192, max_context_length: 4096, temperature: 0.8, top_p: 0.95, rep_pen: 1.15, rep_pen_range: 1024, rep_pen_slope: 0.7, stop_sequence: ["\nUser:", "\nAthena:", "\nHuman:", "\nAssistant:", "\n**User:**", "\n**Athena:**", "\n**Human:**", "\n**Assistant:**"] }, models: candidates, trusted_workers: false, slow_workers: true }),
+          body: JSON.stringify({ prompt, params: { max_length: 192, max_context_length: 4096, temperature: 0.7, top_p: 0.9, rep_pen: 1.15, rep_pen_range: 1024, rep_pen_slope: 0.7, stop_sequence: ["\nUser:", "\nAthena:", "\nHuman:", "\nAssistant:", "\n**User:**", "\n**Athena:**", "\n**Human:**", "\n**Assistant:**", "\nSent via Discord", "\nSent via ", "\n(1/2)", "\n```\n```"] }, models: candidates, trusted_workers: false, slow_workers: true }),
           signal: AbortSignal.timeout(30_000),
         });
         if (!submit.ok) throw new Error(`AI Horde submit HTTP ${submit.status}`);
@@ -1425,8 +1461,9 @@ export class DiscordDmAdultModeAssistant {
           if (!status.done) continue;
           if (status.faulted) { retry = true; break; }
           const model = status.generations?.[0]?.model ?? "";
-          const answer = singleDmReply(String(status.generations?.[0]?.text ?? ""));
-          if (!answer || isAdultRefusal(answer)) {
+          const rawAnswer = String(status.generations?.[0]?.text ?? "");
+          const answer = singleDmReply(rawAnswer);
+          if (!answer || isAdultRefusal(answer) || (dmReplyHasGarbageLeak(rawAnswer) && answer.length < 40)) {
             // Censored refusal: never post/store it — retry excluding
             // that model so a different uncensored worker answers.
             console.error(`[discord-dm] adult lane refusal/empty model=${model || "?"} attempt=${attempt + 1}, retrying without it`);

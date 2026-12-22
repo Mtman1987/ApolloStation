@@ -3,7 +3,7 @@ import test from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DiscordDmAdultModeAssistant, singleDmReply, adultHordeModelsFromStatus, isAdultRefusal, ADULT_HORDE_MODELS } from "../apps/chat-gateway/dist/discord-dm-adult-mode.js";
+import { DiscordDmAdultModeAssistant, singleDmReply, dmReplyHasGarbageLeak, adultHordeModelsFromStatus, isAdultRefusal, ADULT_HORDE_MODELS } from "../apps/chat-gateway/dist/discord-dm-adult-mode.js";
 
 const dm = (text, overrides = {}) => ({
   schemaVersion: 1, tenantId: "tenant-a", provider: "discord", connectionId: "discord-main",
@@ -335,6 +335,43 @@ test("singleDmReply cuts END-of-transcript scaffolding and backtick runs", () =>
   assert.equal(
     singleDmReply("That was the end of the transcript, lol — anyway, tell me more."),
     "That was the end of the transcript, lol — anyway, tell me more.");
+});
+
+
+// Dataset-garbage leak regression (MT 2026-12-21): RP model finished its
+// reply, then continued into training-data scaffolding — "Sent via
+// Discord by @AthenaBot#9999 on your request. (1/2)", empty fences, and
+// invented other users' dialogue with "- Name" attributions.
+test("singleDmReply cuts dataset garbage and invented other users", () => {
+  const reply = "Look at you — what do you want to talk about tonight?";
+  const garbage = [
+    reply,
+    "Sent via Discord by @AthenaBot#9999 on your request.",
+    "(1/2)",
+    "```",
+    "```",
+    "``` ```",
+    "@LilyAnon - Hey @LilyAnon what kind of help do I need?",
+    "Thanks! - LilyAnon",
+    "Hey there! How can I assist you today? - NuruMassage",
+    "How much will it cost me? - Miley1996",
+  ].join("\n");
+  assert.equal(singleDmReply(garbage), reply);
+  assert.equal(dmReplyHasGarbageLeak(garbage), true);
+  // Attribution list alone (no Sent-via header) is also cut.
+  assert.equal(
+    singleDmReply(`${reply}\nThanks! - LilyAnon\nCan I join? - Cate1995`),
+    reply);
+  // Mention-dialogue line alone is cut.
+  assert.equal(singleDmReply(`${reply}\n@SomeUser - hey there`), reply);
+  // Legit content kept: single sign-off, in-sentence mention, real code.
+  assert.equal(singleDmReply("See you tonight. - Athena"), "See you tonight. - Athena");
+  assert.equal(
+    singleDmReply("Ask @Stella in the public channel when you're ready."),
+    "Ask @Stella in the public channel when you're ready.");
+  assert.equal(dmReplyHasGarbageLeak(reply), false);
+  const code = "Try this:\n\n```js\nconst x = 1;\n```";
+  assert.equal(singleDmReply(code), code);
 });
 
 test("standard DM transcript continuation is trimmed before sending", async () => {
