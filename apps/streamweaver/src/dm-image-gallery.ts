@@ -622,7 +622,11 @@ export function purgePrivateLeaksFromPublic(
   if (privateState.gifMessageId) privateMessageIds.add(privateState.gifMessageId);
   const leaked = (publicState.gallery ?? []).filter((item) =>
     (privateChannelId && item.channelId === privateChannelId) ||
-    privateMessageIds.has(item.messageId));
+    // Guild-channel media is public by location: if it also got
+    // indexed privately, that copy is the stray, not this one.
+    // Purging+tombstoning it here deleted MT's legit public image
+    // from the public gallery with no way back (2026-12-22).
+    (!item.channelId && privateMessageIds.has(item.messageId)));
   const gifLeaked = Boolean(publicState.gifMessageId) &&
     (privateMessageIds.has(publicState.gifMessageId!) ||
       (privateChannelId && publicState.gifChannelId === privateChannelId));
@@ -654,6 +658,7 @@ export async function recoverGalleryFromChannel(
   state: PrivateDmState, botToken: string, channelId: string,
   fetchImpl: typeof fetch = fetch,
   maxPages = 5,
+  options: { tombstoneExempt?: (messageId: string) => boolean } = {},
 ): Promise<{ state: PrivateDmState; recovered: number }> {
   if (!botToken || !/^\d{5,30}$/.test(channelId)) return { state, recovered: 0 };
   let next = state;
@@ -689,7 +694,8 @@ export async function recoverGalleryFromChannel(
       const message = raw as Record<string, unknown>;
       const messageId = typeof message.id === "string" ? message.id : "";
       if (!/^\d{5,30}$/.test(messageId)) continue;
-      if ((next.galleryDeleted ?? []).includes(messageId)) continue;
+      if ((next.galleryDeleted ?? []).includes(messageId)
+          && !options.tombstoneExempt?.(messageId)) continue;
       const attachments = Array.isArray(message.attachments) ? message.attachments : [];
       for (const rawAtt of attachments) {
         const att = rawAtt as Record<string, unknown>;
@@ -1172,18 +1178,38 @@ export class DmImageGalleryWeb {
       // every gallery visit only spends the channel bucket.
       const nowMs = Date.now();
       const lastScanAt = state.galleryScanAt ?? 0;
-      const scanDue = nowMs - lastScanAt >= 600_000;
+      // An empty gallery always scans: with no indexed items there
+      // are no known channels, so the throttle + channel list below
+      // used to make an emptied public gallery stay empty forever
+      // even though the generated image was sitting in the channel
+      // the signed link was minted in (MT 2026-12-22).
+      const scanDue = nowMs - lastScanAt >= 600_000
+        || !(state.gallery ?? []).length;
       const recoveryChannels = !scanDue ? []
         : scope === "private"
           ? [payload.c]
           : [...new Set([
+              // The public link minted in a guild channel carries
+              // that channel (sentinel only from the private page):
+              // scanning it is how a lost public archive recovers.
+              // Never the DM channel — that was the leak.
+              payload.c,
               ...(state.gallery ?? []).map((i) => i.channelId),
               state.gifChannelId,
             ].filter((c): c is string => Boolean(c) && c !== expectedChannel && c !== PUBLIC_GALLERY_SENTINEL_CHANNEL))];
       const maxPages = nowMs - lastScanAt >= 3_600_000 ? 5 : 1;
+      const privateForRecovery = scope === "public"
+        ? await loadPrivateDmState(store, "private").catch(() => undefined)
+        : undefined;
+      const privateDmIds = new Set((privateForRecovery?.gallery ?? [])
+        .filter((i) => !i.channelId || i.channelId === expectedChannel)
+        .map((i) => i.messageId));
       for (const channelId of recoveryChannels) {
         const result = await recoverGalleryFromChannel(
-          recoveredState, botToken, channelId, fetchImpl, maxPages)
+          recoveredState, botToken, channelId, fetchImpl, maxPages,
+          scope === "public"
+            ? { tombstoneExempt: (id: string) => !privateDmIds.has(id) }
+            : {})
           .catch(() => ({ state: recoveredState, recovered: 0 }));
         recoveredState = result.state;
         recovered += result.recovered;
@@ -1289,6 +1315,10 @@ export class DmImageGalleryWeb {
         // Set-GIF selection made while the page was rendering.
         await savePrivateDmStatePatch(store, {
           gallery: items,
+          // Explicit tombstone list: recovery un-tombstones the
+          // items it re-archived, and that must survive the union
+          // merge in patch-save or they vanish again on save.
+          galleryDeleted: viewState.galleryDeleted ?? [],
           ...(viewState.galleryScanAt ? { galleryScanAt: viewState.galleryScanAt } : {}),
         }, scope).catch(() => undefined);
       }
