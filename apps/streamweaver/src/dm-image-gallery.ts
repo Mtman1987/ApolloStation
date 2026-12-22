@@ -517,11 +517,23 @@ export async function recoverGalleryFromChannel(
     });
     recovered += 1;
   }
-  const result = await discordRest(botToken, "GET",
-    `/channels/${channelId}/messages?limit=100`, undefined, fetchImpl).catch(() => undefined);
-  if (result?.status === 200 && Array.isArray(result.body)) {
+  // Page back up to 500 messages: an active DM night pushes the
+  // generated.* uploads past the first 100 quickly.
+  const history: unknown[] = [];
+  let before = "";
+  for (let page = 0; page < 5; page++) {
+    const result = await discordRest(botToken, "GET",
+      `/channels/${channelId}/messages?limit=100${before ? `&before=${before}` : ""}`,
+      undefined, fetchImpl).catch(() => undefined);
+    if (result?.status !== 200 || !Array.isArray(result.body) || !result.body.length) break;
+    history.push(...result.body);
+    const oldest = result.body.at(-1) as Record<string, unknown> | undefined;
+    if (typeof oldest?.id !== "string" || result.body.length < 100) break;
+    before = oldest.id;
+  }
+  if (history.length) {
     // Oldest first so archive order ends newest-first like live posts.
-    for (const raw of [...result.body].reverse()) {
+    for (const raw of [...history].reverse()) {
       const message = raw as Record<string, unknown>;
       const messageId = typeof message.id === "string" ? message.id : "";
       if (!/^\d{5,30}$/.test(messageId)) continue;
