@@ -85,6 +85,10 @@ jobs:
           # Wan !vid/!mimic (HF ZeroGPU Spaces, free tier): MT seals
           # HF_TOKEN in Actions secrets; empty = skipped, lane reports unsealed.
           APOLLO_RUNTIME_NODE2_HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          # Agnes Video 2.5 Flash !vid (MT approved 2026-12-22): free
+          # trial key sealed as AGNES_API_KEY; empty = skipped, !vid
+          # uses the server GIF. Standard mode only, bench on billing.
+          APOLLO_RUNTIME_NODE2_AGNES_API_KEY: ${{ secrets.AGNES_API_KEY }}
           # MT own private ZeroGPU Spaces: adult !vid/!mimic route ONLY here.
           APOLLO_RUNTIME_NODE2_WAN_PRIVATE_I2V_SPACE: "mtman1212/spacemountain-wan-i2v"
           APOLLO_RUNTIME_NODE2_WAN_PRIVATE_ANIMATE_SPACE: "mtman1212/spacemountain-wan-animate"
