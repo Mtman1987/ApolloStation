@@ -225,5 +225,37 @@ test("client load re-fetches cached message so cross-process edits are seen (GIF
   const gateway = createDevStoreClient({ token: "t", userId: "u", channelId: "c", fetchImpl });
   assert.deepEqual(await gateway.load("k"), { gifEnabled: true });
   currentUrl = "https://cdn.example/after-hide.json.gz"; // web process hid the GIF
+  // Burst cache window (1.5s) coalesces one action's repeated loads;
+  // cross-process edits are seen on the first load after it.
+  await new Promise((resolve) => setTimeout(resolve, 1600));
   assert.deepEqual(await gateway.load("k"), { gifEnabled: false });
+});
+
+test("burst loads coalesce and one history scan serves every key (rate-limit storm fix)", async () => {
+  let listCalls = 0;
+  let messageCalls = 0;
+  const marker = (key, id) => ({ id, content: `spacemountain-dev-store:${key}`,
+    attachments: [{ url: `https://cdn.example/${id}.json.gz` }] });
+  const fetchImpl = async (url) => {
+    const u = String(url);
+    if (u.includes("/messages?")) {
+      listCalls += 1;
+      return { ok: true, status: 200, headers: new Headers(),
+        json: async () => [marker("a", "1"), marker("b", "2")] };
+    }
+    if (/\/messages\/\d+$/.test(u)) {
+      messageCalls += 1;
+      const id = u.split("/").at(-1);
+      return { ok: true, status: 200, headers: new Headers(),
+        json: async () => marker(id === "1" ? "a" : "b", id) };
+    }
+    const buf = gzipSync(Buffer.from(JSON.stringify({ ok: true }), "utf8"));
+    return { ok: true, status: 200, headers: new Headers(), arrayBuffer: async () => buf };
+  };
+  const client = createDevStoreClient({ token: "t", userId: "u", channelId: "c", fetchImpl });
+  await client.load("a");
+  await client.load("a"); // burst cache: no second Discord call
+  await client.load("b"); // shared marker scan: no second pagination
+  assert.equal(listCalls, 1);
+  assert.equal(messageCalls, 0);
 });
