@@ -195,3 +195,61 @@ test("StreamWeaver video: honest degrade by default, studio has video mode", () 
   assert.match(js, /generate-video/);
   assert.match(js, /data-gen-video/);
 });
+
+test("adult toggle from web process persists across messages (no reset/clobber)", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "apollo-dm-adult-persist-"));
+  const store = fakeStore({ gifEnabled: false, adultMode: false });
+  let stellarCalls = 0;
+  const strips = [];
+  const fetchImpl = async (url, init = {}) => {
+    const href = String(url);
+    if (href.includes("aihorde.net/api/v2/generate/text/async")) return Response.json({ id: "adult-job" });
+    if (href.includes("aihorde.net/api/v2/generate/text/status/")) {
+      return Response.json({ done: true, generations: [{ text: "adult lane answer", model: "horde-model" }] });
+    }
+    if (href.includes("discord.com")) {
+      if (init.method === "PATCH") {
+        const body = JSON.parse(init.body);
+        strips.push(body.embeds[0].fields.at(-1).value);
+      }
+      return Response.json({ id: "777777777777777777" });
+    }
+    throw new Error(`unexpected fetch ${href}`);
+  };
+  const assistant = new DiscordDmAdultModeAssistant({
+    client: {
+      async invokeCommunityAssistant() { stellarCalls += 1; return { status: "accepted", jobId: "job-1" }; },
+      async getExecutionJob() { return { billedUserId: "owner", state: "succeeded", result: { text: "standard answer" } }; },
+    },
+    databasePath: join(directory, "chat.sqlite"),
+    resolveIdentity: async () => ({ userId: "owner", tenantRole: "owner" }),
+    sender: { provider: "discord", async send() { return { providerMessageId: "sent" }; } },
+    pollMs: 1, discordBotToken: SECRET, devStore: store, fetchImpl,
+  });
+  const dm = (text, messageId) => ({
+    schemaVersion: 1, tenantId: "spacemountainlive", provider: "discord",
+    connectionId: "apollo-shared-discord-bot", channelId: CHANNEL, messageId, text,
+    occurredAt: "2026-12-21T00:00:00.000Z", providerUserId: "767875979561009173",
+    username: "mtman1987", isBot: false, roles: ["member"], mentions: [],
+  });
+  try {
+    await assistant.handle(dm("hello", "100000000000000001"));
+    assert.equal(stellarCalls, 1);
+    assert.match(strips.at(-1), /🔒/);
+    // Emoji toggle happens in the StreamWeaver web process: it writes the
+    // dev-store record directly, bypassing this gateway's cached state.
+    await store.saveNow("k", { ...store.read(), adultMode: true });
+    await assistant.handle(dm("hello again", "100000000000000002"));
+    assert.equal(stellarCalls, 1, "adult ON must route to the isolated adult lane, not stellar");
+    assert.match(strips.at(-1), /🔞/, "strip must reflect persisted adult state");
+    assert.equal(store.read().adultMode, true, "persist must not clobber the toggle back off");
+    await store.saveNow("k", { ...store.read(), adultMode: false });
+    await assistant.handle(dm("hello once more", "100000000000000003"));
+    assert.equal(stellarCalls, 2, "adult OFF returns to the standard lane");
+    assert.match(strips.at(-1), /🔒/);
+    assert.equal(store.read().adultMode, false);
+  } finally {
+    assistant.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
