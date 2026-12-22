@@ -11,8 +11,9 @@ import {
   applyGifToEmbed, archiveDmGalleryItem, attachControls, buildAthenaEmbed, buildControlField, chunkEmbedText,
   dmGalleryUrl, generateDmImage, parseImgCommand,
   devStoreRotationPersistence, discordRest, dmFooterLabel, DmLaneRotation,
-  DmLaneUnavailableError, fetchGifAttachmentUrl, loadPrivateDmDevStore, loadPrivateDmState,
-  parseDmChainConfigJson, privateDmControlBaseUrl, resolveDmLaneConfig,
+  DmLaneUnavailableError, fetchGifAttachmentUrl, loadPrivateDmDevStore,
+  normalizePrivateDmState, parseDmChainConfigJson, PRIVATE_DM_STATE_KEY,
+  privateDmControlBaseUrl, resolveDmLaneConfig,
   resolvePrivateDmControlSecret, routeDmIntentWithClassifier, savePrivateDmState,
   type DevStoreLike, type DmChainConfig, type DmIntentClassifier, type DmIntentRoute,
   type DmLaneExecutors, type PrivateDmState,
@@ -86,6 +87,9 @@ export class DiscordDmAdultModeStore {
 export class DiscordDmAdultModeAssistant {
   private readonly settings: DiscordDmAdultModeStore;
   private state?: PrivateDmState;
+  /** JSON snapshot of state as last loaded/persisted; persist merges
+   *  only locally-dirty fields over the fresh persisted record. */
+  private stateSnapshot?: string;
   private devStore: DevStoreLike | undefined;
   private devStoreChecked = false;
   private lastSweepAt = 0;
@@ -157,14 +161,27 @@ export class DiscordDmAdultModeAssistant {
   }
 
   private async loadState(): Promise<PrivateDmState | undefined> {
-    if (this.state) return this.state;
     const store = await this.store();
-    if (!store) return undefined;
+    if (!store) return this.state;
     try {
-      this.state = await loadPrivateDmState(store);
+      // Reload every time: the StreamWeaver web process toggles adult
+      // mode / GIF / gallery Set-GIF in the same dev-store record, and a
+      // forever-cached copy here made the 🔞 toggle reset on the next
+      // message (stale lock strip, standard lane, and persistState
+      // clobbering the toggle back off). Fresh persisted fields win;
+      // only the sweep cursor merges monotonically so a reload mid-sweep
+      // can never rewind it.
+      const raw = await store.load(PRIVATE_DM_STATE_KEY);
+      if ((raw === null || raw === undefined) && this.state) return this.state;
+      const fresh = normalizePrivateDmState(raw);
+      const cursor = [this.state?.lastKnownId, fresh.lastKnownId]
+        .filter((id): id is string => Boolean(id))
+        .sort((a, b) => (BigInt(a) < BigInt(b) ? -1 : 1)).at(-1);
+      this.state = { ...fresh, ...(cursor ? { lastKnownId: cursor } : {}) };
+      this.stateSnapshot = JSON.stringify(this.state);
     } catch (error) {
       console.error("[discord-dm] dev-store state load failed:", error instanceof Error ? error.message : "unknown error");
-      return undefined;
+      return this.state;
     }
     return this.state;
   }
@@ -174,7 +191,27 @@ export class DiscordDmAdultModeAssistant {
     const store = await this.store();
     if (!store) return;
     try {
+      // Merge over the fresh persisted record: fields this process
+      // changed since its last load win, everything else (adult toggle,
+      // GIF slot, gallery Set-GIF from the web process) is preserved —
+      // a whole-record overwrite is what reset the adult toggle.
+      const raw = await store.load(PRIVATE_DM_STATE_KEY).catch(() => undefined);
+      if (raw !== null && raw !== undefined && this.stateSnapshot) {
+        const fresh = normalizePrivateDmState(raw) as unknown as Record<string, unknown>;
+        const snapshot = JSON.parse(this.stateSnapshot) as Record<string, unknown>;
+        const local = this.state as unknown as Record<string, unknown>;
+        const merged: Record<string, unknown> = { ...fresh };
+        for (const key of Object.keys(local)) {
+          if (JSON.stringify(local[key]) !== JSON.stringify(snapshot[key])) merged[key] = local[key];
+        }
+        const cursor = [merged.lastKnownId, fresh.lastKnownId]
+          .filter((id): id is string => typeof id === "string")
+          .sort((a, b) => (BigInt(a) < BigInt(b) ? -1 : 1)).at(-1);
+        if (cursor) merged.lastKnownId = cursor;
+        this.state = merged as unknown as PrivateDmState;
+      }
       await savePrivateDmState(store, this.state);
+      this.stateSnapshot = JSON.stringify(this.state);
     } catch (error) {
       console.error("[discord-dm] dev-store state save failed:", error instanceof Error ? error.message : "unknown error");
     }
@@ -257,7 +294,8 @@ export class DiscordDmAdultModeAssistant {
 
     const action = adultModeCommand(message.text);
     const dmState = await this.loadState().catch(() => undefined);
-    const enabled = Boolean(dmState?.adultMode) || this.settings.adultMode(message.tenantId,identity.userId);
+    const enabled = dmState ? Boolean(dmState.adultMode)
+      : this.settings.adultMode(message.tenantId,identity.userId);
     if (action) {
       const next = action === "status" ? enabled : action === "on" ? true : action === "off" ? false : !enabled;
       if (action !== "status") {
@@ -681,6 +719,7 @@ export class DiscordDmAdultModeAssistant {
       return;
     }
     const channelId = this.dmChannelId();
+    let liveState = state;
     if (!state.lastKnownId) {
       const latest = await discordRest(token, "GET", `/channels/${channelId}/messages?limit=1`, undefined, this.fetchImpl());
       if (latest.status !== 200 || !Array.isArray(latest.body)) {
@@ -715,7 +754,10 @@ export class DiscordDmAdultModeAssistant {
         }
       }
       // Advance only after the claim/handle attempt for this message.
-      state.lastKnownId = raw.id as string;
+      // handle() reloads persisted state, so advance the live object.
+      liveState = this.state ?? liveState;
+      liveState.lastKnownId = raw.id as string;
+      this.state = liveState;
       advanced = true;
     }
     if (advanced) await this.persistState();
