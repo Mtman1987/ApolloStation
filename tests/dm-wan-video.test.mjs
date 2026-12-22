@@ -393,3 +393,31 @@ test("wan SSE null keepalives do not crash (reading 'msg')", async () => {
   });
   assert.ok(out.bytes.equals(MP4));
 });
+
+test("wan SSE stream drop resumes same event instead of failing", async () => {
+  let streamHits = 0;
+  const fetchImpl = async (url) => {
+    const href = String(url);
+    if (href.endsWith("/gradio_api/info")) return new Response("no", { status: 404 });
+    if (href.endsWith("/gradio_api/upload")) return Response.json(["/tmp/gradio/up123"]);
+    if (/\/gradio_api\/call\/\w+$/.test(href)) return Response.json({ event_id: "evt-resume" });
+    if (href.endsWith("/evt-resume")) {
+      streamHits += 1;
+      if (streamHits === 1) {
+        // Stream ends mid-job (proxy drop / Space restart): estimation
+        // only, no completion — must reconnect, not fail.
+        return sse([{ msg: "estimation", rank: 1, rank_eta: 60 }]);
+      }
+      return complete([{ path: "/tmp/out/clip.mp4" }]);
+    }
+    if (href.includes("/gradio_api/file=")) {
+      return new Response(MP4, { status: 200, headers: { "content-type": "video/mp4" } });
+    }
+    throw new Error(`unexpected fetch ${href}`);
+  };
+  const out = await generateWanMimic(image, driving, {
+    env: ENV, fetchImpl, queue: new WanPriorityQueue(),
+  });
+  assert.ok(out.bytes.equals(MP4));
+  assert.equal(streamHits, 2, "reconnected to the same queue event");
+});
