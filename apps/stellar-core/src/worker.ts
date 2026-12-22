@@ -4,7 +4,7 @@ import { SpmtApiError, SpmtClient } from "@spmt/sdk";
 import { STELLAR_CHAT_CAPABILITY_ID, STELLAR_CHAT_REQUEST_KIND, STELLAR_CHAT_RESULT_KIND } from "./contracts.js";
 
 export interface StellarChatMessageV1 { role: "system" | "user" | "assistant"; content: string; }
-export interface StellarChatCompletionV1 { text: string; finishReason?: string; provider?: string; usage?: { inputTokens?: number; outputTokens?: number } }
+export interface StellarChatCompletionV1 { text: string; finishReason?: string; provider?: string; model?: string; usage?: { inputTokens?: number; outputTokens?: number } }
 export interface StellarChatProviderV1 { healthy(): Promise<boolean>; complete(messages: StellarChatMessageV1[]): Promise<StellarChatCompletionV1>; }
 
 export class StellarProviderError extends Error {
@@ -69,7 +69,7 @@ export class OpenAiResponsesChatProvider implements StellarChatProviderV1 {
       outputTokens += continuation.usage?.outputTokens ?? 0;
     }
     if (looksIncompleteCompletion(text, finishReason)) throw new StellarProviderError(`OpenAI returned an incomplete response after ${attempts} continuation attempt(s)`, true);
-    return { text: capAtCompleteSentence(text, 50_000), ...(finishReason ? { finishReason } : {}), usage: { inputTokens, outputTokens } };
+    return { text: capAtCompleteSentence(text, 50_000), model: this.options.model, ...(finishReason ? { finishReason } : {}), usage: { inputTokens, outputTokens } };
   }
   private async request(messages: StellarChatMessageV1[], maxOutputTokens: number): Promise<StellarChatCompletionV1> {
     let response: Response;
@@ -159,12 +159,14 @@ export class StellarChatWorker {
       this.lastUnits = (completion.usage?.inputTokens ?? 0) + (completion.usage?.outputTokens ?? 0);
       this.inputUnits += completion.usage?.inputTokens ?? 0;
       this.outputUnits += completion.usage?.outputTokens ?? 0;
-      await this.client.succeedExecutionJob(lease.tenantId, lease.jobId, lease.workerId, lease.leaseId, lease.fencingEpoch, { kind: STELLAR_CHAT_RESULT_KIND, text: research?formatResearchAnswer(completion.text,research):completion.text, ...(research?{research}:{}), ...(completion.finishReason ? { finishReason: completion.finishReason } : {}), ...(completion.usage ? { usage: { ...(completion.usage.inputTokens === undefined ? {} : { inputUnits: completion.usage.inputTokens }), ...(completion.usage.outputTokens === undefined ? {} : { outputUnits: completion.usage.outputTokens }) } } : {}) });
+      console.info(`[stellar-worker] job succeeded job=${job.id} provider=${completion.provider ?? "unknown"} model=${completion.model ?? "unknown"} latencyMs=${this.lastLatencyMs}`);
+      await this.client.succeedExecutionJob(lease.tenantId, lease.jobId, lease.workerId, lease.leaseId, lease.fencingEpoch, { kind: STELLAR_CHAT_RESULT_KIND, text: research?formatResearchAnswer(completion.text,research):completion.text, ...(completion.provider ? { provider: completion.provider } : {}), ...(completion.model ? { model: completion.model } : {}), ...(research?{research}:{}), ...(completion.finishReason ? { finishReason: completion.finishReason } : {}), ...(completion.usage ? { usage: { ...(completion.usage.inputTokens === undefined ? {} : { inputUnits: completion.usage.inputTokens }), ...(completion.usage.outputTokens === undefined ? {} : { outputUnits: completion.usage.outputTokens }) } } : {}) });
       this.completedJobs += 1;
     } catch (error) {
       if (inferenceStartedAt !== undefined) { this.lastLatencyMs = Date.now() - inferenceStartedAt; this.lastUnits = 0; }
       this.failedJobs += 1;
       const retryable = error instanceof StellarProviderError ? error.retryable : false;
+      console.error(`[stellar-worker] job failed job=${job.id} retryable=${retryable}: ${safeFailure(error)}`);
       await this.client.failExecutionJob(lease.tenantId, lease.jobId, lease.workerId, lease.leaseId, lease.fencingEpoch, error instanceof StellarProviderError ? "provider-failure" : "invalid-request", safeFailure(error), retryable);
     }
   }

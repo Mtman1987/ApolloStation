@@ -22,7 +22,9 @@ export class HostedChatCompletionsProvider implements StellarChatProviderV1 {
         headers: { accept: "application/json", authorization: `Bearer ${this.options.apiKey}`, "content-type": "application/json", ...this.options.headers },
         body: JSON.stringify({ model: this.options.model, messages, temperature: 0.4, max_tokens: 1_200, stream: false }),
         redirect: "error",
-        signal: AbortSignal.timeout(this.options.timeoutMs ?? 120_000),
+        // 30s per provider: a hung slot must fail over inside the DM poll
+        // budget instead of eating it whole (was 120s vs a 90s poll).
+        signal: AbortSignal.timeout(this.options.timeoutMs ?? 30_000),
       });
     } catch (error) { throw new StellarProviderError(`${this.options.name} request failed: ${error instanceof Error ? error.message : "network error"}`, true); }
     if (!response.ok) throw new StellarProviderError(`${this.options.name} returned ${response.status}`, response.status === 408 || response.status === 429 || response.status >= 500);
@@ -32,7 +34,7 @@ export class HostedChatCompletionsProvider implements StellarChatProviderV1 {
     const finishReason = typeof body.choices?.[0]?.finish_reason === "string" ? body.choices[0].finish_reason : undefined;
     // A cut-off reply is retryable so the chain moves on instead of returning half a sentence.
     if (looksIncompleteCompletion(text, finishReason)) throw new StellarProviderError(`${this.options.name} returned an incomplete response`, true);
-    return { text: text.trim(), ...(finishReason ? { finishReason } : {}), usage: { inputTokens: typeof body.usage?.prompt_tokens === "number" ? body.usage.prompt_tokens : 0, outputTokens: typeof body.usage?.completion_tokens === "number" ? body.usage.completion_tokens : 0 } };
+    return { text: text.trim(), model: this.options.model, ...(finishReason ? { finishReason } : {}), usage: { inputTokens: typeof body.usage?.prompt_tokens === "number" ? body.usage.prompt_tokens : 0, outputTokens: typeof body.usage?.completion_tokens === "number" ? body.usage.completion_tokens : 0 } };
   }
 }
 
@@ -59,6 +61,7 @@ export class FallbackChatProvider implements StellarChatProviderV1 {
       } catch (error) {
         if (!(error instanceof StellarProviderError)) throw error;
         failures.push(error.message);
+        console.error(`[stellar-chain] provider ${name} failed, failing over: ${error.message}`);
         this.cooldownUntil.set(name, now + (this.options.cooldownMs ?? 60_000));
       }
     }

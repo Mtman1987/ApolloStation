@@ -96,3 +96,11 @@ test("Venice OpenAI-compatible endpoint sends the selected model and falls throu
   assert.equal(calls[0].url, "https://api.venice.ai/api/v1/chat/completions");
   assert.equal(calls[0].body.model, "deepseek-v4-1-flash-1017-uncensored");
 });
+
+test("chain result carries provider and model for the DM footer", async () => {
+  const fetchImpl = async () => ok("hello from gemini");
+  const gemini = new HostedChatCompletionsProvider({ name: "gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", apiKey: "g", model: "gemini-2.5-flash", fetchImpl });
+  const result = await new FallbackChatProvider([{ name: "gemini", provider: gemini }]).complete(message);
+  assert.equal(result.provider, "gemini");
+  assert.equal(result.model, "gemini-2.5-flash");
+});

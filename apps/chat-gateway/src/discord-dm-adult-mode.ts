@@ -76,6 +76,7 @@ export class DiscordDmAdultModeAssistant {
   private sweepRunning = false;
   private sweepDisabledLogged = false;
   private gifQueue: Promise<unknown> = Promise.resolve();
+  private readonly backgroundReplies = new Set<Promise<void>>();
   private rotationPromise: Promise<DmLaneRotation> | undefined;
   private chainConfig: DmChainConfig | undefined;
   constructor(private readonly options: {
@@ -84,6 +85,8 @@ export class DiscordDmAdultModeAssistant {
     databasePath: string;
     resolveIdentity?: IdentityResolver;
     waitMs?: number;
+    /** Total wait (incl. background continuation) before a timeout reply. */
+    backgroundWaitMs?: number;
     pollMs?: number;
     discordBotToken?: string;
     fetchImpl?: typeof fetch;
@@ -103,6 +106,8 @@ export class DiscordDmAdultModeAssistant {
     this.settings = new DiscordDmAdultModeStore(options.databasePath);
   }
   close(): void { this.settings.close(); }
+  /** Resolves when background poll continuations have replied (tests/shutdown). */
+  async whenIdle(): Promise<void> { await Promise.allSettled([...this.backgroundReplies]); }
 
   private botToken(): string {
     return (this.options.discordBotToken ?? process.env.DISCORD_BOT_TOKEN ?? "").trim();
@@ -171,10 +176,22 @@ export class DiscordDmAdultModeAssistant {
     let identity;
     try {
       identity = await (this.options.resolveIdentity ?? resolveProviderIdentity)(this.options.client as SpmtClient,message.tenantId,"discord",message.providerUserId);
-    } catch {
-      return; // Unlinked DMs are ignored; no passive identity is created.
+    } catch (error) {
+      // Unlinked DMs are ignored (no passive identity), but never silently:
+      // a tenant/identity mismatch must be visible in the logs.
+      console.error(`[discord-dm] identity resolve failed tenant=${message.tenantId} message=${message.messageId}:`,
+        error instanceof Error ? error.message : "unknown error");
+      return;
     }
-    if (identity.tenantRole !== "owner" || !this.settings.claimMessage(message.tenantId,identity.userId,message.messageId)) return;
+    if (identity.tenantRole !== "owner") {
+      console.info(`[discord-dm] ignoring DM from non-owner role=${identity.tenantRole} tenant=${message.tenantId} message=${message.messageId}`);
+      return;
+    }
+    if (!this.settings.claimMessage(message.tenantId,identity.userId,message.messageId)) {
+      console.info(`[discord-dm] DM already claimed, skipping duplicate message=${message.messageId}`);
+      return;
+    }
+    console.info(`[discord-dm] claimed DM message=${message.messageId} tenant=${message.tenantId}; reply owed`);
 
     const action = adultModeCommand(message.text);
     const enabled = this.settings.adultMode(message.tenantId,identity.userId);
@@ -229,41 +246,108 @@ export class DiscordDmAdultModeAssistant {
       memoryPolicy: "conversation" as const,
     };
     const requestKey = `discord-dm:${createHash("sha256").update(message.tenantId + ":" + identity.userId + ":" + message.messageId).digest("hex").slice(0,32)}`;
-    const accepted = await this.options.client.invokeCommunityAssistant(message.tenantId, {
-      userId: identity.userId,
-      message: `Private Discord message from ${message.displayName || message.username}:\n${message.text}`,
-      surface: "app",
-      conversationId: `discord-private:${identity.userId}`,
-      routingPreference: "automatic",
-      remember: true,
-      presentation,
-    },requestKey);
-    if (accepted.status !== "accepted") {
-      if (gifNote) await this.reply(message, gifNote);
-      return;
+    // From the claim on, every exit owes MT a visible reply: success, or an
+    // honest failure embed. Silence after claim is the bug this guards.
+    const startedAt = Date.now();
+    try {
+      const accepted = await this.options.client.invokeCommunityAssistant(message.tenantId, {
+        userId: identity.userId,
+        message: `Private Discord message from ${message.displayName || message.username}:\n${message.text}`,
+        surface: "app",
+        conversationId: `discord-private:${identity.userId}`,
+        routingPreference: "automatic",
+        remember: true,
+        presentation,
+      },requestKey);
+      if (accepted.status !== "accepted") {
+        const reason = "reason" in accepted && typeof accepted.reason === "string" ? accepted.reason : "assistant unavailable";
+        console.error(`[discord-dm] invoke unavailable message=${message.messageId}: ${reason}`);
+        await this.failureReply(message, gifNote, `my assistant runtime is unavailable (${reason})`);
+        return;
+      }
+      console.info(`[discord-dm] job accepted job=${accepted.jobId} message=${message.messageId}`);
+      const syncDeadline = startedAt + (this.options.waitMs ?? 60_000);
+      const handled = await this.pollJob(message, identity.userId, accepted.jobId, gifNote, syncDeadline);
+      if (handled) return;
+      // Still running (slow provider chain / job retry): stop blocking the
+      // sweep reconcile, keep polling in the background, reply when the job
+      // lands or the total budget expires — never just go quiet.
+      const totalDeadline = startedAt + (this.options.backgroundWaitMs ?? 600_000);
+      console.info(`[discord-dm] job still running after sync wait, continuing in background job=${accepted.jobId} message=${message.messageId}`);
+      const background = (async () => {
+        try {
+          const done = await this.pollJob(message, identity.userId, accepted.jobId, gifNote, totalDeadline);
+          if (!done) {
+            console.error(`[discord-dm] job timed out job=${accepted.jobId} message=${message.messageId}`);
+            await this.failureReply(message, gifNote, "the reply timed out waiting on the provider chain");
+          }
+        } catch (error) {
+          console.error(`[discord-dm] background poll failed job=${accepted.jobId} message=${message.messageId}:`,
+            error instanceof Error ? error.message : "unknown error");
+          await this.failureReply(message, gifNote, "checking on the reply failed").catch(() => undefined);
+        }
+      })();
+      this.backgroundReplies.add(background);
+      void background.finally(() => this.backgroundReplies.delete(background));
+    } catch (error) {
+      console.error(`[discord-dm] invoke/poll failed message=${message.messageId}:`,
+        error instanceof Error ? error.message : "unknown error");
+      await this.failureReply(message, gifNote, "the request failed before a reply came back").catch((replyError) => {
+        console.error("[discord-dm] failure reply itself failed:",
+          replyError instanceof Error ? replyError.message : "unknown error");
+      });
     }
+  }
 
-    const deadline = Date.now() + (this.options.waitMs ?? 90_000);
+  /**
+   * Poll one assistant job until it reaches a terminal state (replying
+   * success or honest failure) or the deadline passes. Returns false only
+   * when the deadline passed with the job still running.
+   */
+  private async pollJob(
+    message: DmMessage, userId: string, jobId: string,
+    gifNote: string | undefined, deadline: number,
+  ): Promise<boolean> {
+    let lastState = "unknown";
     while (Date.now() < deadline) {
-      const job = await this.options.client.getExecutionJob(message.tenantId,accepted.jobId);
-      if (job.billedUserId !== identity.userId) throw new Error("Discord DM assistant job ownership mismatch");
+      const job = await this.options.client.getExecutionJob(message.tenantId, jobId);
+      if (job.billedUserId !== userId) throw new Error("Discord DM assistant job ownership mismatch");
+      if (job.state !== lastState) {
+        lastState = job.state;
+        console.info(`[discord-dm] job state=${job.state} attempt=${job.attempt ?? "?"} job=${jobId} message=${message.messageId}`);
+      }
       if (job.state === "succeeded") {
         const answer = String(job.result?.text ?? "").trim();
         const provider = dmFooterLabel({
           ...(typeof job.result?.provider === "string" ? { provider: job.result.provider } : {}),
           ...(typeof job.result?.model === "string" ? { model: job.result.model } : {}),
         });
+        console.info(`[discord-dm] job succeeded job=${jobId} provider=${provider ?? "unknown"} chars=${answer.length}`);
         const text = [answer, gifNote].filter(Boolean).join("\n\n");
         if (text) await this.reply(message, text, provider);
-        return;
+        else await this.failureReply(message, gifNote, "the model returned an empty reply");
+        return true;
       }
       if (["failed","cancelled","dead-letter"].includes(job.state)) {
-        if (gifNote) await this.reply(message, gifNote);
-        return;
+        const detail = job.error?.message ? `: ${job.error.message}` : "";
+        console.error(`[discord-dm] job ${job.state} job=${jobId} message=${message.messageId}${detail}`);
+        await this.failureReply(message, gifNote,
+          `the provider chain failed (${job.state}${detail})`);
+        return true;
       }
-      await new Promise(resolve => setTimeout(resolve,this.options.pollMs ?? 1_000));
+      await new Promise(resolve => setTimeout(resolve, this.options.pollMs ?? 1_000));
     }
-    if (gifNote) await this.reply(message, gifNote);
+    console.info(`[discord-dm] poll deadline passed state=${lastState} job=${jobId} message=${message.messageId}`);
+    return false;
+  }
+
+  /** Honest failure embed/text — claimed DMs are never left silent. */
+  private async failureReply(message: DmMessage, gifNote: string | undefined, detail: string): Promise<void> {
+    const clean = detail.replace(/\s+/g, " ").slice(0, 400);
+    await this.reply(message, [
+      `I heard you, but my reply didn't go through — ${clean}. Send it again and I'll retry right away.`,
+      gifNote,
+    ].filter(Boolean).join("\n\n"));
   }
 
   /**

@@ -20,7 +20,9 @@ if (!spmtOrigin || credential.length < 32) throw new Error("SPMT_ORIGIN and a 32
 const workerId = process.env.STELLAR_WORKER_ID ?? `stellar-${executionTarget}-${process.pid}`;
 const client = new SpmtClient({ baseUrl: spmtOrigin, appId: "stellar-core", getAccessToken: createStellarWorkerTokenProvider({ spmtOrigin, credential }) });
 // Failover chain: each slot is skipped unless its key is set. See chat-chain.ts for the order and env names.
-const openAiProvider = openAiKey ? new OpenAiResponsesChatProvider({ apiKey: openAiKey, model }) : undefined;
+// 30s like every other chain slot so one hung provider cannot eat the
+// whole DM poll budget (the provider default is far longer).
+const openAiProvider = openAiKey ? new OpenAiResponsesChatProvider({ apiKey: openAiKey, model, timeoutMs: 30_000 }) : undefined;
 const localProvider = providerOrigin ? new OpenAiCompatibleChatProvider({ origin: providerOrigin, model }) : undefined;
 const chain = buildChatChainFromEnv(process.env, { ...(openAiProvider ? { openAi: openAiProvider } : {}), ...(localProvider ? { localProvider } : {}) });
 if (!chain.chain) throw new Error("At least one chat provider must be configured (OPENAI_API_KEY, GEMINI_API_KEY, TOGETHER_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY, CLOUDFLARE_API_TOKEN with CLOUDFLARE_ACCOUNT_ID, or STELLAR_PROVIDER_ORIGIN)");
