@@ -105,12 +105,12 @@ export interface PrivateDmState {
   embedSettings?: EmbedSettings;
 }
 export interface EmbedSettings {
-  color?: number;
-  ownerName?: string;
-  ownerAvatarUrl?: string;
-  idleAvatarUrl?: string;
-  aliases?: string[];
-  adminUsernames?: string[];
+  color?: number | undefined;
+  ownerName?: string | undefined;
+  ownerAvatarUrl?: string | undefined;
+  idleAvatarUrl?: string | undefined;
+  aliases?: string[] | undefined;
+  adminUsernames?: string[] | undefined;
 }
 
 export interface DiscordEmbedField { name: string; value: string; inline?: boolean }
@@ -1188,7 +1188,7 @@ export class PrivateDmControlWeb {
           { ...state, ...(gifMessageId ? { gifMessageId } : {}) }, payload.c, fetchImpl);
         if (!resolved) {
           if (!gifMessageId && !(state.gallery ?? []).some((i) => i.kind === "gif")) {
-            return sendHtml(response, 200, controlPage("No special GIF yet", scope === "public" ? "No public special GIF is set yet." : "Send Athena a video or GIF in your DMs and she will keep it as the special GIF."));
+            return sendHtml(response, 200, controlPage("No special GIF yet", "Send Athena a video or GIF in your DMs and she will keep it as the special GIF."));
           }
           // Every stored GIF is gone from Discord: clear the dead
           // slot so the toggle stops 404ing, and say so honestly.
