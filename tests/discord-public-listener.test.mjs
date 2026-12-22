@@ -46,7 +46,7 @@ test("public trigger sweeps commands/persona names, guild only, no lounge theft"
     ["One", "Two", "Three", "Four"], { aliasAllowed: true }), undefined, "4th alias never fires");
   // @spmt anywhere is the OS fallback -> Stella; name beats it.
   assert.deepEqual(parsePublicDiscordTrigger(guild("hey @spmt tell me a joke")),
-    { kind: "persona", prompt: "hey tell me a joke", persona: "Stella" });
+    { kind: "persona", prompt: "tell me a joke", persona: "Stella" });
   // Replying to a bot/persona message triggers with no name needed.
   assert.deepEqual(parsePublicDiscordTrigger(guild("just making sure you are around",
     { replyTo: { messageId: "999", authorUsername: "Stella", authorIsBot: true } })),
