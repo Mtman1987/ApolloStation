@@ -38,12 +38,28 @@ test("public trigger sweeps commands/persona names, guild only, no lounge theft"
   assert.equal(parsePublicDiscordTrigger(guild("!points")), undefined);
   assert.deepEqual(parsePublicDiscordTrigger(guild("hey Athena guess what?")),
     { kind: "persona", prompt: "guess what?", persona: "Athena" });
+  // Name anywhere in the home server (MT corrected 2026-12-22):
+  // middle/end mentions trigger, whole message is the prompt.
+  assert.deepEqual(parsePublicDiscordTrigger(guild("isn't that right athena")),
+    { kind: "persona", prompt: "isn't that right athena", persona: "Athena" });
+  assert.deepEqual(parsePublicDiscordTrigger(guild("ill let athena know")),
+    { kind: "persona", prompt: "ill let athena know", persona: "Athena" });
+  assert.deepEqual(parsePublicDiscordTrigger(guild("what do you think, Stella?")),
+    { kind: "persona", prompt: "what do you think, Stella?", persona: "Stella" });
+  // Earliest named persona wins; bang commands are never stolen.
+  assert.deepEqual(parsePublicDiscordTrigger(guild("stella said athena would know")),
+    { kind: "persona", prompt: "stella said athena would know", persona: "Stella" });
+  assert.equal(parsePublicDiscordTrigger(guild("!points athena")), undefined);
   // Extra aliases: max 3, owner/admin only (MT 2026-12-22).
   assert.equal(parsePublicDiscordTrigger(guild("yo Blaze where you at?"), undefined, ["Blaze"]), undefined);
   assert.deepEqual(parsePublicDiscordTrigger(guild("yo Blaze where you at?"), undefined, ["Blaze"], { aliasAllowed: true }),
     { kind: "persona", prompt: "where you at?", persona: "Blaze" });
   assert.equal(parsePublicDiscordTrigger(guild("yo Four where you at?"), undefined,
     ["One", "Two", "Three", "Four"], { aliasAllowed: true }), undefined, "4th alias never fires");
+  // Alias anywhere too, but still owner/admin only.
+  assert.deepEqual(parsePublicDiscordTrigger(guild("where you at blaze?"), undefined, ["Blaze"], { aliasAllowed: true }),
+    { kind: "persona", prompt: "where you at blaze?", persona: "Blaze" });
+  assert.equal(parsePublicDiscordTrigger(guild("where you at blaze?"), undefined, ["Blaze"]), undefined);
   // @spmt anywhere is the OS fallback -> Stella; name beats it.
   assert.deepEqual(parsePublicDiscordTrigger(guild("hey @spmt tell me a joke")),
     { kind: "persona", prompt: "tell me a joke", persona: "Stella" });

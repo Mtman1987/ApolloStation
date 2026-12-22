@@ -475,16 +475,23 @@ export class DiscordDmAdultModeAssistant {
    *  answers, on either surface — "hey Athena" in public gets
    *  Athena, "yo Stella" in DM gets Stella. Configured aliases from
    *  the settings cog count too. Unaddressed = surface default.
-   *  Memory stays surface-separated regardless of persona. */
+   *  Memory stays surface-separated regardless of persona.
+   *  Name anywhere (MT corrected 2026-12-22): in DMs, the home
+   *  server, and the home stream the name triggers at the beginning,
+   *  middle, or end — "isn't that right Athena?" is Athena. Only
+   *  cross-stream Twitch keeps the strict up-front/summon rules, so
+   *  casual mentions cannot summon a bot into someone else's stream.
+   *  Earliest named persona wins when both sisters are mentioned. */
   private addressedPersona(message: DmMessage): string {
     const aliases = this.state?.embedSettings?.aliases ?? [];
-    const names = ["Athena", "Stella", ...aliases.slice(0, 3)]; // max 3 aliases (MT 2026-12-22)
-    const match = /^(?:hey|yo|hi|hello)?\s*[!@]?([A-Za-z][\w-]{1,39})\b/i.exec(message.text.trim());
-    if (match) {
-      const hit = names.find((n) => n.toLowerCase() === match[1]!.toLowerCase());
-      if (hit) return hit === "spmt" ? "Stella" : hit;
-      if (match[1]!.toLowerCase() === "spmt") return "Stella";
+    const names = ["Athena", "Stella", "spmt", ...aliases.slice(0, 3)]; // max 3 aliases (MT 2026-12-22)
+    let best: { name: string; index: number } | undefined;
+    for (const name of names) {
+      const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const match = new RegExp(`(^|[^A-Za-z0-9_])@?${escaped}(?![A-Za-z0-9_])`, "i").exec(message.text);
+      if (match && (!best || match.index < best.index)) best = { name, index: match.index };
     }
+    if (best) return best.name.toLowerCase() === "spmt" ? "Stella" : best.name;
     return this.displayName();
   }
   /** Sisters (MT 2026-12-22): Athena/Stella share one central
@@ -2700,34 +2707,67 @@ export function parsePublicDiscordTrigger(
   }
   if (/^!gif\b/i.test(text)) return { kind: "gif" };
   if (/^!(help|commands)\b/i.test(text)) return { kind: "help" };
-  // Trigger rules (MT 2026-12-22): the bot's NAME addressed at the start
-  // works for anyone; extra aliases are capped at 3 and only fire for
-  // the bot owner / server admins, so casual words ("count", "dman")
-  // cannot summon bots into other people's conversations. @spmt is the
-  // OS fallback and always reaches Stella. Replying to a bot message
-  // always triggers. (!ignore @botname is a later command: it will
-  // suppress name/alias triggers for that user, never @full-name or
-  // reply triggers.)
+  // Trigger rules (MT 2026-12-22, corrected same day): this is the
+  // home Discord server, so the bot's NAME triggers anywhere in the
+  // message — beginning, middle, or end ("isn't that right Athena?",
+  // "ill let athena know"). Name-up-front strictness belongs only to
+  // cross-stream Twitch, where casual mentions must not summon a bot
+  // into someone else's stream. Extra aliases are capped at 3 and
+  // only fire for the bot owner / server admins, so casual words
+  // ("count", "dman") cannot summon bots into other conversations.
+  // @spmt is the OS fallback and always reaches Stella; the earliest
+  // named persona wins. Replying to a bot message always triggers.
+  // Bang commands owned elsewhere (!points etc.) are never stolen
+  // just for mentioning a name. (!ignore @botname is a later command:
+  // it will suppress name/alias triggers for that user, never
+  // @full-name or reply triggers.)
   const aliases = extraAliases.map((a) => a.trim().toLowerCase())
     .filter((a) => /^[a-z][\w-]{1,39}$/.test(a)).slice(0, 3);
-  const nameMatch = /^(?:hey|yo|hi|hello)?\s*[!@]?(athena|stella|spmt)\b[,!:;]?\s*([\s\S]*)$/i.exec(text);
-  const aliasMatch = !nameMatch && options.aliasAllowed && aliases.length
-    ? new RegExp(`^(?:hey|yo|hi|hello)?\\s*[!@]?(${aliases.join("|")})\\b[,!:;]?\\s*([\\s\\S]*)$`, "i").exec(text)
-    : null;
-  const addressed = nameMatch ?? aliasMatch;
+  const bang = /^!([A-Za-z][\w-]*)/.exec(text);
+  const bangOwned = Boolean(bang
+    && !["athena", "stella", "spmt", ...aliases].includes(bang[1]!.toLowerCase()));
+  const findName = (candidates: string[]) => {
+    let best: { name: string; index: number; end: number } | undefined;
+    for (const name of candidates) {
+      const match = new RegExp(`(^|[^A-Za-z0-9_])(@?)(${name})(?![A-Za-z0-9_])`, "i").exec(text);
+      if (!match) continue;
+      const index = match.index + match[1]!.length;
+      const end = index + match[2]!.length + match[3]!.length;
+      if (!best || index < best.index) best = { name: match[3]!, index, end };
+    }
+    return best;
+  };
+  const nameHit = bangOwned ? undefined : findName(["athena", "stella", "spmt"]);
+  const aliasHit = !nameHit && !bangOwned && options.aliasAllowed && aliases.length
+    ? findName(aliases) : undefined;
+  const addressed = nameHit ?? aliasHit;
   const persona = addressed
-    ? (addressed[1]!.toLowerCase() === "spmt" ? "Stella"
-      : addressed[1]!.charAt(0).toUpperCase() + addressed[1]!.slice(1).toLowerCase())
+    ? (addressed.name.toLowerCase() === "spmt" ? "Stella"
+      : addressed.name.charAt(0).toUpperCase() + addressed.name.slice(1).toLowerCase())
     : "Stella";
-  const body = addressed ? addressed[2]!.trim() : undefined;
-  if (adultModeCommand(text) || (body !== undefined && adultModeCommand(body))) {
+  // Name up front (optionally after a greeting): prompt is what
+  // follows it, as before. Name in the middle/end: the whole
+  // message is the prompt — removing the name would mangle it.
+  const atStart = addressed
+    ? /^(?:hey|yo|hi|hello)?\s*[!]?$/i.test(text.slice(0, addressed.index)) : false;
+  const body = addressed
+    ? (atStart ? text.slice(addressed.end).replace(/^[,!:;]?\s*/, "").trim() : text)
+    : undefined;
+  const withoutName = addressed
+    ? (text.slice(0, addressed.index) + text.slice(addressed.end)).replace(/\s+/g, " ").trim()
+    : text;
+  if (adultModeCommand(text) || adultModeCommand(withoutName)
+      || (body !== undefined && adultModeCommand(body))) {
     return { kind: "adult" };
   }
   if (body !== undefined) {
-    const first = (body.split(/\s+/)[0] ?? "").toLowerCase().replace(/^!/, "");
-    if (first && PUBLIC_LOUNGE_WORDS.has(first)) return undefined;
+    if (atStart) {
+      const first = (body.split(/\s+/)[0] ?? "").toLowerCase().replace(/^!/, "");
+      if (first && PUBLIC_LOUNGE_WORDS.has(first)) return undefined;
+    }
     return { kind: "persona", prompt: body, persona };
   }
+  if (bangOwned) return undefined;
   const botId = (botDiscordUserId ?? "").trim();
   // Reply to one of our messages (bot or persona webhook): the reply
   // itself is the address, no name needed. Persona follows the replied
