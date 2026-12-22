@@ -69,7 +69,16 @@ export class FallbackChatProvider implements StellarChatProviderV1 {
         if (!(error instanceof StellarProviderError)) throw error;
         failures.push(error.message);
         console.error(`[stellar-chain] provider ${name} failed, failing over: ${error.message}`);
-        this.cooldownUntil.set(name, now + (this.options.cooldownMs ?? 60_000));
+        // Deterministic config failures (bad model/key: 400/401/403/404)
+        // will not heal in a minute — benching them for only 60s meant
+        // every reply re-tried three dead providers before Cloudflare
+        // answered (slow replies, MT 2026-12-22). Bench 6h; a redeploy
+        // with fixed config resets it immediately.
+        const status = Number(/returned (\d{3})/.exec(error.message)?.[1] ?? 0);
+        const benchMs = [400, 401, 403, 404].includes(status)
+          ? Math.max(this.options.cooldownMs ?? 60_000, 6 * 60 * 60_000)
+          : (this.options.cooldownMs ?? 60_000);
+        this.cooldownUntil.set(name, now + benchMs);
       }
     }
     throw new StellarProviderError(`All chat providers failed: ${failures.join("; ")}`, true);

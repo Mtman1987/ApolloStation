@@ -100,3 +100,17 @@ test("chain result carries provider and model for the DM footer", async () => {
   assert.equal(result.provider, "gemini");
   assert.equal(result.model, "gemini-2.5-flash");
 });
+
+test("deterministic 404 benches provider for hours, not a minute", async () => {
+  const calls = [];
+  const fetchImpl = async (url) => { calls.push(url); return url.includes("generativelanguage") ? fail(404) : ok("from groq"); };
+  let now = 0;
+  const gemini = new HostedChatCompletionsProvider({ name: "gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", apiKey: "g", model: "m", fetchImpl });
+  const groq = new HostedChatCompletionsProvider({ name: "groq", baseUrl: "https://api.groq.com/openai/v1", apiKey: "q", model: "m", fetchImpl });
+  const chain = new FallbackChatProvider([{ name: "gemini", provider: gemini }, { name: "groq", provider: groq }], { cooldownMs: 60_000, now: () => now });
+  assert.equal((await chain.complete(message)).text, "from groq");
+  now = 61_000; // past the old 60s cooldown
+  assert.equal((await chain.complete(message)).text, "from groq");
+  assert.equal(calls.filter((u) => u.includes("generativelanguage")).length, 1,
+    "404 provider not retried after a minute");
+});
