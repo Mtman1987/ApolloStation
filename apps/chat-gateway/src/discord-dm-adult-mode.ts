@@ -25,6 +25,10 @@ type AssistantClient = Pick<SpmtClient, "invokeCommunityAssistant" | "getExecuti
 // MT's DM channel with the bot (not a secret; same default the dev-store
 // client carries). DEV_STORE_CHANNEL_ID overrides when provisioned.
 const MT_DM_CHANNEL_ID = "1416041303707353119";
+// MT's Discord user id (not a secret; same default the dev-store client
+// and spmt-service owner resolution carry). DEV_STORE_DISCORD_USER_ID
+// overrides when provisioned.
+const MT_DISCORD_USER_ID = "767875979561009173";
 const MAX_VIDEO_BYTES = 25 * 1024 * 1024;
 const MAX_DOWNLOAD_BYTES = 10 * 1024 * 1024; // heap cap is 128MB; stream, don't buffer
 const MAX_GIF_BYTES = 8 * 1024 * 1024;
@@ -95,6 +99,8 @@ export class DiscordDmAdultModeAssistant {
     sweepTenantId?: string;
     sweepConnectionId?: string;
     sweepChannelId?: string;
+    /** Owner Discord user id for the sandbox bypass; defaults to DEV_STORE_DISCORD_USER_ID / MT. */
+    ownerDiscordUserId?: string;
     ffmpegBinary?: string;
     /** Injected lane adapters; absent lane = honest degrade, never fake. */
     laneExecutors?: DmLaneExecutors;
@@ -115,6 +121,18 @@ export class DiscordDmAdultModeAssistant {
   private fetchImpl(): typeof fetch { return this.options.fetchImpl ?? fetch; }
   private dmChannelId(): string {
     return (this.options.sweepChannelId ?? process.env.DEV_STORE_CHANNEL_ID ?? MT_DM_CHANNEL_ID).trim();
+  }
+  private ownerDiscordUserId(): string {
+    return (this.options.ownerDiscordUserId ?? process.env.DEV_STORE_DISCORD_USER_ID ?? MT_DISCORD_USER_ID).trim();
+  }
+  /**
+   * Owner sandbox: MT's own DM channel + MT's Discord user id, both from
+   * server-side config (never from the message beyond the author id
+   * Discord itself stamps). This is the only identity-bypass surface.
+   */
+  private isOwnerSandbox(message: DmMessage): boolean {
+    return message.channelId === this.dmChannelId()
+      && message.providerUserId === this.ownerDiscordUserId();
   }
 
   private async store(): Promise<DevStoreLike | undefined> {
@@ -173,19 +191,51 @@ export class DiscordDmAdultModeAssistant {
 
   async handle(message: DmMessage): Promise<void> {
     if (message.provider !== "discord" || message.guildId || message.isBot || !message.text.trim()) return;
-    let identity;
+    let identity: { userId: string; tenantRole?: string | null } | undefined;
+    let identityError: string | undefined;
     try {
       identity = await (this.options.resolveIdentity ?? resolveProviderIdentity)(this.options.client as SpmtClient,message.tenantId,"discord",message.providerUserId);
     } catch (error) {
-      // Unlinked DMs are ignored (no passive identity), but never silently:
-      // a tenant/identity mismatch must be visible in the logs.
-      console.error(`[discord-dm] identity resolve failed tenant=${message.tenantId} message=${message.messageId}:`,
-        error instanceof Error ? error.message : "unknown error");
-      return;
+      identityError = error instanceof Error ? error.message : "unknown error";
     }
-    if (identity.tenantRole !== "owner") {
-      console.info(`[discord-dm] ignoring DM from non-owner role=${identity.tenantRole} tenant=${message.tenantId} message=${message.messageId}`);
-      return;
+    if (!identity || identity.tenantRole !== "owner") {
+      if (this.isOwnerSandbox(message)) {
+        // Owner sandbox bypass (2026-12-21 Hello): MT's Discord identity
+        // is not linked to an active SPMT user under the sweep tenant, so
+        // resolve 404s (or resolves non-owner) and the DM died before the
+        // claim. MT in his own configured DM channel IS the owner for
+        // this sandbox surface — proceed instead of going silent. Keep
+        // the canonical userId when resolve succeeded; only a failed
+        // resolve falls back to a stable synthetic owner id. No
+        // grandfather/link is created here: minting a second SPMT user
+        // for MT would split his identity from his real owner account.
+        const userId = identity?.userId ?? `discord-owner-${message.providerUserId}`;
+        console.info(`[discord-dm] owner-sandbox-bypass tenant=${message.tenantId} message=${message.messageId} user=${userId} reason=${identity ? `role=${identity.tenantRole ?? "null"}` : `resolve-failed: ${identityError}`}`);
+        identity = { userId, tenantRole: "owner" };
+      } else if (message.channelId === this.dmChannelId()) {
+        // Never silent in the owner channel: a DM there that we cannot
+        // attribute to the owner (config drift, unlinked identity) still
+        // gets one honest reply, claimed first so sweep/gateway replays
+        // cannot spam it.
+        console.error(`[discord-dm] identity resolve failed in owner channel tenant=${message.tenantId} message=${message.messageId} author=${message.providerUserId}: ${identityError ?? `role=${identity?.tenantRole ?? "null"}`}`);
+        if (this.settings.claimMessage(message.tenantId,`discord-unresolved-${message.providerUserId}`,message.messageId)) {
+          await this.failureReply(message, undefined,
+            "your Discord identity isn't linked to the owner account yet, so I can't run this as you").catch((replyError) => {
+            console.error("[discord-dm] identity failure reply itself failed:",
+              replyError instanceof Error ? replyError.message : "unknown error");
+          });
+        }
+        return;
+      } else {
+        // Unlinked/non-owner DMs elsewhere are ignored (no passive
+        // identity, no reply to strangers), but never silently in logs.
+        if (identityError) {
+          console.error(`[discord-dm] identity resolve failed tenant=${message.tenantId} message=${message.messageId}: ${identityError}`);
+        } else {
+          console.info(`[discord-dm] ignoring DM from non-owner role=${identity?.tenantRole} tenant=${message.tenantId} message=${message.messageId}`);
+        }
+        return;
+      }
     }
     if (!this.settings.claimMessage(message.tenantId,identity.userId,message.messageId)) {
       console.info(`[discord-dm] DM already claimed, skipping duplicate message=${message.messageId}`);

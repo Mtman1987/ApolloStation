@@ -68,7 +68,9 @@ test("owner DM uses Apollo Stellar invocation and sends its completed result int
 test("non-owner DMs are ignored and never enter the assistant", async () => {
   const f = await fixture("member");
   try {
-    await f.assistant.handle(dm("private message"));
+    // Outside the owner sandbox (other channel + other author): ignored.
+    // MT in his own channel bypasses a non-owner role — see bypass tests.
+    await f.assistant.handle(dm("private message", { channelId: "999999999999999999", providerUserId: "111111111111111111" }));
     assert.equal(f.invocations.length,0);
     assert.equal(f.sent.length,0);
   } finally { await f.close(); }
@@ -176,5 +178,86 @@ test("job still running at the total budget gets a timeout reply, never silence"
     await f.assistant.whenIdle();
     assert.equal(f.sent.length, 1);
     assert.match(f.sent[0].text, /timed out/);
+  } finally { await f.close(); }
+});
+
+// Owner-sandbox identity bypass (2026-12-21 Hello): resolve 404 /
+// non-owner role must not silence MT in his own DM channel.
+test("owner sandbox: identity resolve 404 still claims, invokes, and replies", async () => {
+  const f = await fixture("owner", {
+    async getExecutionJob() {
+      return { billedUserId: "discord-owner-767875979561009173", state: "succeeded", result: { text: "Hey MT, I'm here." } };
+    },
+  }, { resolveIdentity: async () => { throw new Error("Provider identity is not linked to an active SPMT user"); } });
+  try {
+    await f.assistant.handle(dm("Hello", { tenantId: "spacemountainlive" }));
+    assert.equal(f.invocations.length, 1);
+    assert.equal(f.invocations[0].input.userId, "discord-owner-767875979561009173");
+    assert.equal(f.sent.length, 1);
+    assert.equal(f.sent[0].text, "Hey MT, I'm here.");
+  } finally { await f.close(); }
+});
+
+test("owner sandbox: resolved non-owner keeps canonical userId and replies", async () => {
+  const f = await fixture("member");
+  try {
+    await f.assistant.handle(dm("Hello", { tenantId: "spacemountainlive" }));
+    assert.equal(f.invocations.length, 1);
+    assert.equal(f.invocations[0].input.userId, "canonical-owner");
+    assert.equal(f.sent.length, 1);
+  } finally { await f.close(); }
+});
+
+test("owner channel, wrong author: honest identity reply once, no invoke, no replay spam", async () => {
+  const f = await fixture("owner", {}, {
+    resolveIdentity: async () => { throw new Error("Provider identity is not linked to an active SPMT user"); },
+  });
+  try {
+    const msg = dm("Hello", { providerUserId: "111111111111111111", username: "someone-else" });
+    await f.assistant.handle(msg);
+    await f.assistant.handle(msg);
+    assert.equal(f.invocations.length, 0);
+    assert.equal(f.sent.length, 1);
+    assert.match(f.sent[0].text, /isn't linked to the owner account/);
+  } finally { await f.close(); }
+});
+
+test("non-owner DM outside the owner channel stays ignored with no reply", async () => {
+  const f = await fixture("owner", {}, {
+    resolveIdentity: async () => { throw new Error("Provider identity is not linked to an active SPMT user"); },
+  });
+  try {
+    await f.assistant.handle(dm("Hello", { channelId: "999999999999999999", providerUserId: "111111111111111111" }));
+    assert.equal(f.invocations.length, 0);
+    assert.equal(f.sent.length, 0);
+  } finally { await f.close(); }
+});
+
+test("owner sandbox bypass posts a real embed (mock Discord REST), not just text", async () => {
+  const calls = [];
+  const discord = async (url, init = {}) => {
+    calls.push({ url: String(url), method: init.method ?? "GET", body: init.body ? JSON.parse(init.body) : undefined });
+    return new Response(JSON.stringify({ id: "1416041303707353300" }),
+      { status: 200, headers: { "content-type": "application/json" } });
+  };
+  const f = await fixture("owner", {
+    async getExecutionJob() {
+      return { billedUserId: "discord-owner-767875979561009173", state: "succeeded",
+        result: { text: "Embed hello, MT.", provider: "gemini", model: "gemini-2.5-flash" } };
+    },
+  }, {
+    resolveIdentity: async () => { throw new Error("Provider identity is not linked to an active SPMT user"); },
+    discordBotToken: "test-bot-token",
+    fetchImpl: discord,
+  });
+  try {
+    await f.assistant.handle(dm("Hello", { tenantId: "spacemountainlive" }));
+    assert.equal(f.sent.length, 0, "embed path, no text fallback");
+    const post = calls.find((c) => c.method === "POST");
+    assert.ok(post, "embed POST happened");
+    assert.match(post.url, /\/channels\/1416041303707353119\/messages/);
+    assert.equal(post.body.embeds[0].description, "Embed hello, MT.");
+    assert.ok(!("components" in post.body));
+    assert.equal(post.body.message_reference.message_id, "1416041303707353120");
   } finally { await f.close(); }
 });
