@@ -101,6 +101,18 @@ test("sisters: avatar swap variants follow answering sister + handoff", () => {
   assert.equal(state.embedSettings.stellaHandoffAvatarUrl, "https://example.com/stella-puck.png");
 });
 
+test("embed defaults: blank cog settings fall back to bot avatar logo + thumbnail", () => {
+  const bot = "https://cdn.discordapp.com/avatars/123/abc.png?size=128";
+  const embed = buildPersonaEmbed("hi", undefined, "Stella", { settings: {}, fallbackAvatarUrl: bot });
+  assert.equal(embed.author.name, "Stella · spacemountainlive");
+  assert.equal(embed.author.icon_url, bot);
+  assert.equal(embed.thumbnail.url, bot);
+  // No fallback known yet: omit icon/thumbnail rather than a dead URL.
+  const bare = buildPersonaEmbed("hi", undefined, "Stella", { settings: {} });
+  assert.equal(bare.author.icon_url, undefined);
+  assert.equal(bare.thumbnail, undefined);
+});
+
 test("sisters: seeded static lore rides both surfaces, no autonomous events", () => {
   assert.equal(SISTER_LORE.relationship, "sisters");
   assert.ok(SISTER_LORE.facts.length >= 4 && SISTER_LORE.facts.length <= 8);
