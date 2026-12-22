@@ -38,8 +38,24 @@ test("public trigger sweeps commands/persona names, guild only, no lounge theft"
   assert.equal(parsePublicDiscordTrigger(guild("!points")), undefined);
   assert.deepEqual(parsePublicDiscordTrigger(guild("hey Athena guess what?")),
     { kind: "persona", prompt: "guess what?", persona: "Athena" });
-  assert.deepEqual(parsePublicDiscordTrigger(guild("yo Blaze where you at?"), undefined, ["Blaze"]),
+  // Extra aliases: max 3, owner/admin only (MT 2026-12-22).
+  assert.equal(parsePublicDiscordTrigger(guild("yo Blaze where you at?"), undefined, ["Blaze"]), undefined);
+  assert.deepEqual(parsePublicDiscordTrigger(guild("yo Blaze where you at?"), undefined, ["Blaze"], { aliasAllowed: true }),
     { kind: "persona", prompt: "where you at?", persona: "Blaze" });
+  assert.equal(parsePublicDiscordTrigger(guild("yo Four where you at?"), undefined,
+    ["One", "Two", "Three", "Four"], { aliasAllowed: true }), undefined, "4th alias never fires");
+  // @spmt anywhere is the OS fallback -> Stella; name beats it.
+  assert.deepEqual(parsePublicDiscordTrigger(guild("hey @spmt tell me a joke")),
+    { kind: "persona", prompt: "hey tell me a joke", persona: "Stella" });
+  // Replying to a bot/persona message triggers with no name needed.
+  assert.deepEqual(parsePublicDiscordTrigger(guild("just making sure you are around",
+    { replyTo: { messageId: "999", authorUsername: "Stella", authorIsBot: true } })),
+    { kind: "persona", prompt: "just making sure you are around", persona: "Stella" });
+  assert.deepEqual(parsePublicDiscordTrigger(guild("and another thing",
+    { replyTo: { messageId: "999", authorUsername: "Athena", authorIsBot: true } })),
+    { kind: "persona", prompt: "and another thing", persona: "Athena" });
+  assert.equal(parsePublicDiscordTrigger(guild("replying to a human",
+    { replyTo: { messageId: "999", authorUsername: "someone", authorIsBot: false } })), undefined);
   assert.equal(parsePublicDiscordTrigger(guild("just chatting")), undefined);
   // DMs never trigger publicly; bots never trigger.
   assert.equal(parsePublicDiscordTrigger({ text: "stella hi" }), undefined);
