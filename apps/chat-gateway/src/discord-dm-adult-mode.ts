@@ -46,14 +46,84 @@ const MAX_GIF_BYTES = 8 * 1024 * 1024;
  * DM always gets exactly one Athena reply — and poisoned history turns
  * are cleaned before they can teach the model to do it again.
  */
+const DM_LABEL = String.raw`(?:User|Human|MT|Athena|Assistant|AI)`;
+const DM_LABEL_LINE = new RegExp(String.raw`(?:^|\n)[ \t>*_]*(?:\*\*|__)?[ \t]*(${DM_LABEL})[ \t]*(?:\*\*|__)?[ \t]*:[ \t]*(?:\*\*|__)?[ \t]*`, "gi");
+// Meta-reasoning about the reply itself (tone choices, "keep it playful",
+// "I made that choice…") is never part of the message MT should see.
+const DM_META = /\b(?:I (?:made|chose|decided|should have|realized|think it'?s time)|keep (?:it|the tone|the conversation)|the tone|tone (?:light|playful|choice)|meta(?:-reasoning| commentary)?|conversation (?:open|flow|going|go with)|no pressure(?: language)?|open-ended|playful opener|staying focused|sexualizing|in the (?:first|previous) response|my (?:response|reply) (?:should|will|is)|let the conversation)\b/i;
+
+function dmNorm(text: string): string {
+  return text.toLowerCase().replace(/[*_>"“”'’`]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+}
+
+/** Drop repeated paragraphs/lines and repeated long sentences (loop guard). */
+function dedupeDmText(text: string): string {
+  const seenBlocks = new Set<string>();
+  const blocks: string[] = [];
+  for (const block of text.split(/\n{2,}/)) {
+    const lines: string[] = [];
+    for (const line of block.split("\n")) {
+      const key = dmNorm(line);
+      if (key && seenBlocks.has(key)) continue;
+      if (key) seenBlocks.add(key);
+      lines.push(line);
+    }
+    const joined = lines.join("\n").trim();
+    if (!joined) continue;
+    // Sentence-level loop: same long sentence said again in one block.
+    const sentences = joined.match(/[^.!?…]+[.!?…]+["”']?\s*|[^.!?…]+$/g) ?? [joined];
+    const seenSentences = new Set<string>();
+    const kept = sentences.filter((sentence) => {
+      const key = dmNorm(sentence);
+      if (key.split(" ").length < 4) return true;
+      if (seenSentences.has(key)) return false;
+      seenSentences.add(key);
+      return true;
+    });
+    blocks.push(kept.join("").trim());
+  }
+  return blocks.filter(Boolean).join("\n\n").trim();
+}
+
 export function singleDmReply(text: string): string {
-  let out = String(text ?? "").trim().replace(/^(?:Athena|Assistant|AI)\s*:\s*/i, "");
-  const cut = out.search(/\n\s*(?:User|Human|MT|Athena|Assistant|AI)\s*:/i);
-  if (cut >= 0) out = out.slice(0, cut);
-  return out.trim();
+  const raw = String(text ?? "").trim();
+  if (!raw) return "";
+  // Split on transcript labels, plain or markdown-bold (**Athena:**) —
+  // the bold form slipped past the first guard and looped (MT 2026-12-21).
+  const segments: Array<{ label?: string; body: string }> = [];
+  let last = 0;
+  let pendingLabel: string | undefined;
+  for (const match of raw.matchAll(DM_LABEL_LINE)) {
+    const index = match.index ?? 0;
+    segments.push({ ...(pendingLabel ? { label: pendingLabel } : {}), body: raw.slice(last, index) });
+    pendingLabel = match[1]?.toLowerCase();
+    last = index + match[0].length;
+  }
+  segments.push({ ...(pendingLabel ? { label: pendingLabel } : {}), body: raw.slice(last) });
+
+  const preamble = dedupeDmText(segments[0]?.body ?? "");
+  const athena = segments.find((s) => s.label === "athena" || s.label === "assistant" || s.label === "ai");
+  let out: string;
+  if (athena && (!preamble || DM_META.test(preamble))) {
+    // Meta-reasoning preamble + a labeled reply: the labeled reply is the
+    // message; everything after it (repeats, more meta) is dropped.
+    out = dedupeDmText(athena.body);
+  } else {
+    out = preamble;
+  }
+  // Strip leftover meta paragraphs when real content remains.
+  const paragraphs = out.split(/\n{2,}/).filter(Boolean);
+  const nonMeta = paragraphs.filter((p) => !DM_META.test(p));
+  if (nonMeta.length > 0 && nonMeta.length < paragraphs.length) out = nonMeta.join("\n\n");
+  out = out.replace(/^(?:[*_> ]*)(?:Athena|Assistant|AI)[*_]*\s*:\s*[*_]*\s*/i, "").trim();
+  // Unwrap a fully bold/quoted reply (**"…"** as the whole message).
+  out = out.replace(/^(?:\*\*|__)([\s\S]+)(?:\*\*|__)$/, "$1").trim();
+  const quoted = out.match(/^["“]([\s\S]+)["”]$/);
+  if (quoted?.[1] && !quoted[1].includes("\n")) out = quoted[1].trim();
+  return out.slice(0, 2000).trim();
 }
 const DM_SINGLE_REPLY_RULE =
-  "Reply with exactly one message as Athena only. Never write the user's lines, never continue a transcript, never prefix your reply with 'Athena:', and stop after your reply.";
+  "Reply with exactly one message as Athena only. Never write the user's lines, never continue a transcript, never prefix your reply with 'Athena:', never explain your reasoning or tone choices, never repeat yourself, and stop after your reply.";
 
 export class DiscordDmAdultModeStore {
   private readonly db: DatabaseSync;
@@ -73,15 +143,25 @@ export class DiscordDmAdultModeStore {
   setAdultMode(tenantId: string, userId: string, enabled: boolean): void {
     this.db.prepare("INSERT INTO discord_dm_preferences(tenant_id,user_id,adult_mode,updated_at) VALUES(?,?,?,?) ON CONFLICT(tenant_id,user_id) DO UPDATE SET adult_mode=excluded.adult_mode,updated_at=excluded.updated_at").run(tenantId,userId,enabled?1:0,new Date().toISOString());
   }
-  adultHistory(tenantId: string, userId: string, limit = 30): Array<{role:string;text:string}> {
+  adultHistory(tenantId: string, userId: string, limit = 16): Array<{role:string;text:string}> {
     const rows = this.db.prepare("SELECT role,text FROM discord_dm_adult_history WHERE tenant_id=? AND user_id=? ORDER BY id DESC LIMIT ?").all(tenantId,userId,limit) as Array<{role:string;text:string}>;
-    return rows.reverse();
+    // Poison clean on read: stored loop/meta replies are sanitized (and
+    // dropped if nothing real remains) so they can't teach repetition.
+    const cleaned: Array<{role:string;text:string}> = [];
+    for (const row of rows.reverse()) {
+      const text = row.role === "user" ? row.text.slice(0, 1200) : singleDmReply(row.text).slice(0, 1200);
+      if (!text) continue;
+      const prev = cleaned[cleaned.length - 1];
+      if (prev && prev.role === row.role && dmNorm(prev.text) === dmNorm(text)) continue;
+      cleaned.push({ role: row.role, text });
+    }
+    return cleaned;
   }
   appendAdultTurn(tenantId: string, userId: string, userText: string, assistantText: string): void {
     const now = new Date().toISOString();
     const insert = this.db.prepare("INSERT INTO discord_dm_adult_history(tenant_id,user_id,role,text,created_at) VALUES(?,?,?,?,?)");
-    insert.run(tenantId,userId,"user",userText.slice(0,6000),now);
-    insert.run(tenantId,userId,"assistant",assistantText.slice(0,6000),now);
+    insert.run(tenantId,userId,"user",userText.slice(0,2000),now);
+    insert.run(tenantId,userId,"assistant",singleDmReply(assistantText).slice(0,2000),now);
     this.db.prepare("DELETE FROM discord_dm_adult_history WHERE tenant_id=? AND user_id=? AND id NOT IN (SELECT id FROM discord_dm_adult_history WHERE tenant_id=? AND user_id=? ORDER BY id DESC LIMIT 100)").run(tenantId,userId,tenantId,userId);
   }
   close(): void { this.db.close(); }
@@ -547,17 +627,16 @@ export class DiscordDmAdultModeAssistant {
     const apiKey = (process.env.AI_HORDE_API_KEY ?? "").trim();
     try {
       const history = this.settings.adultHistory(message.tenantId, userId);
-      const prompt = [
-        "You are Athena, the owner's private Discord DM assistant. " + DM_SINGLE_REPLY_RULE + " Adult Mode is ON: all participants are unambiguously 18+ and consenting; candid mature conversation is allowed within applicable safety rules. No minors, age ambiguity, coercion, or sexualized real people. Respect stop/safeword requests immediately.",
-        ...history.map((turn) => `${turn.role === "user" ? "User" : "Athena"}: ${turn.role === "user" ? turn.text : singleDmReply(turn.text)}`),
-        `User: ${message.text}`,
-        "Athena:",
-      ].join("\n\n").slice(-24000);
+      const system = "You are Athena, the owner's private Discord DM assistant. " + DM_SINGLE_REPLY_RULE + " Adult Mode is ON: all participants are unambiguously 18+ and consenting; candid mature conversation is allowed within applicable safety rules. No minors, age ambiguity, coercion, or sexualized real people. Respect stop/safeword requests immediately.";
+      const turns = history.map((turn) => `${turn.role === "user" ? "User" : "Athena"}: ${turn.text}`);
+      // Drop oldest turns first; never tail-slice away the instruction.
+      while (turns.length > 0 && [system, ...turns, message.text].join("\n\n").length > 12000) turns.shift();
+      const prompt = [system, ...turns, `User: ${message.text.slice(0, 2000)}`, "Athena:"].join("\n\n");
       const fetchImpl = this.fetchImpl();
       const submit = await fetchImpl("https://aihorde.net/api/v2/generate/text/async", {
         method: "POST",
         headers: { "content-type": "application/json", apikey: apiKey || "0000000000", "Client-Agent": "SpaceMountain:1.0:spacemountain.live" },
-        body: JSON.stringify({ prompt, params: { max_length: 512, temperature: 0.8, top_p: 0.95, stop_sequence: ["\nUser:", "\nAthena:", "\nHuman:", "\nAssistant:"] }, models: [] }),
+        body: JSON.stringify({ prompt, params: { max_length: 192, max_context_length: 4096, temperature: 0.7, top_p: 0.9, rep_pen: 1.15, rep_pen_range: 1024, rep_pen_slope: 0.7, stop_sequence: ["\nUser:", "\nAthena:", "\nHuman:", "\nAssistant:", "\n**User:**", "\n**Athena:**", "\n**Human:**", "\n**Assistant:**"] }, models: [] }),
         signal: AbortSignal.timeout(30_000),
       });
       if (!submit.ok) throw new Error(`AI Horde submit HTTP ${submit.status}`);
