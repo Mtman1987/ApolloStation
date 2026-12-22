@@ -524,7 +524,7 @@ export async function recoverGalleryFromChannel(
     for (const raw of [...result.body].reverse()) {
       const message = raw as Record<string, unknown>;
       const messageId = typeof message.id === "string" ? message.id : "";
-      if (!/^\d{5,30}$/.test(messageId) || known().has(messageId)) continue;
+      if (!/^\d{5,30}$/.test(messageId)) continue;
       if ((next.galleryDeleted ?? []).includes(messageId)) continue;
       const attachments = Array.isArray(message.attachments) ? message.attachments : [];
       for (const rawAtt of attachments) {
@@ -547,6 +547,17 @@ export async function recoverGalleryFromChannel(
         const footer = (embed.footer ?? {}) as Record<string, unknown>;
         const provider = typeof footer.text === "string"
           ? footer.text.split("·").slice(1).join("·").trim() : "";
+        const existing = (next.gallery ?? []).find((item) => item.messageId === messageId);
+        if (existing) {
+          // Known index entry whose CDN URL was lost (invisible item):
+          // backfill url/channel from history instead of skipping it.
+          if (!existing.url || existing.channelId !== channelId) {
+            existing.url = url;
+            existing.channelId = channelId;
+            recovered += 1;
+          }
+          break;
+        }
         next = archiveDmGalleryItem(next, {
           kind, messageId, channelId, url,
           ...(kind !== "gif" && prompt && !prompt.startsWith("Saved as") ? { prompt: prompt.slice(0, 500) } : {}),
