@@ -15,6 +15,21 @@ import { DiscordDmAdultModeAssistant } from "../apps/chat-gateway/dist/discord-d
 const CHANNEL = "1416041303707353119";
 const SECRET = "test-gallery-secret";
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47]), Buffer.alloc(200, 7)]);
+// Parse a captured Discord call: JSON body, or multipart payload_json.
+function discordPayload(entry) {
+  try {
+    if (entry.body instanceof FormData) return JSON.parse(entry.body.get("payload_json"));
+    return JSON.parse(entry.body);
+  } catch { return undefined; }
+}
+function assertEmbedOnly(posts, label) {
+  for (const entry of posts) {
+    const body = discordPayload(entry);
+    assert.ok(body, `${label}: every Discord call carries a payload`);
+    assert.equal(body.content, undefined, `${label}: no plain-text message, embed only`);
+    assert.ok(body.embeds?.[0], `${label}: embed present`);
+  }
+}
 
 test("!img parses gallery vs generate, ignores other text", () => {
   assert.deepEqual(parseImgCommand("!img"), { prompt: "" });
@@ -249,10 +264,14 @@ test("adult DM !img acks queue, returns unblocked, posts image when done", async
     assert.equal(submits, 1);
     assert.equal(store.read().gallery.length, 1);
     assert.equal(store.read().gallery[0].kind, "image");
-    const imagePost = posts.map((entry) => { try { return JSON.parse(entry.body); } catch { return undefined; } })
-      .find((b) => b?.embeds?.[0]?.image?.url === "https://cdn.example/adult.png");
-    assert.ok(imagePost, "background completion posts the image embed");
+    assertEmbedOnly(posts, "adult !img");
+    const imagePost = posts.map(discordPayload)
+      .find((b) => b?.embeds?.[0]?.image?.url?.startsWith("attachment://generated."));
+    assert.ok(imagePost, "background completion posts ONE image embed (upload is the reply)");
     assert.match(imagePost.embeds[0].description, /\/api\/private-chat\/gallery\?k=/);
+    const strip = posts.filter((e) => e.method === "PATCH").map(discordPayload)
+      .find((b) => b?.embeds?.[0]?.fields?.at(-1)?.value?.includes("🗑️"));
+    assert.ok(strip, "image message itself gets the trash/control strip");
   } finally {
     releaseJob = true;
     await assistant.whenIdle().catch(() => undefined);
@@ -344,10 +363,16 @@ test("DM !img generates + archives, !img alone replies gallery URL", async () =>
     assert.equal(store.read().gallery.length, 1);
     assert.equal(store.read().gallery[0].kind, "image");
     assert.match(store.read().gallery[0].prompt, /red heeler/);
-    const embedPost = posts.map((p) => { try { return JSON.parse(p.body); } catch { return undefined; } })
-      .find((b) => b?.embeds?.[0]?.image?.url === "https://cdn.example/generated.png");
-    assert.ok(embedPost, "reply embed carries the generated image");
+    assertEmbedOnly(posts, "!img");
+    assert.equal(posts.filter((e) => e.method === "POST").length, 1,
+      "exactly one message: no plain post before the embed");
+    const embedPost = posts.map(discordPayload)
+      .find((b) => b?.embeds?.[0]?.image?.url?.startsWith("attachment://generated."));
+    assert.ok(embedPost, "the upload embed carries the generated image");
     assert.match(embedPost.embeds[0].description, /\/api\/private-chat\/gallery\?k=/);
+    assert.ok(posts.filter((e) => e.method === "PATCH").map(discordPayload)
+      .some((b) => b?.embeds?.[0]?.fields?.at(-1)?.value?.includes("🗑️")),
+      "image message itself gets the trash/control strip");
 
     posts.length = 0;
     await assistant.handle(dm("!img", "666666666666666666"));
@@ -487,10 +512,17 @@ test("video/GIF attachment converts+saves only, even Adult ON, no AI call", asyn
     assert.equal(store.read().gifEnabled, true);
     assert.equal(store.read().gifMessageId, "777777777777777777");
     assert.equal(store.read().gallery[0].kind, "gif");
-    const reply = posts.map((p) => { try { return JSON.parse(p.body); } catch { return undefined; } })
+    assertEmbedOnly(posts, "gif capture");
+    assert.equal(posts.filter((e) => e.method === "POST").length, 1,
+      "exactly one message: no plain 'added a gif' before the embed");
+    const reply = posts.map(discordPayload)
       .find((b) => b?.embeds?.[0]?.description?.includes("Saved as your special GIF"));
-    assert.ok(reply, "reply confirms save, with gallery link");
+    assert.ok(reply, "the GIF upload embed confirms save, with gallery link");
+    assert.equal(reply.embeds[0].image.url, "attachment://special.gif");
     assert.match(reply.embeds[0].description, /\/api\/private-chat\/gallery\?k=/);
+    assert.ok(posts.filter((e) => e.method === "PATCH").map(discordPayload)
+      .some((b) => b?.embeds?.[0]?.fields?.at(-1)?.value?.includes("🗑️")),
+      "GIF message itself gets the trash/control strip");
   } finally {
     assistant.close();
     await rm(directory, { recursive: true, force: true });

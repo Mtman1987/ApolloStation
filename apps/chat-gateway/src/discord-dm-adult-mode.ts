@@ -456,19 +456,27 @@ export class DiscordDmAdultModeAssistant {
     const mediaAttachments = (message.rich?.attachments ?? [])
       .filter((item) => isVideoAttachment(item) || isGifAttachment(item));
     if (mediaAttachments.length > 0) {
-      const notes: string[] = [];
-      for (const candidate of mediaAttachments) {
-        notes.push(await this.captureSpecialGif(message, candidate).catch((error) => {
-          console.error("[discord-dm] special GIF capture failed:", error instanceof Error ? error.message : "unknown error");
-          return "I couldn't save that as your special GIF — conversion failed on this node, so your special GIF is unchanged.";
-        }) ?? "I couldn't save that as your special GIF, so it is unchanged.");
-      }
       const secret = resolvePrivateDmControlSecret() || this.botToken();
       const galleryLink = secret
         ? dmGalleryUrl(this.options.controlBaseUrl ?? privateDmControlBaseUrl(), message.channelId, secret)
         : undefined;
-      await this.reply(message, [...notes,
-        ...(galleryLink ? [`🖼️ Gallery: ${galleryLink}`] : [])].join("\n\n"));
+      // A successful capture IS the reply: one embed message carrying
+      // the GIF attachment + control strip (MT 2026-12-21: no plain
+      // "added a gif" message before the embed, nothing without a
+      // trash can). Only failures still owe a separate embed note.
+      const notes: string[] = [];
+      for (const candidate of mediaAttachments) {
+        const result = await this.captureSpecialGif(message, candidate, galleryLink).catch((error) => {
+          console.error("[discord-dm] special GIF capture failed:", error instanceof Error ? error.message : "unknown error");
+          return { note: "I couldn't save that as your special GIF — conversion failed on this node, so your special GIF is unchanged.", replied: false };
+        });
+        if (result && !result.replied) notes.push(result.note);
+        else if (!result) notes.push("I couldn't save that as your special GIF, so it is unchanged.");
+      }
+      if (notes.length > 0) {
+        await this.reply(message, [...notes,
+          ...(galleryLink ? [`🖼️ Gallery: ${galleryLink}`] : [])].join("\n\n"));
+      }
       return;
     }
     if (enabled) {
@@ -481,13 +489,17 @@ export class DiscordDmAdultModeAssistant {
     const attachments = message.rich?.attachments ?? [];
     const route = await routeDmIntentWithClassifier(
       { text: message.text, attachments }, this.options.intentClassifier);
-    const gifNote = route.mode === "gif-slot"
+    const gifCapture = route.mode === "gif-slot"
       ? await this.captureSpecialGif(message).catch((error) => {
           console.error("[discord-dm] special GIF capture failed:", error instanceof Error ? error.message : "unknown error");
           return undefined;
         })
       : undefined;
+    // On success the capture embed already replied; only a failure
+    // note still rides along with whatever answers the caption.
+    const gifNote = gifCapture && !gifCapture.replied ? gifCapture.note : undefined;
     const bareAttachment = message.text.trim() === "[Attachment]";
+    if (gifCapture?.replied && bareAttachment) return;
     if (gifNote && bareAttachment) {
       await this.reply(message, gifNote);
       return;
@@ -666,11 +678,21 @@ export class DiscordDmAdultModeAssistant {
       if (!shrunk) throw new Error("generated GIF stayed too large for Discord upload even at the smallest size");
       imageBytes = shrunk;
     }
+    const state = await this.loadState().catch(() => undefined);
+    // ONE message total (MT 2026-12-21): the upload itself is the
+    // Athena embed — image in the embed slot, prompt + gallery link
+    // in the description, control strip patched on. No plain
+    // "here's the photo" post before a second embed, and the image
+    // message itself carries the trash can.
+    const embedText = [
+      `🖼️ ${prompt.slice(0, 500)}`,
+      galleryLink ? `Gallery: ${galleryLink}` : undefined,
+      state ? undefined : "(Gallery archive is unavailable on this node, so this one isn't saved to !img.)",
+    ].filter(Boolean).join("\n\n");
     const posted = await this.postAttachment(
       message, imageBytes, generated.contentType, `generated.${extension}`,
-      `🖼️ ${prompt.slice(0, 300)}`);
+      embedText, generated.provider);
     if (!posted) throw new Error("Discord refused the generated image upload");
-    const state = await this.loadState().catch(() => undefined);
     if (state) {
       this.state = archiveDmGalleryItem(state, {
         kind: "image", messageId: posted.id, prompt: prompt.slice(0, 500),
@@ -679,24 +701,28 @@ export class DiscordDmAdultModeAssistant {
       });
       await this.persistState();
     }
-    await this.reply(message, [
-      `🖼️ ${prompt.slice(0, 500)}`,
-      galleryLink ? `Gallery: ${galleryLink}` : undefined,
-      state ? undefined : "(Gallery archive is unavailable on this node, so this one isn't saved to !img.)",
-    ].filter(Boolean).join("\n\n"), generated.provider, posted.url);
+    await this.patchControls(message, posted.id,
+      { ...buildAthenaEmbed(embedText, generated.provider), image: { url: `attachment://generated.${extension}` } });
   }
 
-  /** Store media as a DM attachment message (the gallery/GIF storage). */
+  /**
+   * Post media as ONE Athena embed message: attachment + embed whose
+   * image slot references it, no plain-text content (MT 2026-12-21).
+   * The caller patches the control strip onto this same message, so
+   * the storage message is the reply — never a duplicate pair.
+   */
   private async postAttachment(
-    message: DmMessage, bytes: Buffer, contentType: string, filename: string, content: string,
+    message: DmMessage, bytes: Buffer, contentType: string, filename: string,
+    embedText: string, provider?: string,
   ): Promise<{ id: string; url?: string } | undefined> {
     const token = this.botToken();
     if (!token) return undefined;
     const form = new FormData();
     form.append("payload_json", JSON.stringify({
-      content: content.slice(0, 1900),
+      embeds: [{ ...buildAthenaEmbed(embedText, provider), image: { url: `attachment://${filename}` } }],
       attachments: [{ id: 0, filename }],
       allowed_mentions: { parse: [] },
+      message_reference: { message_id: message.messageId, fail_if_not_exists: false },
     }));
     form.append("files[0]", new Blob([Uint8Array.from(bytes)], { type: contentType }), filename);
     const response = await this.fetchImpl()(`https://discord.com/api/v10/channels/${message.channelId}/messages`, {
@@ -1029,13 +1055,14 @@ export class DiscordDmAdultModeAssistant {
   private async captureSpecialGif(
     message: DmMessage,
     explicit?: { url: string; name: string; contentType?: string; size?: number },
-  ): Promise<string | undefined> {
+    galleryLink?: string,
+  ): Promise<{ note: string; replied: boolean } | undefined> {
     const attachments = message.rich?.attachments ?? [];
     const candidate = explicit
       ?? attachments.find((item) => isVideoAttachment(item) || isGifAttachment(item));
     if (!candidate) return undefined;
     // Serialize conversions: one ffmpeg at a time on the tiny node.
-    const run = this.gifQueue.then(() => this.captureSpecialGifInner(message, candidate));
+    const run = this.gifQueue.then(() => this.captureSpecialGifInner(message, candidate, galleryLink));
     this.gifQueue = run.catch(() => undefined);
     return run;
   }
@@ -1043,17 +1070,18 @@ export class DiscordDmAdultModeAssistant {
   private async captureSpecialGifInner(
     message: DmMessage,
     attachment: { url: string; name: string; contentType?: string; size?: number },
-  ): Promise<string> {
+    galleryLink?: string,
+  ): Promise<{ note: string; replied: boolean }> {
     const state = await this.loadState();
     const token = this.botToken();
     const size = attachment.size ?? 0;
     if (!state || !token) {
-      return "I saw that media, but the special-GIF store isn't available on this node yet, so I couldn't keep it as your special GIF.";
+      return { note: "I saw that media, but the special-GIF store isn't available on this node yet, so I couldn't keep it as your special GIF.", replied: false };
     }
     if (size > MAX_VIDEO_BYTES) {
       state.gifSourceMessageId = message.messageId;
       await this.persistState();
-      return "That file is over 25MB, so I didn't convert it — your special GIF is unchanged.";
+      return { note: "That file is over 25MB, so I didn't convert it — your special GIF is unchanged.", replied: false };
     }
     const directory = await mkdtemp(join(tmpdir(), "apollo-dm-gif-"));
     try {
@@ -1062,7 +1090,7 @@ export class DiscordDmAdultModeAssistant {
       if (!downloaded) {
         state.gifSourceMessageId = message.messageId;
         await this.persistState();
-        return "I couldn't download that attachment within the node's size limit, so your special GIF is unchanged.";
+        return { note: "I couldn't download that attachment within the node's size limit, so your special GIF is unchanged.", replied: false };
       }
       const inputStat = await stat(inputPath);
       const isGif = isGifAttachment(attachment);
@@ -1075,7 +1103,7 @@ export class DiscordDmAdultModeAssistant {
       }
       let response: Response | undefined;
       if (!needsConvert) {
-        response = await this.postSpecialGif(message, token, await readFile(inputPath));
+        response = await this.postSpecialGif(message, token, galleryLink, await readFile(inputPath));
       } else {
         // Size ladder: convert, check bytes, upload; a Discord 413
         // (or an over-limit result) drops to the next smaller rung.
@@ -1084,14 +1112,14 @@ export class DiscordDmAdultModeAssistant {
           const converted = await this.convertToGif(inputPath, gifPath, rung);
           if (!converted) {
             if (index === 0 && isGif && inputStat.size <= MAX_GIF_BYTES) {
-              response = await this.postSpecialGif(message, token, await readFile(inputPath));
+              response = await this.postSpecialGif(message, token, galleryLink, await readFile(inputPath));
               break;
             }
             state.gifSourceMessageId = message.messageId;
             await this.persistState();
-            return isGif
+            return { replied: false, note: isGif
               ? "That GIF is too large for the DM slot and conversion isn't available on this node right now (no working ffmpeg), so your special GIF is unchanged."
-              : "Video-to-GIF conversion isn't available on this node right now (no working ffmpeg), so that video was not set as your special GIF. Send a GIF directly and I'll keep it.";
+              : "Video-to-GIF conversion isn't available on this node right now (no working ffmpeg), so that video was not set as your special GIF. Send a GIF directly and I'll keep it." };
           }
           const gifStat = await stat(gifPath).catch(() => undefined);
           if (!gifStat || gifStat.size > MAX_GIF_BYTES) {
@@ -1099,7 +1127,7 @@ export class DiscordDmAdultModeAssistant {
             continue;
           }
           console.info(`[discord-dm] GIF rung ${rung.width}px/${rung.fps}fps/${rung.maxColors}c fits (${gifStat.size} bytes)`);
-          response = await this.postSpecialGif(message, token, await readFile(gifPath));
+          response = await this.postSpecialGif(message, token, galleryLink, await readFile(gifPath));
           if (response.status !== 413) break;
           console.info(`[discord-dm] Discord 413 at ${rung.width}px, trying smaller GIF rung`);
           response = undefined;
@@ -1107,14 +1135,14 @@ export class DiscordDmAdultModeAssistant {
         if (!response) {
           state.gifSourceMessageId = message.messageId;
           await this.persistState();
-          return "That GIF stayed too large for the DM slot even at the smallest size, so your special GIF is unchanged.";
+          return { note: "That GIF stayed too large for the DM slot even at the smallest size, so your special GIF is unchanged.", replied: false };
         }
       }
       if (!response.ok) {
-        return `Discord refused the GIF upload (HTTP ${response.status}), so your special GIF is unchanged.`;
+        return { note: `Discord refused the GIF upload (HTTP ${response.status}), so your special GIF is unchanged.`, replied: false };
       }
       const posted = await response.json() as { id?: unknown; attachments?: Array<{ url?: unknown }> };
-      if (typeof posted.id !== "string") return "The GIF upload didn't return a message id, so your special GIF is unchanged.";
+      if (typeof posted.id !== "string") return { note: "The GIF upload didn't return a message id, so your special GIF is unchanged.", replied: false };
       state.gifMessageId = posted.id;
       state.gifEnabled = true;
       state.gifSourceMessageId = message.messageId;
@@ -1127,7 +1155,11 @@ export class DiscordDmAdultModeAssistant {
         ...(typeof url === "string" ? { url } : {}),
       });
       await this.persistState();
-      return "🎞️ Saved as your special GIF — it's on now. Tap 🚫 on any of my replies to hide it, 🎞️ to bring it back.";
+      // The GIF upload message IS the reply embed; patch the control
+      // strip onto it so it carries the trash can too (MT 2026-12-21).
+      await this.patchControls(message, posted.id,
+        { ...buildAthenaEmbed(specialGifEmbedText(galleryLink)), image: { url: "attachment://special.gif" } });
+      return { note: "🎞️ Saved as your special GIF — it's on now. Tap 🚫 on any of my replies to hide it, 🎞️ to bring it back.", replied: true };
     } finally {
       await rm(directory, { recursive: true, force: true }).catch(() => undefined);
     }
@@ -1211,12 +1243,15 @@ export class DiscordDmAdultModeAssistant {
     return this.ffmpegPromise;
   }
 
-  private async postSpecialGif(message: DmMessage, token: string, bytes: Buffer): Promise<Response> {
+  private async postSpecialGif(
+    message: DmMessage, token: string, galleryLink: string | undefined, bytes: Buffer,
+  ): Promise<Response> {
     const form = new FormData();
     form.append("payload_json", JSON.stringify({
-      content: "🎞️ Special GIF slot — tap 🎞️/🚫 on any Athena reply to show or hide it.",
+      embeds: [{ ...buildAthenaEmbed(specialGifEmbedText(galleryLink)), image: { url: "attachment://special.gif" } }],
       attachments: [{ id: 0, filename: "special.gif" }],
       allowed_mentions: { parse: [] },
+      message_reference: { message_id: message.messageId, fail_if_not_exists: false },
     }));
     form.append("files[0]", new Blob([Uint8Array.from(bytes)], { type: "image/gif" }), "special.gif");
     return this.fetchImpl()(`https://discord.com/api/v10/channels/${message.channelId}/messages`, {
@@ -1271,6 +1306,35 @@ export class DiscordDmAdultModeAssistant {
       return bytes.length <= MAX_GIF_BYTES ? bytes : undefined;
     } finally {
       await rm(directory, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
+
+  /**
+   * Patch the 🎞️/🔒/🗑️ control strip onto an already-posted embed
+   * message (the token needs the message id, hence two-step). Used
+   * for the GIF/image upload messages so they carry the trash can
+   * themselves instead of needing a second reply embed.
+   */
+  private async patchControls(
+    message: DmMessage, postedId: string,
+    embed: ReturnType<typeof buildAthenaEmbed>,
+  ): Promise<void> {
+    const token = this.botToken();
+    const secret = resolvePrivateDmControlSecret() || token;
+    if (!token || !secret) return;
+    const state = await this.loadState().catch(() => undefined);
+    const next = attachControls(embed, buildControlField({
+      baseUrl: this.options.controlBaseUrl ?? privateDmControlBaseUrl(),
+      channelId: message.channelId, messageId: postedId,
+      gifEnabled: Boolean(state?.gifEnabled), adultMode: Boolean(state?.adultMode),
+      ...(state?.gifMessageId ? { gifMessageId: state.gifMessageId } : {}),
+      secret,
+    }));
+    const patched = await discordRest(token, "PATCH",
+      `/channels/${message.channelId}/messages/${postedId}`,
+      { embeds: [next], allowed_mentions: { parse: [] } }, this.fetchImpl());
+    if (patched.status !== 200) {
+      console.error(`[discord-dm] control-strip PATCH failed: HTTP ${patched.status}`);
     }
   }
 
@@ -1346,6 +1410,13 @@ export class DiscordDmAdultModeAssistant {
       }
     }
   }
+}
+
+function specialGifEmbedText(galleryLink?: string): string {
+  return [
+    "🎞️ Saved as your special GIF — it's on now. Tap 🚫 on any of my replies to hide it, 🎞️ to bring it back.",
+    ...(galleryLink ? [`🖼️ Gallery: ${galleryLink}`] : []),
+  ].join("\n\n");
 }
 
 function isVideoAttachment(item: { name: string; contentType?: string }): boolean {
