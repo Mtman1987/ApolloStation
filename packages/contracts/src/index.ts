@@ -520,6 +520,9 @@ export interface NormalizedChatMessageV1 {
     roles: Array<"broadcaster" | "moderator" | "member">;
   };
   mentions: Array<{ token: string; providerUserId: string; canonicalUserId?: string; username: string }>;
+  /** Reply parent (MT 2026-12-22 trigger rules): replying to a bot
+   *  message is a first-class trigger on Discord and Twitch. */
+  replyTo?: { messageId: string; authorProviderUserId?: string; authorUsername?: string; authorIsBot?: boolean };
 }
 
 export interface CommlinkTikTokEventV1 {
