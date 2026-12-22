@@ -3,7 +3,7 @@ import test from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DiscordDmAdultModeAssistant, singleDmReply } from "../apps/chat-gateway/dist/discord-dm-adult-mode.js";
+import { DiscordDmAdultModeAssistant, singleDmReply, adultHordeModelsFromStatus, isAdultRefusal, ADULT_HORDE_MODELS } from "../apps/chat-gateway/dist/discord-dm-adult-mode.js";
 
 const dm = (text, overrides = {}) => ({
   schemaVersion: 1, tenantId: "tenant-a", provider: "discord", connectionId: "discord-main",
@@ -308,4 +308,29 @@ test("standard DM transcript continuation is trimmed before sending", async () =
     assert.equal(f.sent[0].text, "First answer.");
     assert.match(f.invocations[0].input.presentation.instructions, /exactly one message as Athena only/);
   } finally { await f.close(); }
+});
+
+// MT 2026-12-21: models:[] let censored Llama-3.2-3B-Instruct refuse
+// adult chat with "server boundaries regarding explicit content".
+test("adult lane only routes to uncensored/RP Horde models", () => {
+  const models = adultHordeModelsFromStatus([
+    { name: "koboldcpp/Llama-3.2-3B-Instruct", count: 5 },
+    { name: "koboldcpp/L3-8B-Stheno-v3.2", count: 5 },
+    { name: "aphrodite/TheDrummer/Skyfall-31B-v4.2", count: 6 },
+    { name: "koboldcpp/SomeNew-Uncensored-12B", count: 2 },
+    { name: "koboldcpp/Qwen2.5-1.5B-Instruct", count: 2 },
+    { name: "koboldcpp/Llama-3-Lumimaid-8B-v0.1", count: 0 },
+  ]);
+  assert.ok(models.includes("koboldcpp/L3-8B-Stheno-v3.2"));
+  assert.ok(models.includes("aphrodite/TheDrummer/Skyfall-31B-v4.2"));
+  assert.ok(models.includes("koboldcpp/SomeNew-Uncensored-12B"));
+  assert.ok(!models.some((m) => /Instruct/.test(m)), models.join(","));
+  assert.ok(!models.includes("koboldcpp/Llama-3-Lumimaid-8B-v0.1")); // offline
+  assert.ok(ADULT_HORDE_MODELS.length >= 8);
+  assert.ok(!ADULT_HORDE_MODELS.some((m) => /Instruct/.test(m)));
+});
+
+test("censored adult refusal is detected, steamy reply is not", () => {
+  assert.ok(isAdultRefusal("That sounds intriguing; however, our server has certain boundaries regarding explicit content. Would you like to explore some alternative ideas that still fit within these guidelines?"));
+  assert.ok(!isAdultRefusal("Mmm, steamy sounds perfect — come closer and tell me exactly what you want."));
 });
