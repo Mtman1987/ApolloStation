@@ -47,7 +47,7 @@ async function reportReadiness(signal: AbortSignal) {
     const memoryRssBytes = await providerRssBytes(process.env.STELLAR_PROVIDER_PID);
     try {
       await client.reportExecutionWorker({ executionOwner: "stellar-core", workerId, executionTarget, state: providerHealthy ? "ready" : coldStartMs === undefined ? "starting" : "degraded", capabilityIds: [STELLAR_CHAT_CAPABILITY_ID], providerHealthy, startedAt, metrics: { ...worker.metrics(), ...(coldStartMs === undefined ? {} : { coldStartMs }), ...(memoryRssBytes === undefined ? {} : { memoryRssBytes }) }, leaseMs: 30_000 });
-    } catch { /* SPMT may still be starting; the next leased report retries safely. */ }
+    } catch (error) { process.stderr.write(`Stellar worker heartbeat report failed: ${error instanceof Error ? error.message : String(error)}\n`); }
     await pause(10_000, signal);
   }
 }
