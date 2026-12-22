@@ -178,6 +178,44 @@ test("Hostless cron endpoint is authenticated and wakes one due task per tick", 
   }
 });
 
+test("failed durable cron completion removes only its marker when activity is capped", async () => {
+  const priorCron = process.env.APOLLO_BULLETIN_USE_HOSTLESS_CRON;
+  const priorToken = process.env.APOLLO_BULLETIN_CRON_TOKEN;
+  process.env.APOLLO_BULLETIN_USE_HOSTLESS_CRON = "1";
+  process.env.APOLLO_BULLETIN_CRON_TOKEN = "cron-test-token";
+  let saveCount = 0;
+  let persisted = { tasks: [], activity: Array.from({ length: 300 }, (_, index) => ({ at: index, event: "prior-" + index })) };
+  const store = {
+    async loadQueue() { return structuredClone(persisted); },
+    async saveQueue(value) {
+      saveCount += 1;
+      if (saveCount === 2) throw new Error("injected completion write failure");
+      persisted = structuredClone(value);
+    },
+    async loadBrowserState() { return null; },
+    async saveBrowserState() {},
+  };
+  const app = createBulletinServer({ port: 0, store });
+  try {
+    const address = await app.listen();
+    const response = await fetch("http://127.0.0.1:" + address.port + "/api/cron/tick", {
+      method: "POST", headers: { authorization: "Bearer cron-test-token" },
+    });
+    assert.equal(response.status, 202);
+    await response.text();
+    for (let attempt = 0; attempt < 40 && !persisted.activity.some(item => item.event === "hostless-cron-tick-failed"); attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.ok(persisted.activity.some(item => item.event === "hostless-cron-tick-failed"));
+    assert.equal(persisted.activity.some(item => item.event === "hostless-cron-tick-completed"), false);
+    assert.equal(persisted.activity.length, 300);
+  } finally {
+    await app.close();
+    if (priorCron === undefined) delete process.env.APOLLO_BULLETIN_USE_HOSTLESS_CRON; else process.env.APOLLO_BULLETIN_USE_HOSTLESS_CRON = priorCron;
+    if (priorToken === undefined) delete process.env.APOLLO_BULLETIN_CRON_TOKEN; else process.env.APOLLO_BULLETIN_CRON_TOKEN = priorToken;
+  }
+});
+
 test("Hostless deploy config declares one named Bulletin dispatcher cron", async () => {
   const { readFile } = await import("node:fs/promises");
   const hostless = await readFile(new URL("../hostless.yaml", import.meta.url), "utf8");
