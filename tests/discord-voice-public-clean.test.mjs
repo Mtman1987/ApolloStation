@@ -57,7 +57,7 @@ test("!vid parsing + public triggers; voice text cleaning", () => {
   assert.equal(dmVoiceText("Hi 🔊 see https://example.com/x **now**"), "Hi see now");
 });
 
-async function fixture({ scope = "public", seed = {}, selfDeleteMs = 30 } = {}) {
+async function fixture({ scope = "public", seed = {}, selfDeleteMs = 30, channelMessages = [] } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "apollo-voice-"));
   const store = fakeStore(seed);
   const calls = [];
@@ -69,6 +69,7 @@ async function fixture({ scope = "public", seed = {}, selfDeleteMs = 30 } = {}) 
     if (String(url).endsWith("/webhooks") && (init.method ?? "GET") === "GET") {
       return jsonResponse(200, [{ id: "999999999999999999", name: "Stella", token: "hook-token" }]);
     }
+    if (String(url).includes("/messages?limit=")) return jsonResponse(200, channelMessages);
     if (String(url).endsWith("/users/@me")) {
       return jsonResponse(200, { id: "333333333333333333", avatar: "abc" });
     }
@@ -233,5 +234,30 @@ test("public: non-trigger guild message does not load state", async () => {
     f.store.load = async (key) => { loads += 1; return original(key); };
     assert.equal(await f.assistant.handlePublic(guildMsg("just chatting, no bot")), false);
     assert.equal(loads, 0);
+  } finally { await f.close(); }
+});
+
+test("public: orphan sweep deletes old persona embed, keeps gallery media + fresh", async () => {
+  const old = new Date(Date.now() - 3_600_000).toISOString();
+  const fresh = new Date().toISOString();
+  const msg = (id, timestamp, extra) => ({ id, timestamp, webhook_id: "999999999999999999",
+    author: { id: "999999999999999999" }, attachments: [], embeds: [], ...extra });
+  const f = await fixture({
+    seed: { [PUBLIC_DISCORD_STATE_KEY]: { gifEnabled: false, voiceEnabled: false,
+      gallery: [{ id: "img-1", kind: "image", messageId: "777777777777777771", channelId: CHANNEL }] } },
+    channelMessages: [
+      msg("777777777777777770", old, { embeds: [{ author: { name: "Stella · spacemountainlive" } }] }),
+      msg("777777777777777771", old, { embeds: [{ author: { name: "Stella · spacemountainlive" } }],
+        attachments: [{ filename: "generated.png" }] }),
+      msg("777777777777777772", fresh, { embeds: [{ author: { name: "Athena · spacemountainlive" } }] }),
+      msg("777777777777777773", old, { attachments: [{ filename: "voice-message.ogg" }] }),
+    ] });
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const deleted = f.calls.filter((c) => c.method === "DELETE").map((c) => c.url);
+    assert.ok(deleted.some((u) => u.endsWith("/messages/777777777777777770")), "orphan embed swept");
+    assert.ok(deleted.some((u) => u.endsWith("/messages/777777777777777773")), "orphan voice swept");
+    assert.ok(!deleted.some((u) => u.endsWith("/messages/777777777777777771")), "gallery media kept");
+    assert.ok(!deleted.some((u) => u.endsWith("/messages/777777777777777772")), "fresh embed kept");
   } finally { await f.close(); }
 });
