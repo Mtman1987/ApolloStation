@@ -861,7 +861,16 @@ export class PrivateDmControlWeb {
         if (!store) return sendHtml(response, 503, controlPage("Voice store unavailable", "The dev-store is not reachable right now; nothing was changed."));
         const state = await loadPrivateDmState(store, scope);
         const nextVoice = !state.voiceEnabled;
-        await savePrivateDmState(store, { ...state, voiceEnabled: nextVoice }, scope);
+        // Patch-save + read-back (whole-record saves clobbered
+        // concurrent gateway/gallery writes — toggles "not sticking").
+        let savedVoice = await savePrivateDmStatePatch(store, { voiceEnabled: nextVoice }, scope);
+        if (Boolean(savedVoice.voiceEnabled) !== nextVoice) {
+          savedVoice = await savePrivateDmStatePatch(store, { voiceEnabled: nextVoice }, scope);
+        }
+        if (Boolean(savedVoice.voiceEnabled) !== nextVoice) {
+          return sendHtml(response, 502, controlPage("Voice toggle didn't save",
+            "Storage didn't confirm the change, so voice replies are unchanged. Tap 🔊 once more."));
+        }
         const current = await discordRest(botToken, "GET", `/channels/${payload.c}/messages/${payload.m}`, undefined, fetchImpl);
         if (current.status === 200) {
           const embeds = recordOf(current.body)?.embeds;
@@ -881,7 +890,14 @@ export class PrivateDmControlWeb {
         // Persist before patching the embed: a DM arriving in the patch
         // window must already read the new state, or its reply (and its
         // persist-merge) resurrects the old toggle.
-        await savePrivateDmState(store, { ...state, adultMode: nextAdult }, scope);
+        let savedAdult = await savePrivateDmStatePatch(store, { adultMode: nextAdult }, scope);
+        if (Boolean(savedAdult.adultMode) !== nextAdult) {
+          savedAdult = await savePrivateDmStatePatch(store, { adultMode: nextAdult }, scope);
+        }
+        if (Boolean(savedAdult.adultMode) !== nextAdult) {
+          return sendHtml(response, 502, controlPage("Adult Mode toggle didn't save",
+            "Storage didn't confirm the change, so Adult Mode is unchanged. Tap the lock once more."));
+        }
         const current = await discordRest(botToken, "GET", `/channels/${payload.c}/messages/${payload.m}`, undefined, fetchImpl);
         if (current.status === 200) {
           const embeds = recordOf(current.body)?.embeds;
