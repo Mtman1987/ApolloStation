@@ -230,13 +230,15 @@ export function planStreamWeaverPersonaRoute(delivery: NormalizedChatDeliveryV1,
   assertConfig(config);
   const message = delivery.message;
   if (message.actor.isBot) return { kind: "ignored", reason: "bot" };
-  // Trigger rules (MT 2026-12-22). aliases[0] is the bot NAME; the rest
-  // are extra aliases, capped at 3, owner/admin only outside the home
-  // stream. Cross-stream (Twitch especially): casual name/alias NEVER
-  // summons — only the full @botaccount mention or a reply to the bot,
-  // and only from the bot owner or that stream's streamer. Once called
-  // in, the bot may interact normally for 10 minutes; each interaction
-  // refreshes the window, then it leaves. Home stream: no restriction.
+  // Trigger rules (MT 2026-12-22, corrected same day). aliases[0] is
+  // the bot NAME; the rest are extra aliases, capped at 3, owner/admin
+  // only outside the home stream. Home stream / home server / DM: the
+  // name triggers anywhere — beginning, middle, or end ("isn't that
+  // right Athena?"). Cross-stream Twitch is the strict one: casual
+  // name/alias NEVER summons — only the full @botaccount mention or a
+  // reply to the bot, and only from the bot owner or that stream's
+  // streamer; inside the 10-minute summon window the name must be up
+  // front. Each window interaction refreshes it, then the bot leaves.
   // (!ignore @botname is a later command suppressing name/alias for
   // that user; full @account and reply always still work.)
   const name = (config.displayName || config.aliases[0] || "").toLowerCase();
@@ -252,8 +254,8 @@ export function planStreamWeaverPersonaRoute(delivery: NormalizedChatDeliveryV1,
   const fullMention = accountNames.some((a) => mentioned(message.text, [a]));
   const replyToBot = Boolean(message.replyTo?.authorUsername
     && [...accountNames, name, ...aliases].includes(message.replyTo.authorUsername.toLowerCase().replace(/^@/, "")));
-  const nameAddressed = addressed(message.text, [name, ...config.aliases.slice(0, 1)]);
-  const aliasAddressed = aliases.length > 0 && addressed(message.text, aliases);
+  const nameAddressed = addressed(message.text, [name, ...config.aliases.slice(0, 1)], home);
+  const aliasAddressed = aliases.length > 0 && addressed(message.text, aliases, home);
   const summon = fullMention || replyToBot;
   const authority: StreamWeaverSummonAuthorityV1 | undefined = owner ? "owner" : streamer ? "streamer" : undefined;
   const userId = message.actor.canonicalUserId ?? "provider:" + message.provider + ":" + message.actor.providerUserId;
@@ -303,7 +305,9 @@ function channelCommand(text: string, names: string[], verbs: string[], replyToB
   });
 }
 function mentioned(text: string, aliases: string[]): boolean { return aliases.some((alias) => new RegExp("(^|\\s)@" + escapeRegex(alias) + "(?:\\b|$)", "i").test(text)); }
-function addressed(text: string, aliases: string[]): boolean { return aliases.some((alias) => new RegExp("(^|[^a-z0-9_])(?:@|!|hey\\s+)?" + escapeRegex(alias) + "(?:[^a-z0-9_]|$)", "i").test(text)); }
+function addressed(text: string, aliases: string[], anywhere = true): boolean { return aliases.some((alias) => anywhere
+  ? new RegExp("(^|[^a-z0-9_])(?:@|!|hey\\s+)?" + escapeRegex(alias) + "(?:[^a-z0-9_]|$)", "i").test(text)
+  : new RegExp("^(?:hey\\s+|yo\\s+|hi\\s+|hello\\s+)?[!@]?" + escapeRegex(alias) + "(?:[^a-z0-9_]|$)", "i").test(text.trim())); }
 function stripAddress(text: string, aliases: string[]): string { let value = text.trim(); for (const alias of aliases) value = value.replace(new RegExp("^(?:hey\\s+)?[!@]?" + escapeRegex(alias) + "[,!:;\\s-]*", "i"), ""); return value.trim() || text.trim(); }
 function escapeRegex(value: string): string { return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }
 function assertConfig(config: StreamWeaverPersonaConfigV1): void { if (config.schemaVersion !== 1 || !config.tenantId || !config.personaId || !config.displayName || !config.ownerCanonicalUserId || !config.aliases.length || !Number.isSafeInteger(config.summonWindowMs) || config.summonWindowMs < 1 || !config.instructions.trim() || !["off","conversation"].includes(config.memoryPolicy)) throw new Error("StreamWeaver persona config is invalid"); }
