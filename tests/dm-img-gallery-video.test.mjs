@@ -253,3 +253,63 @@ test("adult toggle from web process persists across messages (no reset/clobber)"
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test("video/GIF attachment converts+saves only, even Adult ON, no AI call", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "apollo-dm-video-"));
+  const store = fakeStore({ gifEnabled: false, adultMode: true });
+  const posts = [];
+  let aiCalls = 0;
+  const GIF = Buffer.from("R0lGODlhAQABAAAAACw=", "base64");
+  const fetchImpl = async (url, init = {}) => {
+    const href = String(url);
+    if (href.includes("cdn.example/clip.gif")) {
+      return new Response(GIF, { status: 200, headers: { "content-type": "image/gif" } });
+    }
+    if (href.includes("aihorde") || href.includes("cloudflare") || href.includes("pollinations")) {
+      aiCalls += 1;
+      throw new Error("AI must not be called for a video/GIF attachment");
+    }
+    if (href.includes("discord.com")) {
+      posts.push({ method: init.method ?? "GET", body: init.body });
+      if (init.body instanceof FormData) {
+        return Response.json({ id: "777777777777777777",
+          attachments: [{ url: "https://cdn.example/special.gif" }] });
+      }
+      return Response.json({ id: "888888888888888888" });
+    }
+    throw new Error(`unexpected fetch ${href}`);
+  };
+  const assistant = new DiscordDmAdultModeAssistant({
+    client: {
+      async invokeCommunityAssistant() { aiCalls += 1; return { status: "accepted", jobId: "job-x" }; },
+      async getExecutionJob() { return { billedUserId: "owner", state: "succeeded", result: { text: "hi" } }; },
+    },
+    databasePath: join(directory, "chat.sqlite"),
+    resolveIdentity: async () => ({ userId: "owner", tenantRole: "owner" }),
+    sender: { provider: "discord", async send() { return { providerMessageId: "sent" }; } },
+    pollMs: 1, discordBotToken: SECRET, devStore: store, fetchImpl,
+  });
+  try {
+    await assistant.handle({
+      schemaVersion: 1, tenantId: "spacemountainlive", provider: "discord",
+      connectionId: "apollo-shared-discord-bot", channelId: CHANNEL,
+      messageId: "999999999999999999", text: "[Attachment]",
+      occurredAt: "2026-12-21T00:00:00.000Z", providerUserId: "767875979561009173",
+      username: "mtman1987", isBot: false, roles: ["member"], mentions: [],
+      rich: { source: "discord", eventType: "message", attachments: [
+        { url: "https://cdn.example/clip.gif", name: "clip.gif", contentType: "image/gif", size: GIF.length },
+      ] },
+    });
+    assert.equal(aiCalls, 0, "no AI description/analysis for media attachments");
+    assert.equal(store.read().gifEnabled, true);
+    assert.equal(store.read().gifMessageId, "777777777777777777");
+    assert.equal(store.read().gallery[0].kind, "gif");
+    const reply = posts.map((p) => { try { return JSON.parse(p.body); } catch { return undefined; } })
+      .find((b) => b?.embeds?.[0]?.description?.includes("Saved as your special GIF"));
+    assert.ok(reply, "reply confirms save, with gallery link");
+    assert.match(reply.embeds[0].description, /\/api\/private-chat\/gallery\?k=/);
+  } finally {
+    assistant.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});

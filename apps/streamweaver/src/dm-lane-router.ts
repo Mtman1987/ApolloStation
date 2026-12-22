@@ -114,20 +114,13 @@ export function routeDmIntent(input: DmIntentInput): DmIntentRoute {
       text ? "audio + caption: answer by voice" : "bare voice note: reply in kind", 0.9, promptText, kinds);
   }
 
-  // Video in -> GIF slot by default; analysis or video back per context.
+  // Video in -> convert to GIF + save, always (MT 2026-12-21: "it
+  // doesn't even have to look at it just convert and save it"). No
+  // analysis/description lane for DM video, whatever the caption says.
   if (has("video")) {
-    if (GIF_SLOT_RE.test(text)) {
-      return route("video", "gif", ["video"], "explicit special-GIF ask", 0.95, promptText, kinds, "gif-slot");
-    }
-    if (DESCRIBE_RE.test(text)) {
-      return route("describe", "text", ["describe"], "video + analysis ask", 0.9, promptText, kinds, "video-analysis");
-    }
-    if (VIDEO_ASK_RE.test(text) || /\b(remake|redo|another (one|video|clip))\b/.test(text)) {
-      return route("video", "video", ["video"], "video + generation ask", 0.85, promptText, kinds, "generate");
-    }
     return route("video", "gif", ["video"],
-      text ? "video + caption: keep as special GIF, answer in text too" : "bare video: special-GIF slot",
-      0.8, promptText, kinds, "gif-slot");
+      "video attachment: convert to special GIF + gallery, never analyze",
+      0.95, promptText, kinds, "gif-slot");
   }
 
   // GIF in -> special-GIF slot (existing #814 behavior).
