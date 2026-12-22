@@ -12,7 +12,8 @@ import type { SpmtClient } from "@spmt/sdk";
 import { resolveProviderIdentity } from "@spmt/sdk/provider-identity";
 import {
   applyGifToEmbed, archiveDmGalleryItem, attachControls, buildPersonaEmbed, buildControlField, chunkEmbedText,
-  decideVidRoute, dmGalleryUrl, enqueueLocalGpuJob, generateDmImage, generateWanMimic, generateWanVideo,
+  decideVidRoute, dmGalleryUrl, enqueueLocalGpuJob, generateAgnesVideo, agnesConfigured, AgnesVideoError,
+  generateDmImage, generateWanMimic, generateWanVideo,
   localGpuWorkerUrl, localWorkerOnline, parseGifCommand, parseImgCommand, parseLocalCommand, parseMimicCommand, parseVidCommand,
   serverGifDimensions, serverGifEffectForPrompt, serverGifFilter, serverGifMapInputs, serverGifProviderLabel,
   SERVER_GIF_SECONDS,
@@ -1048,7 +1049,7 @@ export class DiscordDmAdultModeAssistant {
       await this.reply(message, "🤖 **How to use me here (private DM)**\n"
         + "• Just talk — Athena answers; address Stella by name and Stella answers here too.\n"
         + "• `!img <description>` — generate an image (saved to your private gallery). `!img` alone — gallery link (browse / set shown GIF / delete).\n"
-        + "• `!vid <description>` — motion clip. Your PC worker renders real Wan video first while its tab is open; otherwise I make a server GIF right here (no quota, no cooldown — works from your phone). Attach an image + `!vid <motion>` to animate your image the same way.\n"
+        + "• `!vid <description>` — motion clip. Your PC worker renders real Wan video first while its tab is open; otherwise Agnes Video 2.5 Flash makes a true 5s clip on its $0 trial (standard mode only), and if that lane is benched/unsealed I make a server GIF right here (no quota, no cooldown — works from your phone). Attach an image + `!vid <motion>` to animate your image the same way.\n"
         + "• `!gif <description>` — server GIF on purpose: a generated still animated on this node (ripple/ember/sparkle/sway by your words), saved to your gallery.\n"
         + "• `!mimic` + attach BOTH an image (who) and a video (the motion) in one message — the image performs that motion.\n"
         + "• `!local <description>` — queue video for YOUR PC GPU (browser worker, no quota). Open the signed link I reply with, one click auto-starts it, clip posts back here + gallery.\n"
@@ -1505,8 +1506,24 @@ export class DiscordDmAdultModeAssistant {
             console.info(`[local-gpu] !vid routed local-first id=${queuedJob.jobId} adult=${adultMode}`);
             return;
           }
-          // Local queue store unavailable: server GIF still works.
+          // Local queue store unavailable: Agnes/GIF still work.
         }
+      }
+      // Agnes true-video lane (MT approved 2026-12-22): standard
+      // mode only — adult prompts never leave the node/private
+      // lanes. Any Agnes failure benches by cause inside the
+      // adapter and falls through to the server GIF floor.
+      if (!adultMode && agnesConfigured(wanEnv)) {
+        // Background: Agnes polls for minutes; never block the sweep.
+        const task = (async () => {
+          if (!await this.handleAgnesVid(message, command.prompt)) {
+            await this.handleServerGifCommand(message, command.prompt, adultMode, "vid");
+          }
+        })().catch((error) => {
+          console.error("[agnes] background task failed:", error instanceof Error ? error.message : "unknown error");
+        });
+        this.trackBackground(task);
+        return;
       }
       await this.handleServerGifCommand(message, command.prompt, adultMode, "vid");
       return;
@@ -1573,6 +1590,69 @@ export class DiscordDmAdultModeAssistant {
       }
     });
     this.trackBackground(task);
+  }
+
+  /**
+   * Agnes Video 2.5 Flash !vid (MT approved 2026-12-22): true
+   * 5s text-to-video on the $0 Angel User Trial for phone/console
+   * followers. Standard mode only (caller gates adultMode, adapter
+   * refuses it too). Returns false on ANY failure — bench already
+   * armed by cause in the adapter — so the caller falls back to
+   * the server GIF. Never bills silently: 402 / non-$0 charge
+   * benches the lane 7 days.
+   */
+  private async handleAgnesVid(message: DmMessage, prompt: string): Promise<boolean> {
+    await this.reply(message,
+      `🎬 On it — true video via Agnes Video 2.5 Flash ($0 trial, 5s, 720P): ${prompt.slice(0, 160)}\n`
+      + "If that lane hiccups I fall back to a server GIF automatically. Clip posts here + your gallery when it lands.",
+      "agnes-video-2.5-flash · free-trial")
+      .catch((error) => {
+        console.error("[discord-dm] agnes ack failed:", error instanceof Error ? error.message : "unknown error");
+      });
+    try {
+      const generated = await generateAgnesVideo(prompt, {
+        env: this.options.wanEnv ?? process.env,
+        fetchImpl: this.fetchImpl(),
+      });
+      const galleryLink = this.galleryLinkFor(message);
+      const state = await this.loadState().catch(() => undefined);
+      const embedText = [
+        `🎬 ${prompt.slice(0, 500)}`,
+        galleryLink ? `Gallery: ${galleryLink}` : undefined,
+        state ? undefined : "(Gallery archive is unavailable on this node, so this clip isn't saved to !img.)",
+      ].filter(Boolean).join("\n\n");
+      const posted = await this.postAttachment(
+        message, generated.bytes, generated.contentType, "generated.mp4",
+        embedText, generated.provider);
+      if (!posted) throw new Error("Discord refused the Agnes clip upload");
+      if (state) {
+        this.state = archiveDmGalleryItem(state, {
+          kind: "video", messageId: posted.id, channelId: message.channelId,
+          prompt: prompt.slice(0, 500), provider: generated.provider,
+          ...(posted.url ? { url: posted.url } : {}),
+          ...(posted.attachmentId ? { attachmentId: posted.attachmentId } : {}),
+        });
+        await this.persistState();
+      }
+      await this.patchControls(message, posted.id,
+        this.personaEmbed(message, embedText, generated.provider));
+      console.info(`[agnes] done bytes=${generated.bytes.length} message=${posted.id}`);
+      const voiceId = await this.speakReply(message,
+        `Here's your video: ${prompt.slice(0, 300)}`);
+      if (this.isPublic()) {
+        await this.deleteUserMessage(message);
+        if (voiceId) await this.scheduleSelfDelete(message, [voiceId]);
+      }
+      return true;
+    } catch (error) {
+      const code = error instanceof AgnesVideoError ? error.code : "unknown";
+      console.error(`[agnes] failed code=${code}:`, error instanceof Error ? error.message : "unknown error");
+      await this.reply(message,
+        `🎬 Agnes lane: ${sanitizeHordeReason(error instanceof Error ? error.message : "") || "it failed"}\n`
+        + "Falling back to a server GIF for this one — no quota spent.")
+        .catch(() => undefined);
+      return false;
+    }
   }
 
   /**

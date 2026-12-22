@@ -1,0 +1,63 @@
+name: Agnes video probe (manual, 4s clip)
+
+# MT approved Agnes signup 2026-12-22. Manual only: run AFTER
+# AGNES_API_KEY is sealed in Actions secrets. Creates ONE 4-second
+# agnes-video-2.5-flash clip on the $0 trial and polls to completion.
+# Prints status/progress/clip host only — never the key, never the
+# signed clip URL. Fails loudly on any non-$0 billing signal.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Probe one 4s Agnes Flash clip
+        env:
+          AGNES_API_KEY: ${{ secrets.AGNES_API_KEY }}
+        run: |
+          node <<'NODE'
+          const key = (process.env.AGNES_API_KEY || "").trim();
+          if (!key) { console.error("AGNES_API_KEY secret is empty — seal it first."); process.exit(1); }
+          const headers = { authorization: `Bearer ${key}`, "content-type": "application/json" };
+          const billing = (o) => o && typeof o === "object" && Object.entries(o).some(([k, v]) =>
+            /^(charge|charged|cost|price|amount|fee|credits?_used|billing)/i.test(k)
+              ? Number(v) > 0 : billing(v));
+          const createdRes = await fetch("https://apihub.agnes-ai.com/v1/videos", {
+            method: "POST", headers,
+            body: JSON.stringify({
+              model: "agnes-video-2.5-flash",
+              prompt: "a red heeler catching a frisbee in a sunny park, smooth motion",
+              mode: "text", seconds: "4", size: "720P", aspect_ratio: "16:9", n: 1,
+            }),
+          });
+          console.log("create HTTP", createdRes.status);
+          const created = await createdRes.json().catch(() => ({}));
+          if (!createdRes.ok) { console.error("create failed"); process.exit(1); }
+          if (billing(created)) { console.error("BILLING SIGNAL on create — stop, check console."); process.exit(1); }
+          const videoId = created.video_id;
+          console.log("video_id present:", Boolean(videoId), "status:", created.status);
+          if (!videoId) process.exit(1);
+          const deadline = Date.now() + 8 * 60_000;
+          for (;;) {
+            if (Date.now() > deadline) { console.error("poll timeout"); process.exit(1); }
+            await new Promise((r) => setTimeout(r, 3000));
+            const res = await fetch(
+              `https://apihub.agnes-ai.com/agnesapi?video_id=${encodeURIComponent(videoId)}&model_name=agnes-video-2.5-flash`,
+              { headers: { authorization: `Bearer ${key}` } });
+            const payload = await res.json().catch(() => ({}));
+            console.log("poll HTTP", res.status, "status:", payload.status, "progress:", payload.progress);
+            if (billing(payload)) { console.error("BILLING SIGNAL while polling — stop, check console."); process.exit(1); }
+            if (payload.status === "completed") {
+              const host = payload.url ? new URL(payload.url).host : "(none)";
+              console.log("COMPLETED clip host:", host, "seconds:", payload.seconds, "size:", payload.size);
+              break;
+            }
+            if (payload.status === "failed") { console.error("clip failed"); process.exit(1); }
+          }
+          NODE
