@@ -131,3 +131,15 @@ test("local GPU claim -> complete posts DM clip and archives gallery", async () 
   assert.equal(saved.gallery[0].provider, "local-gpu/wan2.1-browser");
   assert.equal(posts.length, 1);
 });
+
+import { parseGalleryPaste } from "../apps/streamweaver/dist/dm-image-gallery.js";
+test("paste fallback parses CDN URL and message ID, rejects other hosts", () => {
+  const url = "https://cdn.discordapp.com/attachments/1416041303707353119/1584854703693627535/special.gif?ex=abc";
+  assert.deepEqual(parseGalleryPaste(url), {
+    channelId: "1416041303707353119", messageId: "1584854703693627535",
+    url, filename: "special.gif",
+  });
+  assert.deepEqual(parseGalleryPaste("1584854703693627535"), { messageId: "1584854703693627535" });
+  assert.equal(parseGalleryPaste("https://evil.example/attachments/1/2/x.gif"), undefined);
+  assert.equal(parseGalleryPaste("hello"), undefined);
+});
