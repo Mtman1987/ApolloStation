@@ -676,7 +676,26 @@ export async function savePrivateDmStatePatch(
     if (value === undefined) delete (next as unknown as Record<string, unknown>)[key];
     else (next as unknown as Record<string, unknown>)[key] = value;
   }
-  const merged = mergeGalleryInto(next, fresh);
+  // An explicit galleryDeleted patch is authoritative for the
+  // items in the patched gallery: recovery re-archives an item and
+  // un-tombstones it, but the tombstone union in mergeGalleryInto
+  // used to re-drop it on save, so a purged-then-recovered public
+  // image could never come back (MT 2026-12-22). Delete patches
+  // carry the tombstone and exclude the item, so they still stick;
+  // patches without galleryDeleted keep the union (no resurrection
+  // from a stale page load).
+  const freshForMerge = patch.galleryDeleted && patch.gallery
+    ? { ...fresh, galleryDeleted: (fresh.galleryDeleted ?? []).filter(
+        (id) => !(patch.gallery ?? []).some((item) => item.messageId === id)) }
+    : fresh;
+  const merged = mergeGalleryInto(next, freshForMerge);
+  if (patch.galleryDeleted && patch.gallery) {
+    merged.galleryDeleted = [...new Set([
+      ...patch.galleryDeleted,
+      ...(fresh.galleryDeleted ?? []).filter(
+        (id) => !(patch.gallery ?? []).some((item) => item.messageId === id)),
+    ])].slice(-200);
+  }
   // mergeGalleryInto keeps primary scalars, but a patch that cleared
   // the GIF slot must stay cleared even though fresh still has it.
   for (const key of ["gifMessageId", "gifUrl", "gifChannelId"] as const) {

@@ -1416,7 +1416,9 @@ export class DiscordDmAdultModeAssistant {
         ...(posted.url ? { url: posted.url } : {}),
         ...(posted.attachmentId ? { attachmentId: posted.attachmentId } : {}),
       });
-      await this.persistState();
+      const archived = await this.persistState();
+      console.info(`[discord-${this.scope()}] !img archived scope=${this.scope()} channel=${message.channelId} message=${posted.id} persisted=${archived}`);
+      if (!archived) console.error(`[discord-${this.scope()}] !img gallery archive did NOT persist scope=${this.scope()} message=${posted.id}; gallery recovery scan is the backstop`);
     }
     const mediaEmbed = this.personaEmbed(message, embedText, generated.provider);
     if (contentType.startsWith("image/")) mediaEmbed.image = { url: `attachment://generated.${extension}` };
