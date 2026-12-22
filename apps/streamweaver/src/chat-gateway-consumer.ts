@@ -63,9 +63,12 @@ export interface StreamWeaverPersonaReplyV1 {
   completedAt?: string;
 }
 
+export type StreamWeaverSummonAuthorityV1 = "owner" | "streamer";
 export type StreamWeaverPersonaRouteV1 =
-  | { kind: "ignored"; reason: "bot" | "not-addressed" | "outside-summon-window" }
-  | { kind: "invoke"; invocation: StreamWeaverPersonaInvocationV1; openSummonUntil?: string };
+  | { kind: "ignored"; reason: "bot" | "not-addressed" | "outside-summon-window" | "blacklisted" }
+  | { kind: "invoke"; invocation: StreamWeaverPersonaInvocationV1; openSummonUntil?: string }
+  | { kind: "leave"; by: StreamWeaverSummonAuthorityV1; userId: string }
+  | { kind: "unblacklist"; by: StreamWeaverSummonAuthorityV1; userId: string };
 
 export class SqliteStreamWeaverSummonStore {
   private readonly db: DatabaseSync;
@@ -74,6 +77,7 @@ export class SqliteStreamWeaverSummonStore {
     this.db = new DatabaseSync(path, { timeout: 5_000 });
     this.db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
     this.db.exec("CREATE TABLE IF NOT EXISTS persona_summons(tenant_id TEXT NOT NULL,provider TEXT NOT NULL,channel_id TEXT NOT NULL,persona_id TEXT NOT NULL,opened_by_user_id TEXT NOT NULL,expires_at TEXT NOT NULL,body TEXT NOT NULL,PRIMARY KEY(tenant_id,provider,channel_id,persona_id)) STRICT;");
+    this.db.exec("CREATE TABLE IF NOT EXISTS persona_channel_blacklist(tenant_id TEXT NOT NULL,provider TEXT NOT NULL,channel_id TEXT NOT NULL,persona_id TEXT NOT NULL,blacklisted_by_role TEXT NOT NULL CHECK(blacklisted_by_role IN ('owner','streamer')),blacklisted_by_user_id TEXT NOT NULL,created_at TEXT NOT NULL,body TEXT NOT NULL,PRIMARY KEY(tenant_id,provider,channel_id,persona_id)) STRICT;");
     this.db.exec("CREATE TABLE IF NOT EXISTS persona_reply_outbox(delivery_id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL,job_id TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('pending','sent','failed')),attempts INTEGER NOT NULL,available_at TEXT NOT NULL,last_error TEXT,provider_message_id TEXT,completed_at TEXT,body TEXT NOT NULL) STRICT; CREATE INDEX IF NOT EXISTS persona_reply_outbox_pending ON persona_reply_outbox(state,available_at,tenant_id);");
   }
   close(): void { this.db.close(); }
@@ -82,6 +86,23 @@ export class SqliteStreamWeaverSummonStore {
   }
   open(input: { tenantId: string; provider: string; channelId: string; personaId: string; openedByUserId: string; expiresAt: string }): void {
     this.db.prepare("INSERT INTO persona_summons(tenant_id,provider,channel_id,persona_id,opened_by_user_id,expires_at,body) VALUES(?,?,?,?,?,?,?) ON CONFLICT(tenant_id,provider,channel_id,persona_id) DO UPDATE SET opened_by_user_id=excluded.opened_by_user_id,expires_at=excluded.expires_at,body=excluded.body").run(input.tenantId, input.provider, input.channelId, input.personaId, input.openedByUserId, input.expiresAt, JSON.stringify(input));
+  }
+  closeSummon(tenantId: string, provider: string, channelId: string, personaId: string): void {
+    this.db.prepare("DELETE FROM persona_summons WHERE tenant_id=? AND provider=? AND channel_id=? AND persona_id=?").run(tenantId, provider, channelId, personaId);
+  }
+  getBlacklist(tenantId: string, provider: string, channelId: string, personaId: string): { byRole: StreamWeaverSummonAuthorityV1; byUserId: string; createdAt: string } | undefined {
+    return this.db.prepare("SELECT blacklisted_by_role AS byRole,blacklisted_by_user_id AS byUserId,created_at AS createdAt FROM persona_channel_blacklist WHERE tenant_id=? AND provider=? AND channel_id=? AND persona_id=?").get(tenantId, provider, channelId, personaId) as { byRole: StreamWeaverSummonAuthorityV1; byUserId: string; createdAt: string } | undefined;
+  }
+  /** First blacklist wins: whoever set it (bot owner or that channel's
+   *  streamer) is the authority who can lift it, so neither can undo
+   *  the other's call. Returns true when this call set it. */
+  blacklist(input: { tenantId: string; provider: string; channelId: string; personaId: string; byRole: StreamWeaverSummonAuthorityV1; byUserId: string; createdAt: string }): boolean {
+    const changed = Number(this.db.prepare("INSERT INTO persona_channel_blacklist(tenant_id,provider,channel_id,persona_id,blacklisted_by_role,blacklisted_by_user_id,created_at,body) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(tenant_id,provider,channel_id,persona_id) DO NOTHING").run(input.tenantId, input.provider, input.channelId, input.personaId, input.byRole, input.byUserId, timestamp(input.createdAt, "createdAt"), JSON.stringify(input)).changes);
+    this.closeSummon(input.tenantId, input.provider, input.channelId, input.personaId);
+    return changed > 0;
+  }
+  unblacklist(tenantId: string, provider: string, channelId: string, personaId: string): boolean {
+    return Number(this.db.prepare("DELETE FROM persona_channel_blacklist WHERE tenant_id=? AND provider=? AND channel_id=? AND persona_id=?").run(tenantId, provider, channelId, personaId).changes) > 0;
   }
   enqueueReply(input: Omit<StreamWeaverPersonaReplyV1, "state" | "attempts" | "availableAt">): { duplicate: boolean; reply: StreamWeaverPersonaReplyV1 } {
     const body = replyBody(input);
@@ -174,10 +195,18 @@ export class StreamWeaverChatGatewayConsumer {
     const config = await this.configs.get(delivery.message.tenantId);
     if (!config) return;
     const active = this.summons.get(config.tenantId, delivery.message.provider, delivery.message.channelId, config.personaId);
+    const blacklist = this.summons.getBlacklist(config.tenantId, delivery.message.provider, delivery.message.channelId, config.personaId);
     const message=delivery.message,userId=message.actor.canonicalUserId??"provider:"+message.provider+":"+message.actor.providerUserId;
     const following=(this.research?.pending(message.tenantId,message.provider,message.channelId,userId)||this.research?.resumable(message.tenantId,message.provider,message.channelId,userId,"streamweaver-persona:"+delivery.deliveryId))&&!addressed(message.text,config.aliases);
-    const route = planStreamWeaverPersonaRoute(following?{...delivery,message:{...message,text:config.aliases[0]+" "+message.text}}:delivery, config, active?.expiresAt);
+    const route = planStreamWeaverPersonaRoute(following?{...delivery,message:{...message,text:config.aliases[0]+" "+message.text}}:delivery, config, active?.expiresAt, { blacklistedBy: blacklist?.byRole });
     if (route.kind === "ignored") return;
+    if (route.kind === "leave" || route.kind === "unblacklist") {
+      const changed = route.kind === "leave"
+        ? this.summons.blacklist({ tenantId: config.tenantId, provider: message.provider, channelId: message.channelId, personaId: config.personaId, byRole: route.by, byUserId: route.userId, createdAt: message.occurredAt })
+        : this.summons.unblacklist(config.tenantId, message.provider, message.channelId, config.personaId);
+      if (changed) await this.egress.send({ schemaVersion: 1, tenantId: message.tenantId, provider: message.provider, connectionId: message.connectionId, channelId: message.channelId, text: route.kind === "leave" ? config.displayName + " is leaving this channel and will ignore it until told otherwise." : config.displayName + " may be summoned in this channel again.", idempotencyKey: "streamweaver-" + route.kind + ":" + delivery.deliveryId, replyToMessageId: message.messageId });
+      return;
+    }
     if (route.openSummonUntil) this.summons.open({ tenantId: config.tenantId, provider: delivery.message.provider, channelId: delivery.message.channelId, personaId: config.personaId, openedByUserId: route.invocation.userId, expiresAt: route.openSummonUntil });
     const result = await this.personas.invoke(route.invocation);
     if(result.status==="reply"){await this.egress.send({schemaVersion:1,tenantId:delivery.message.tenantId,provider:delivery.message.provider,connectionId:delivery.message.connectionId,channelId:delivery.message.channelId,text:result.text,idempotencyKey:"streamweaver-research-prompt:"+delivery.deliveryId,replyToMessageId:delivery.message.messageId});return;}
@@ -189,7 +218,7 @@ export class StreamWeaverChatGatewayConsumer {
   }
 }
 
-export function planStreamWeaverPersonaRoute(delivery: NormalizedChatDeliveryV1, config: StreamWeaverPersonaConfigV1, activeSummonExpiresAt?: string): StreamWeaverPersonaRouteV1 {
+export function planStreamWeaverPersonaRoute(delivery: NormalizedChatDeliveryV1, config: StreamWeaverPersonaConfigV1, activeSummonExpiresAt?: string, state: { blacklistedBy?: StreamWeaverSummonAuthorityV1 | undefined } = {}): StreamWeaverPersonaRouteV1 {
   assertConfig(config);
   const message = delivery.message;
   if (message.actor.isBot) return { kind: "ignored", reason: "bot" };
@@ -218,6 +247,20 @@ export function planStreamWeaverPersonaRoute(delivery: NormalizedChatDeliveryV1,
   const nameAddressed = addressed(message.text, [name, ...config.aliases.slice(0, 1)]);
   const aliasAddressed = aliases.length > 0 && addressed(message.text, aliases);
   const summon = fullMention || replyToBot;
+  const authority: StreamWeaverSummonAuthorityV1 | undefined = owner ? "owner" : streamer ? "streamer" : undefined;
+  const userId = message.actor.canonicalUserId ?? "provider:" + message.provider + ":" + message.actor.providerUserId;
+  const leave = channelCommand(message.text, [...accountNames, name, ...aliases], ["leave", "go away", "get out"], replyToBot);
+  const unblacklist = channelCommand(message.text, [...accountNames, name, ...aliases], ["unblacklist", "come back", "you can come back"], replyToBot);
+  if (leave || unblacklist) {
+    if (home || !authority) return { kind: "ignored", reason: "not-addressed" };
+    if (leave) return { kind: "leave", by: authority, userId };
+    // Only the authority who set the blacklist lifts it: a streamer-set
+    // blacklist is the streamer's call, an owner-set one is the owner's.
+    // Someone who is both may lift either.
+    const mayLift = state.blacklistedBy !== undefined && ((state.blacklistedBy === "owner" && owner) || (state.blacklistedBy === "streamer" && streamer));
+    return mayLift ? { kind: "unblacklist", by: authority, userId } : { kind: "ignored", reason: state.blacklistedBy ? "blacklisted" : "not-addressed" };
+  }
+  if (!home && state.blacklistedBy) return { kind: "ignored", reason: "blacklisted" };
   let invoke = false;
   if (home) invoke = summon || nameAddressed || aliasAddressed;
   else if (active) invoke = summon || nameAddressed || (aliasAddressed && admin);
@@ -226,11 +269,23 @@ export function planStreamWeaverPersonaRoute(delivery: NormalizedChatDeliveryV1,
     return { kind: "ignored", reason: !home && !active && (nameAddressed || aliasAddressed || summon)
       ? "outside-summon-window" : "not-addressed" };
   }
-  const userId = message.actor.canonicalUserId ?? "provider:" + message.provider + ":" + message.actor.providerUserId;
   const presentation:CommunityAssistantPresentationInputV1={personaId:config.personaId,displayName:config.displayName,instructions:config.instructions,memoryPolicy:config.memoryPolicy};
   const invocation: StreamWeaverPersonaInvocationV1 = { schemaVersion: 1, tenantId: config.tenantId, personaId: config.personaId, userId, message: stripAddress(message.text, [...accountNames, ...config.aliases]), surface: "stream", provider: message.provider, channelId: message.channelId, conversationId: "streamweaver:" + config.personaId + ":chat:" + message.provider + ":" + message.channelId, idempotencyKey: "streamweaver-persona:" + delivery.deliveryId, occurredAt: message.occurredAt, presentation };
   const openSummonUntil = !home ? new Date(now + 10 * 60 * 1000).toISOString() : undefined;
   return { kind: "invoke", invocation, ...(openSummonUntil ? { openSummonUntil } : {}) };
+}
+/** "@botaccount leave", "!leave @botaccount", or a reply to the bot
+ *  saying "leave" (same shapes for unblacklist / come back). */
+function channelCommand(text: string, names: string[], verbs: string[], replyToBot: boolean): boolean {
+  const value = text.trim().toLowerCase();
+  const verb = "(?:" + verbs.map(escapeRegex).join("|") + ")";
+  const tail = "(?:\\s+(?:please|now|thanks))?\\s*[.!]*$";
+  if (replyToBot && new RegExp("^!?" + verb + tail, "i").test(value)) return true;
+  return names.some((n) => {
+    const name = escapeRegex(n);
+    return new RegExp("^!?" + verb + "\\s+@?" + name + tail, "i").test(value)
+      || new RegExp("^@?" + name + "[,!:;\\s]+!?" + verb + tail, "i").test(value);
+  });
 }
 function mentioned(text: string, aliases: string[]): boolean { return aliases.some((alias) => new RegExp("(^|\\s)@" + escapeRegex(alias) + "(?:\\b|$)", "i").test(text)); }
 function addressed(text: string, aliases: string[]): boolean { return aliases.some((alias) => new RegExp("(^|[^a-z0-9_])(?:@|!|hey\\s+)?" + escapeRegex(alias) + "(?:[^a-z0-9_]|$)", "i").test(text)); }
