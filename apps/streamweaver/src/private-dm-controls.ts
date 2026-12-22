@@ -115,6 +115,15 @@ export interface EmbedSettings {
    *  love; a clear match hands the reply to that sister. */
   athenaInterests?: string[] | undefined;
   stellaInterests?: string[] | undefined;
+  /** Avatar swap variants (MT 2026-12-22): per-sister idle avatar
+   *  shown as embed thumbnail when she answers, plus an optional
+   *  handoff variant shown on the puck-pass embed / handoff reply.
+   *  Fallback chain: handoff variant -> sister variant ->
+   *  idleAvatarUrl -> owner logo -> SPMT avatar. */
+  athenaAvatarUrl?: string | undefined;
+  stellaAvatarUrl?: string | undefined;
+  athenaHandoffAvatarUrl?: string | undefined;
+  stellaHandoffAvatarUrl?: string | undefined;
 }
 
 export interface DiscordEmbedField { name: string; value: string; inline?: boolean }
@@ -336,6 +345,9 @@ export interface PersonaEmbedOptions {
    *  (Discord's timestamp field renders viewer-local, MT wants UTC). */
   deleteAtMs?: number;
   nowMs?: number;
+  /** Sister handoff (puck pass): thumbnail uses the answering
+   *  sister's handoff avatar variant when configured. */
+  handoff?: boolean;
 }
 export function utcHm(ms: number): string {
   const d = new Date(ms);
@@ -350,7 +362,12 @@ export function buildPersonaEmbed(description: string, provider?: string, displa
   const settings = options.settings ?? {};
   const ownerName = settings.ownerName?.trim() || "spacemountainlive";
   const ownerLogo = settings.ownerAvatarUrl || options.fallbackAvatarUrl;
-  const thumbnail = settings.idleAvatarUrl || ownerLogo;
+  const sisterVariant = displayName === "Athena"
+    ? (options.handoff ? settings.athenaHandoffAvatarUrl : undefined) || settings.athenaAvatarUrl
+    : displayName === "Stella"
+      ? (options.handoff ? settings.stellaHandoffAvatarUrl : undefined) || settings.stellaAvatarUrl
+      : undefined;
+  const thumbnail = sisterVariant || settings.idleAvatarUrl || ownerLogo;
   const nowMs = options.nowMs ?? Date.now();
   const prompt = (options.prompt ?? "").replace(/\s+/g, " ").trim().slice(0, 160);
   const who = (options.prompterName ?? "").slice(0, 40);
@@ -430,6 +447,10 @@ export function normalizePrivateDmState(value: unknown): PrivateDmState {
       ...(list(raw.adminUsernames, 20)?.length ? { adminUsernames: list(raw.adminUsernames, 20) } : {}),
       ...(list(raw.athenaInterests, 20)?.length ? { athenaInterests: list(raw.athenaInterests, 20) } : {}),
       ...(list(raw.stellaInterests, 20)?.length ? { stellaInterests: list(raw.stellaInterests, 20) } : {}),
+      ...(https(raw.athenaAvatarUrl) ? { athenaAvatarUrl: https(raw.athenaAvatarUrl) } : {}),
+      ...(https(raw.stellaAvatarUrl) ? { stellaAvatarUrl: https(raw.stellaAvatarUrl) } : {}),
+      ...(https(raw.athenaHandoffAvatarUrl) ? { athenaHandoffAvatarUrl: https(raw.athenaHandoffAvatarUrl) } : {}),
+      ...(https(raw.stellaHandoffAvatarUrl) ? { stellaHandoffAvatarUrl: https(raw.stellaHandoffAvatarUrl) } : {}),
     };
     if (Object.keys(settings).length) state.embedSettings = settings;
   }
@@ -998,6 +1019,10 @@ export class PrivateDmControlWeb {
           + field("adminUsernames", "Admin usernames for trash/settings (comma separated)", (cfg.adminUsernames ?? []).join(", "))
           + field("athenaInterests", "Athena interests, comma separated (blank = defaults; clear topic match hands reply to her)", (cfg.athenaInterests ?? []).join(", "))
           + field("stellaInterests", "Stella interests, comma separated (blank = defaults; clear topic match hands reply to her)", (cfg.stellaInterests ?? []).join(", "))
+          + field("athenaAvatarUrl", "Athena avatar URL (thumbnail when she answers, blank = idle avatar)", cfg.athenaAvatarUrl ?? "")
+          + field("stellaAvatarUrl", "Stella avatar URL (thumbnail when she answers, blank = idle avatar)", cfg.stellaAvatarUrl ?? "")
+          + field("athenaHandoffAvatarUrl", "Athena handoff avatar URL (puck-pass variant, optional)", cfg.athenaHandoffAvatarUrl ?? "")
+          + field("stellaHandoffAvatarUrl", "Stella handoff avatar URL (puck-pass variant, optional)", cfg.stellaHandoffAvatarUrl ?? "")
           + `<label style="display:block;text-align:left;margin:10px 0"><input name="voice" type="checkbox" value="1"${state?.voiceEnabled ? " checked" : ""}> Voice replies on</label>`
           + `<button type="submit">⚙️ Save settings</button></form>`;
         return sendHtml(response, 200, controlPage("Embed settings ⚙️",
@@ -1058,6 +1083,10 @@ export class PrivateDmControlWeb {
           ...(list(formBody.get("adminUsernames")).length ? { adminUsernames: list(formBody.get("adminUsernames")) } : {}),
           ...(list(formBody.get("athenaInterests")).length ? { athenaInterests: list(formBody.get("athenaInterests")) } : {}),
           ...(list(formBody.get("stellaInterests")).length ? { stellaInterests: list(formBody.get("stellaInterests")) } : {}),
+          ...(https(formBody.get("athenaAvatarUrl")) ? { athenaAvatarUrl: https(formBody.get("athenaAvatarUrl")) } : {}),
+          ...(https(formBody.get("stellaAvatarUrl")) ? { stellaAvatarUrl: https(formBody.get("stellaAvatarUrl")) } : {}),
+          ...(https(formBody.get("athenaHandoffAvatarUrl")) ? { athenaHandoffAvatarUrl: https(formBody.get("athenaHandoffAvatarUrl")) } : {}),
+          ...(https(formBody.get("stellaHandoffAvatarUrl")) ? { stellaHandoffAvatarUrl: https(formBody.get("stellaHandoffAvatarUrl")) } : {}),
         };
         await savePrivateDmStatePatch(store,
           { embedSettings: settings, voiceEnabled: formBody.get("voice") === "1" }, scope);
