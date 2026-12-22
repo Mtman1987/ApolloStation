@@ -421,3 +421,50 @@ test("wan SSE stream drop resumes same event instead of failing", async () => {
   assert.ok(out.bytes.equals(MP4));
   assert.equal(streamHits, 2, "reconnected to the same queue event");
 });
+
+test("wan modern Gradio SSE: event: complete array is the result (Animate stream-ended bug)", async () => {
+  const fetchImpl = async (url) => {
+    const href = String(url);
+    if (href.endsWith("/gradio_api/info")) return new Response("no", { status: 404 });
+    if (href.endsWith("/gradio_api/upload")) return Response.json(["/tmp/gradio/up123"]);
+    if (/\/gradio_api\/call\/\w+$/.test(href)) return Response.json({ event_id: "evt-modern" });
+    if (href.endsWith("/evt-modern")) {
+      // Real modern call-API framing, incl. a generating intermediate
+      // that must NOT be taken as the result, and no trailing newline.
+      return new Response(
+        "event: heartbeat\ndata: null\n\n"
+        + 'event: generating\ndata: [{"path":"/tmp/partial.mp4"}]\n\n'
+        + 'event: complete\ndata: [{"path":"/tmp/out/clip.mp4","meta":{"_type":"gradio.FileData"}},null,null,null,null]',
+        { status: 200, headers: { "content-type": "text/event-stream" } });
+    }
+    if (href.includes("/gradio_api/file=")) {
+      assert.match(href, /clip\.mp4/, "final clip downloaded, not the generating partial");
+      return new Response(MP4, { status: 200, headers: { "content-type": "video/mp4" } });
+    }
+    throw new Error(`unexpected fetch ${href}`);
+  };
+  const out = await generateWanMimic(image, driving, {
+    env: ENV, fetchImpl, queue: new WanPriorityQueue(),
+  });
+  assert.ok(out.bytes.equals(MP4));
+});
+
+test("wan modern Gradio SSE: event: error surfaces honestly (quota, not stream-ended)", async () => {
+  const fetchImpl = async (url) => {
+    const href = String(url);
+    if (href.endsWith("/gradio_api/info")) return new Response("no", { status: 404 });
+    if (href.endsWith("/gradio_api/upload")) return Response.json(["/tmp/gradio/up123"]);
+    if (/\/gradio_api\/call\/\w+$/.test(href)) return Response.json({ event_id: "evt-err" });
+    if (href.endsWith("/evt-err")) {
+      return new Response(
+        'event: error\ndata: "You have exceeded your ZeroGPU runs limit. Authenticate with a Hugging Face token."\n\n',
+        { status: 200, headers: { "content-type": "text/event-stream" } });
+    }
+    throw new Error(`unexpected fetch ${href}`);
+  };
+  await assert.rejects(
+    generateWanMimic(image, driving, { env: ENV, fetchImpl, queue: new WanPriorityQueue() }),
+    (e) => e instanceof WanVideoError && e.code === "quota"
+      && /exceeded your ZeroGPU/.test(e.message)
+      && !/stream ended/.test(e.message));
+});
