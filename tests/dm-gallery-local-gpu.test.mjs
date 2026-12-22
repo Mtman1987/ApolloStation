@@ -287,14 +287,23 @@ test("TTS failure surfaces Cloudflare detail, success returns ogg clip", async (
 });
 
 import { localGpuWorkerUrl } from "../apps/streamweaver/dist/local-gpu-queue.js";
-import { LOCAL_GPU_TEST_HTML } from "../apps/streamweaver/dist/local-gpu-test-page.js";
+import { LOCAL_GPU_TEST_HTML, LOCAL_GPU_TEST_JS } from "../apps/streamweaver/dist/local-gpu-test-page.js";
 test("painless worker: auto link, auto-start compact page, progress, auto-close", () => {
   assert.match(localGpuWorkerUrl("https://x", CHANNEL, SECRET), /\/local-gpu\?auto=1&k=/);
-  assert.match(LOCAL_GPU_TEST_HTML, /Auto-starting worker/);
+  assert.match(LOCAL_GPU_TEST_JS, /Auto-starting worker/);
   assert.match(LOCAL_GPU_TEST_HTML, /id="progress"/);
-  assert.match(LOCAL_GPU_TEST_HTML, /window\.close\(\)/);
+  assert.match(LOCAL_GPU_TEST_JS, /window\.close\(\)/);
   assert.match(LOCAL_GPU_TEST_HTML, /Keep window open/);
   assert.doesNotMatch(LOCAL_GPU_TEST_HTML, /press Start DM worker/);
+  // MT phone 2026-12-22: buttons did nothing, log empty. Controls must
+  // load as classic same-origin script with instant feedback + honest
+  // phone verdict, never a silent module.
+  assert.match(LOCAL_GPU_TEST_HTML, /<script src="\/local-gpu\/app\.js" defer><\/script>/);
+  assert.doesNotMatch(LOCAL_GPU_TEST_HTML, /type="module"/);
+  assert.match(LOCAL_GPU_TEST_JS, /addEventListener\('click'/);
+  assert.doesNotMatch(LOCAL_GPU_TEST_JS, /\.onclick=/);
+  assert.match(LOCAL_GPU_TEST_JS, /Phone detected: this Wan lane needs a PC browser/);
+  assert.match(LOCAL_GPU_TEST_JS, /Controls ready/);
 });
 
 import { discordRest } from "../apps/streamweaver/dist/private-dm-controls.js";

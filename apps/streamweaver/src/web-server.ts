@@ -26,7 +26,7 @@ import { StreamWeaverSecureChoiceWeb } from "./secure-choice.js";
 import { PrivateDmControlWeb } from "./private-dm-controls.js";
 import { DmImageGalleryWeb } from "./dm-image-gallery.js";
 import { LocalGpuQueueWeb } from "./local-gpu-queue.js";
-import { LOCAL_GPU_TEST_HTML } from "./local-gpu-test-page.js";
+import { LOCAL_GPU_TEST_HTML, LOCAL_GPU_TEST_JS } from "./local-gpu-test-page.js";
 import { randomBytes } from "node:crypto";
 
 const COMMAND_UI: Array<{ trigger: string; family: string; aliases: readonly string[]; cooldownSeconds: number }> = [];
@@ -82,6 +82,11 @@ export function createStreamWeaverWebServer(options: StreamWeaverWebServerOption
   const localGpuQueue=new LocalGpuQueueWeb({...(options.fetchImpl?{fetchImpl:options.fetchImpl}:{})});
   const secureChoice=options.databasePath?new StreamWeaverSecureChoiceWeb({databasePath:options.databasePath,spmtOrigin:options.spmtOrigin,publicOrigin:options.publicOrigin??process.env.STREAMWEAVER_PUBLIC_ORIGIN??options.spmtOrigin}):undefined;
   return createProductAppWebServer({ descriptor: STREAMWEAVER_WEB_DESCRIPTOR, trustedParentOrigins, port: options.port, host: options.host, buildSha: options.buildSha, extraCss: STREAMWEAVER_CONTROL_CSS + STREAMWEAVER_FLOW_CSS, browserJs: appSurfaceBrowserJs(SURFACE) + streamWeaverBrowserJs() + streamWeaverPublicPersonaBrowserJs() + streamWeaverMediaBrowserJs() + streamWeaverResearchBrowserJs() + streamWeaverAssetsBrowserJs() + streamWeaverAssistantBrowserJs() + streamWeaverPrivateAssistantBrowserJs() + streamWeaverPublicMemoryBrowserJs() + streamWeaverGenerationBrowserJs() + streamWeaverChatDeskBrowserJs() + streamWeaverPokemonBrowserJs() + streamWeaverPokemonCatalogBrowserJs() + streamWeaverOperationsBrowserJs() + streamWeaverCheckinRoleBrowserJs() + streamWeaverPointsRateBrowserJs() + streamWeaverTikTokBrowserJs(), handleApi: async (request, response, url) => {
+    if (request.method === "GET" && ["/local-gpu/app.js", "/apps/streamweaver/local-gpu/app.js"].includes(url.pathname)) {
+      response.writeHead(200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-content-type-options": "nosniff" });
+      response.end(LOCAL_GPU_TEST_JS);
+      return true;
+    }
     if (request.method === "GET" && ["/local-gpu", "/apps/streamweaver/local-gpu"].includes(url.pathname)) {
       response.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-content-type-options": "nosniff" });
       response.end(LOCAL_GPU_TEST_HTML);
