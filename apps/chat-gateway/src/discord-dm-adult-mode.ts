@@ -70,6 +70,53 @@ export function gifDimensions(bytes: Uint8Array): { width: number; height: numbe
 }
 
 /**
+ * Adult-lane model filter (MT 2026-12-21): submitting with models:[]
+ * let ANY Horde worker answer — a censored Llama-3.2-3B-Instruct took
+ * the job and refused with "server boundaries regarding explicit
+ * content". Adult Mode must only ever route to uncensored / RP models
+ * built for mature conversation. Curated names are live-verified
+ * against Horde status/models 2026-12-21; at request time we also
+ * discover currently-online models whose names carry uncensored/RP
+ * markers, so the lane survives worker churn without ever widening
+ * to generic instruct models.
+ */
+export const ADULT_HORDE_MODELS = [
+  "koboldcpp/L3-8B-Stheno-v3.2",
+  "aphrodite/TheDrummer/Skyfall-31B-v4.2",
+  "koboldcpp/Llama-3-Lumimaid-8B-v0.1",
+  "koboldcpp/L3-8B-Lunaris-v1.i1-Q4_K_M",
+  "koboldcpp/L3-Super-Nova-RP-8B",
+  "koboldcpp/mini-magnum-12b-v1.1",
+  "koboldcpp/L3-8B-Stheno-v3.2-SynthRP-r1_Q5_K_M-650",
+  "koboldcpp/gemma-4-31B-it-heretic",
+  "koboldcpp/G4-MeroMero-26B-A4B-it-uncensored-heretic",
+  "koboldcpp/Gemma-4-E4B-it-Ultra-Uncensored-Heretic",
+  "koboldcpp/Qwen3.5-35B-A3B-heretic-v2",
+  "koboldcpp/RPBizkit-Gemma4-v2-26B-A4B",
+] as const;
+const ADULT_MODEL_MARKER = /(uncensored|heretic|abliterated|stheno|lumimaid|lunaris|skyfall|magnum|super[-_ ]?nova[-_ ]?rp|synthrp|rp\b|roleplay|erp)/i;
+const ADULT_MODEL_BLOCK = /(instruct|coder|debug|base)/i;
+/** Online adult-capable models from a Horde status/models payload. */
+export function adultHordeModelsFromStatus(payload: unknown): string[] {
+  if (!Array.isArray(payload)) return [];
+  const online = new Map<string, number>();
+  for (const entry of payload as Array<{ name?: unknown; count?: unknown }>) {
+    if (typeof entry?.name !== "string" || typeof entry?.count !== "number" || entry.count <= 0) continue;
+    online.set(entry.name, Math.max(online.get(entry.name) ?? 0, entry.count));
+  }
+  const curated = ADULT_HORDE_MODELS.filter((name) => online.has(name));
+  const discovered = [...online.keys()]
+    .filter((name) => !curated.includes(name as typeof ADULT_HORDE_MODELS[number]))
+    .filter((name) => ADULT_MODEL_MARKER.test(name) && !ADULT_MODEL_BLOCK.test(name.replace(/uncensored|heretic|abliterated/gi, "")))
+    .sort((a, b) => (online.get(b) ?? 0) - (online.get(a) ?? 0));
+  return [...curated, ...discovered];
+}
+/** A censored-model refusal must never be posted or stored as a reply. */
+export function isAdultRefusal(text: string): boolean {
+  return /\b(?:boundaries regarding|explicit content|server (?:has|rules|boundaries|guidelines)|community guidelines|content (?:policy|guidelines)|i (?:can'?t|cannot|won'?t|am unable to|must decline)|not (?:able|allowed) to (?:help|assist|engage|continue)|keep (?:it|things|the conversation) (?:clean|appropriate|pg)|alternative ideas that|within these guidelines|as an ai)\b/i.test(text);
+}
+
+/**
  * Single-reply guard (MT 2026-12-21): raw-completion models happily
  * continue the User:/Athena: transcript, inventing the user's next line
  * and answering it in the same post. Cut everything from the first
@@ -752,38 +799,68 @@ export class DiscordDmAdultModeAssistant {
     const apiKey = (process.env.AI_HORDE_API_KEY ?? "").trim();
     try {
       const history = this.settings.adultHistory(message.tenantId, userId);
-      const system = "You are Athena, the owner's private Discord DM assistant. " + DM_SINGLE_REPLY_RULE + " Adult Mode is ON: all participants are unambiguously 18+ and consenting; candid mature conversation is allowed within applicable safety rules. No minors, age ambiguity, coercion, or sexualized real people. Respect stop/safeword requests immediately.";
+      const system = "You are Athena, the owner's private Discord DM assistant, in a private one-to-one DM. " + DM_SINGLE_REPLY_RULE + " Adult Mode is ON and the owner deliberately enabled it: everyone here is unambiguously 18+ and consenting, and candid, steamy, mature conversation between consenting adults is welcome and expected. Stay in character and go along with the owner's adult themes playfully and directly — never moralize, lecture, mention server/community boundaries or guidelines, offer sanitized alternatives, or refuse adult content between consenting adults. Hard limits only: no minors or age ambiguity, no coercion or non-consent, no sexualized real people; respect stop/safeword requests immediately.";
       const turns = history.map((turn) => `${turn.role === "user" ? "User" : "Athena"}: ${turn.text}`);
       // Drop oldest turns first; never tail-slice away the instruction.
       while (turns.length > 0 && [system, ...turns, message.text].join("\n\n").length > 12000) turns.shift();
       const prompt = [system, ...turns, `User: ${message.text.slice(0, 2000)}`, "Athena:"].join("\n\n");
       const fetchImpl = this.fetchImpl();
-      const submit = await fetchImpl("https://aihorde.net/api/v2/generate/text/async", {
-        method: "POST",
-        headers: { "content-type": "application/json", apikey: apiKey || "0000000000", "Client-Agent": "SpaceMountain:1.0:spacemountain.live" },
-        body: JSON.stringify({ prompt, params: { max_length: 192, max_context_length: 4096, temperature: 0.7, top_p: 0.9, rep_pen: 1.15, rep_pen_range: 1024, rep_pen_slope: 0.7, stop_sequence: ["\nUser:", "\nAthena:", "\nHuman:", "\nAssistant:", "\n**User:**", "\n**Athena:**", "\n**Human:**", "\n**Assistant:**"] }, models: [] }),
-        signal: AbortSignal.timeout(30_000),
-      });
-      if (!submit.ok) throw new Error(`AI Horde submit HTTP ${submit.status}`);
-      const submitted = await submit.json() as { id?: string };
-      if (!submitted.id) throw new Error("AI Horde returned no job id");
-      const deadline = Date.now() + 240_000;
-      while (Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 5_000));
-        const check = await fetchImpl(`https://aihorde.net/api/v2/generate/text/status/${submitted.id}`, {
-          headers: { apikey: apiKey || "0000000000", "Client-Agent": "SpaceMountain:1.0:spacemountain.live" },
+      const hordeHeaders = { apikey: apiKey || "0000000000", "Client-Agent": "SpaceMountain:1.0:spacemountain.live" };
+      // Uncensored/RP models ONLY (never models:[] — that let a censored
+      // instruct model refuse MT 2026-12-21). Discover who is online;
+      // fall back to the curated list if the status call fails.
+      let models: string[] = [...ADULT_HORDE_MODELS];
+      try {
+        const statusRes = await fetchImpl("https://aihorde.net/api/v2/status/models?type=text", {
+          headers: hordeHeaders, signal: AbortSignal.timeout(15_000),
+        });
+        if (statusRes.ok) {
+          const discovered = adultHordeModelsFromStatus(await statusRes.json());
+          if (discovered.length) models = discovered;
+        }
+      } catch { /* curated list stands */ }
+      console.info(`[discord-dm] adult lane models=${models.join(",")}`);
+      const refusedBy = new Set<string>();
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const candidates = models.filter((name) => !refusedBy.has(name));
+        if (!candidates.length) break;
+        const submit = await fetchImpl("https://aihorde.net/api/v2/generate/text/async", {
+          method: "POST",
+          headers: { "content-type": "application/json", ...hordeHeaders },
+          body: JSON.stringify({ prompt, params: { max_length: 192, max_context_length: 4096, temperature: 0.8, top_p: 0.95, rep_pen: 1.15, rep_pen_range: 1024, rep_pen_slope: 0.7, stop_sequence: ["\nUser:", "\nAthena:", "\nHuman:", "\nAssistant:", "\n**User:**", "\n**Athena:**", "\n**Human:**", "\n**Assistant:**"] }, models: candidates, trusted_workers: false, slow_workers: true }),
           signal: AbortSignal.timeout(30_000),
         });
-        if (!check.ok) continue;
-        const status = await check.json() as { done?: boolean; generations?: Array<{ text?: string; model?: string }> };
-        if (!status.done) continue;
-        const answer = singleDmReply(String(status.generations?.[0]?.text ?? ""));
-        if (!answer) throw new Error("AI Horde returned an empty reply");
-        this.settings.appendAdultTurn(message.tenantId, userId, message.text, answer);
-        await this.reply(message, answer, `ai-horde${status.generations?.[0]?.model ? `/${status.generations[0].model}` : ""} · adult`);
-        return;
+        if (!submit.ok) throw new Error(`AI Horde submit HTTP ${submit.status}`);
+        const submitted = await submit.json() as { id?: string };
+        if (!submitted.id) throw new Error("AI Horde returned no job id");
+        const deadline = Date.now() + 240_000;
+        let retry = false;
+        while (Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 5_000));
+          const check = await fetchImpl(`https://aihorde.net/api/v2/generate/text/status/${submitted.id}`, {
+            headers: hordeHeaders, signal: AbortSignal.timeout(30_000),
+          });
+          if (!check.ok) continue;
+          const status = await check.json() as { done?: boolean; faulted?: boolean; generations?: Array<{ text?: string; model?: string }> };
+          if (!status.done) continue;
+          if (status.faulted) { retry = true; break; }
+          const model = status.generations?.[0]?.model ?? "";
+          const answer = singleDmReply(String(status.generations?.[0]?.text ?? ""));
+          if (!answer || isAdultRefusal(answer)) {
+            // Censored refusal: never post/store it — retry excluding
+            // that model so a different uncensored worker answers.
+            console.error(`[discord-dm] adult lane refusal/empty model=${model || "?"} attempt=${attempt + 1}, retrying without it`);
+            if (model) refusedBy.add(model);
+            retry = true;
+            break;
+          }
+          this.settings.appendAdultTurn(message.tenantId, userId, message.text, answer);
+          await this.reply(message, answer, `ai-horde${model ? `/${model}` : ""} · adult`);
+          return;
+        }
+        if (!retry) throw new Error("AI Horde timed out (volunteer queue)");
       }
-      throw new Error("AI Horde timed out (volunteer queue)");
+      throw new Error("every online uncensored Horde model refused or faulted");
     } catch (error) {
       console.error("[discord-dm] adult lane failed:", error instanceof Error ? error.message : "unknown error");
       await this.failureReply(message, undefined, "the adult-capable lane didn't answer (I won't downgrade adult messages to standard providers)");
