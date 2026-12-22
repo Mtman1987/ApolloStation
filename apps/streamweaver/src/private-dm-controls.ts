@@ -111,6 +111,10 @@ export interface EmbedSettings {
   idleAvatarUrl?: string | undefined;
   aliases?: string[] | undefined;
   adminUsernames?: string[] | undefined;
+  /** Sister interests (MT 2026-12-22): topics Athena/Stella each
+   *  love; a clear match hands the reply to that sister. */
+  athenaInterests?: string[] | undefined;
+  stellaInterests?: string[] | undefined;
 }
 
 export interface DiscordEmbedField { name: string; value: string; inline?: boolean }
@@ -424,6 +428,8 @@ export function normalizePrivateDmState(value: unknown): PrivateDmState {
       ...(https(raw.idleAvatarUrl) ? { idleAvatarUrl: https(raw.idleAvatarUrl) } : {}),
       ...(list(raw.aliases, 3)?.length ? { aliases: list(raw.aliases, 3) } : {}), // max 3 aliases (MT 2026-12-22)
       ...(list(raw.adminUsernames, 20)?.length ? { adminUsernames: list(raw.adminUsernames, 20) } : {}),
+      ...(list(raw.athenaInterests, 20)?.length ? { athenaInterests: list(raw.athenaInterests, 20) } : {}),
+      ...(list(raw.stellaInterests, 20)?.length ? { stellaInterests: list(raw.stellaInterests, 20) } : {}),
     };
     if (Object.keys(settings).length) state.embedSettings = settings;
   }
@@ -990,6 +996,8 @@ export class PrivateDmControlWeb {
           + field("idleAvatarUrl", "AI idle avatar URL (thumbnail, blank = owner logo)", cfg.idleAvatarUrl ?? "")
           + field("aliases", "Extra persona aliases, max 3, owner/admin only (comma separated)", (cfg.aliases ?? []).join(", "))
           + field("adminUsernames", "Admin usernames for trash/settings (comma separated)", (cfg.adminUsernames ?? []).join(", "))
+          + field("athenaInterests", "Athena interests, comma separated (blank = defaults; clear topic match hands reply to her)", (cfg.athenaInterests ?? []).join(", "))
+          + field("stellaInterests", "Stella interests, comma separated (blank = defaults; clear topic match hands reply to her)", (cfg.stellaInterests ?? []).join(", "))
           + `<label style="display:block;text-align:left;margin:10px 0"><input name="voice" type="checkbox" value="1"${state?.voiceEnabled ? " checked" : ""}> Voice replies on</label>`
           + `<button type="submit">⚙️ Save settings</button></form>`;
         return sendHtml(response, 200, controlPage("Embed settings ⚙️",
@@ -1048,6 +1056,8 @@ export class PrivateDmControlWeb {
           ...(https(formBody.get("idleAvatarUrl")) ? { idleAvatarUrl: https(formBody.get("idleAvatarUrl")) } : {}),
           ...(list(formBody.get("aliases"), 3).length ? { aliases: list(formBody.get("aliases"), 3) } : {}),
           ...(list(formBody.get("adminUsernames")).length ? { adminUsernames: list(formBody.get("adminUsernames")) } : {}),
+          ...(list(formBody.get("athenaInterests")).length ? { athenaInterests: list(formBody.get("athenaInterests")) } : {}),
+          ...(list(formBody.get("stellaInterests")).length ? { stellaInterests: list(formBody.get("stellaInterests")) } : {}),
         };
         await savePrivateDmStatePatch(store,
           { embedSettings: settings, voiceEnabled: formBody.get("voice") === "1" }, scope);
