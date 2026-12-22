@@ -4,7 +4,7 @@ import { basename, isAbsolute, dirname, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { createSpmtCommlinkLiveChatConsumer } from "@spmt/commlink-core";
 import { SpmtClient } from "@spmt/sdk";
-import { DiscordDmAdultModeAssistant } from "./discord-dm-adult-mode.js";
+import { DiscordDmAdultModeAssistant, parsePublicDiscordTrigger } from "./discord-dm-adult-mode.js";
 import { PollinationsStreamWeaverImageProvider, CloudflareStreamWeaverImageProvider, EdenStreamWeaverImageProvider, StreamWeaverGenerationStore, AsyncStreamWeaverGenerationStore, NodeSeaArtCommandRunner, SeaArtCliProvider, StreamWeaverImageGenerationService, StreamWeaverImageWorker, StreamWeaverProviderRuntime, StreamWeaverSuiteActionJobExecutor, StreamWeaverAvatarWorker, BlenderAvatarGeometry, StreamWeaverRuntimeSettingsStore, type StreamWeaverBotActionExecutorV1 } from "@spmt/streamweaver";
 import { NebulaArcadeProviderRuntime, loadNebulaArcadeProviderConfig, type NebulaArcadeProviderConfigV1, type NebulaDiscordDashboardEgressV1 } from "@spmt/nebula-arcade";
 import { ChatGatewayRuntime, SqliteChatGatewayStore, createShadowChatProviderSenders, type ChatGatewayConsumerV1, type ChatProviderSenderV1 } from "./index.js";
@@ -220,6 +220,7 @@ export class SupervisedChatGatewayService {
   private readonly discordDashboard: NebulaDiscordDashboardEgressV1;
   private readonly discordDriver: ReturnType<typeof createFirstPartyChatProviderAdapters>["discord"];
   private discordDmAssistant?: DiscordDmAdultModeAssistant;
+  private discordPublicAssistant?: DiscordDmAdultModeAssistant;
   constructor(private readonly options: ChatGatewayWorkerEnvironmentV1, fetchImpl?: typeof fetch) {
     this.getAccessToken = createChatGatewayWorkerTokenProvider({ spmtOrigin: options.spmtOrigin, credential: options.credential, ...(fetchImpl ? { fetchImpl } : {}) });
     const client = new SpmtClient({ baseUrl: options.spmtOrigin, appId: "chat-gateway", getAccessToken: this.getAccessToken, ...(fetchImpl ? { fetchImpl } : {}) });
@@ -262,6 +263,32 @@ export class SupervisedChatGatewayService {
       const streamweaverClient = new SpmtClient({ baseUrl: options.spmtOrigin, appId: "streamweaver", getAccessToken: this.getStreamWeaverAccessToken, ...(fetchImpl ? { fetchImpl } : {}) });
       this.streamweaverClient = streamweaverClient;
       this.discordDmAssistant = new DiscordDmAdultModeAssistant({ client: streamweaverClient, databasePath: options.databasePath, sender: adapters.discord, ...(process.env.DISCORD_BOT_TOKEN?.trim() ? { discordBotToken: process.env.DISCORD_BOT_TOKEN.trim() } : {}), ...(fetchImpl ? { fetchImpl } : {}), sweepTenantId: process.env.NEBULA_ARCADE_TENANT_ID || "spacemountainlive", sweepConnectionId: SHARED_DISCORD_CONNECTION_ID });
+      // Public guild listener (MT 2026-12-21): same embed engine, public
+      // scope — instant MESSAGE_CREATE via the gateway consumer below
+      // (no sweep; the 60s sweep stays DM-only), Stella persona, no
+      // adult toggle, separate gallery/GIF/memory from the private DM.
+      this.discordPublicAssistant = new DiscordDmAdultModeAssistant({ client: streamweaverClient, databasePath: options.databasePath, sender: adapters.discord, ...(process.env.DISCORD_BOT_TOKEN?.trim() ? { discordBotToken: process.env.DISCORD_BOT_TOKEN.trim() } : {}), ...(fetchImpl ? { fetchImpl } : {}), sweepTenantId: process.env.NEBULA_ARCADE_TENANT_ID || "spacemountainlive", sweepConnectionId: SHARED_DISCORD_CONNECTION_ID, scope: "public", ...(process.env.DISCORD_CLIENT_ID?.trim() ? { botDiscordUserId: process.env.DISCORD_CLIENT_ID.trim() } : {}) });
+      const publicAssistant = this.discordPublicAssistant;
+      consumers.push({
+        id: "discord.public-embed",
+        accepts: (message) => egressMode === "provider" && message.provider === "discord"
+          && Boolean(parsePublicDiscordTrigger(message, process.env.DISCORD_CLIENT_ID)),
+        deliver: async (delivery) => {
+          const message = delivery.message;
+          await publicAssistant.handlePublic({
+            schemaVersion: 1, tenantId: message.tenantId, provider: "discord",
+            connectionId: message.connectionId, channelId: message.channelId,
+            ...(message.guildId ? { guildId: message.guildId } : {}),
+            messageId: message.messageId, text: message.text,
+            ...(message.rich ? { rich: message.rich } : {}),
+            occurredAt: message.occurredAt,
+            providerUserId: message.actor.providerUserId,
+            username: message.actor.username,
+            ...(message.actor.displayName ? { displayName: message.actor.displayName } : {}),
+            isBot: message.actor.isBot, roles: message.actor.roles, mentions: message.mentions,
+          });
+        },
+      } as ChatGatewayConsumerV1);
       const suiteActions = new StreamWeaverSuiteActionJobExecutor(streamweaverClient);
       const generationMode=options.operationMode==="active"?(process.env.STREAMWEAVER_GENERATION_STORE??"sqlite"):"sqlite";if(generationMode!=="sqlite"&&generationMode!=="turso"&&generationMode!=="dev-store")throw new Error("STREAMWEAVER_GENERATION_STORE must be sqlite, turso or dev-store");if(generationMode==="turso"&&(!process.env.STREAMWEAVER_TURSO_DATABASE_URL||!process.env.STREAMWEAVER_TURSO_AUTH_TOKEN))throw new Error("STREAMWEAVER_GENERATION_STORE=turso requires STREAMWEAVER_TURSO_DATABASE_URL and STREAMWEAVER_TURSO_AUTH_TOKEN");const generationSettings=this.generationSettings=generationMode!=="sqlite"?new AsyncStreamWeaverGenerationStore({mode:generationMode,url:process.env.STREAMWEAVER_TURSO_DATABASE_URL!,authToken:process.env.STREAMWEAVER_TURSO_AUTH_TOKEN!}):new StreamWeaverGenerationStore(options.streamweaver.databasePath);
       const guardedSuiteActions: StreamWeaverBotActionExecutorV1 = options.operationMode === "active" ? {execute:async(request,context)=>{if(request.action==="sw.image.generate"){const access=(await generationSettings.read(context.tenantId)).publicAccess;if(access==="off"||(access==="mods"&&!["owner","admin","moderator"].includes(context.actor.role)))return {response:"The streamer has restricted image generation."};}return suiteActions.execute(request,context);}} : { execute: async (request, context) => {
@@ -429,7 +456,18 @@ export class SupervisedChatGatewayService {
       }, databasePath: options.nebulaArcade.databasePath, config: options.nebulaArcade.config, client: nebulaClient, executionTarget: options.executionTarget ?? parseExecutionTargetV1(process.env.STELLAR_EXECUTION_TARGET), simulation: options.operationMode === "read-only", egress: nebulaReplyEgress, ...(options.nebulaArcade.publicOrigin ? { discordDashboard: { egress: discordDashboard, publicOrigin: options.nebulaArcade.publicOrigin, ...(options.nebulaArcade.gameplayOrigin ? { gameplayOrigin: options.nebulaArcade.gameplayOrigin } : {}), webhookName: options.nebulaArcade.webhookName, ...(options.nebulaArcade.avatarUrl ? { avatarUrl: options.nebulaArcade.avatarUrl } : {}) } } : {}) });
       consumers.push(...this.nebulaArcade.consumers);
     }
-    this.gateway = new ChatGatewayRuntime(this.chatStore, consumers, senders, observers,async mutation=>{await client.mutateCommlinkLiveChat(mutation.tenantId,mutation);await client.publishEvent(mutation.tenantId,"spmt.chat.message.mutated.v1",{schemaVersion:1,provider:mutation.provider,connectionId:mutation.connectionId,channelId:mutation.channelId,messageId:mutation.messageId,operation:mutation.operation,occurredAt:mutation.occurredAt},`chat-mutation:${mutation.provider}:${mutation.connectionId}:${mutation.channelId}:${mutation.messageId}:${mutation.operation}:${mutation.occurredAt}`);});
+    // One reply per public trigger: messages the public embed listener
+    // owns (Stella/SPMT persona, !img, !gif, adult-mode probe) must not
+    // also fire the StreamWeaver persona/donor consumers or the lounge
+    // table. Commlink still records them (public memory source) and
+    // Nebula keeps its own commands.
+    const routedConsumers = consumers.map((consumer) =>
+      consumer.id.startsWith("streamweaver.") || consumer.id === "lounge.commands"
+        ? { ...consumer, accepts: (message: Parameters<ChatGatewayConsumerV1["accepts"]>[0]) =>
+            !(message.provider === "discord" && parsePublicDiscordTrigger(message, process.env.DISCORD_CLIENT_ID))
+            && consumer.accepts(message) }
+        : consumer);
+    this.gateway = new ChatGatewayRuntime(this.chatStore, routedConsumers, senders, observers,async mutation=>{await client.mutateCommlinkLiveChat(mutation.tenantId,mutation);await client.publishEvent(mutation.tenantId,"spmt.chat.message.mutated.v1",{schemaVersion:1,provider:mutation.provider,connectionId:mutation.connectionId,channelId:mutation.channelId,messageId:mutation.messageId,operation:mutation.operation,occurredAt:mutation.occurredAt},`chat-mutation:${mutation.provider}:${mutation.connectionId}:${mutation.channelId}:${mutation.messageId}:${mutation.operation}:${mutation.occurredAt}`);});
     connectedGateway = this.gateway;
     const spmtGrantSource = new SpmtChatProviderGrantSource(client, options.operationMode === "read-only" ? { requiredScopes: { twitch: ["chat:read", "chat:edit"], discord: ["gateway", "messages:write"], kick: ["chat:read"] } } : {});
     const grantSource = {

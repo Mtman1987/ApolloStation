@@ -19,10 +19,13 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   fetchGifAttachmentUrl, loadPrivateDmDevStore, loadPrivateDmState,
   resolvePrivateDmControlSecret, savePrivateDmState,
-  type DevStoreLike, type PrivateDmState,
+  type DevStoreLike, type DiscordEmbedScope, type PrivateDmState,
 } from "./private-dm-controls.js";
 
 export const PRIVATE_DM_GALLERY_PATH = "/api/private-chat/gallery";
+/** Public gallery: separate path, separate signed scope, separate
+ *  dev-store record — a public link can never open the private gallery. */
+export const PUBLIC_DISCORD_GALLERY_PATH = "/api/public-chat/gallery";
 const TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const DM_GALLERY_MAX_ITEMS = 60;
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
@@ -30,8 +33,10 @@ const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 export interface DmGalleryItem {
   id: string;
   kind: "image" | "gif";
-  /** Discord message holding the attachment in the DM channel. */
+  /** Discord message holding the attachment. */
   messageId: string;
+  /** Channel holding that message (public items span guild channels). */
+  channelId?: string;
   /** Last known attachment URL; refreshed from Discord when serving. */
   url?: string;
   prompt?: string;
@@ -59,6 +64,7 @@ export function normalizeDmGallery(value: unknown): DmGalleryItem[] {
       id: record.id,
       kind: record.kind,
       messageId: record.messageId,
+      ...(typeof record.channelId === "string" && /^\d{5,30}$/.test(record.channelId) ? { channelId: record.channelId } : {}),
       ...(typeof record.url === "string" && record.url.startsWith("https://") ? { url: record.url.slice(0, 2048) } : {}),
       ...(typeof record.prompt === "string" && record.prompt ? { prompt: record.prompt.slice(0, 500) } : {}),
       ...(typeof record.provider === "string" && record.provider ? { provider: record.provider.slice(0, 60) } : {}),
@@ -83,11 +89,11 @@ export function archiveDmGalleryItem(state: PrivateDmState, item: Omit<DmGallery
 
 // --- signed gallery link (same secret family as the control strip) ---
 
-interface GalleryPayload { v: 1; c: string; e: number; s: "gallery" }
+interface GalleryPayload { v: 1; c: string; e: number; s: "gallery" | "public-gallery" }
 
-export function signDmGalleryToken(channelId: string, secret: string, nowMs: number = Date.now()): string {
+export function signDmGalleryToken(channelId: string, secret: string, nowMs: number = Date.now(), scope: DiscordEmbedScope = "private"): string {
   if (!secret) throw new Error("private DM gallery secret is not configured");
-  const payload: GalleryPayload = { v: 1, c: channelId, e: nowMs + TOKEN_TTL_MS, s: "gallery" };
+  const payload: GalleryPayload = { v: 1, c: channelId, e: nowMs + TOKEN_TTL_MS, s: scope === "public" ? "public-gallery" : "gallery" };
   const body = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
   return `${body}.${createHmac("sha256", secret).update(body).digest("base64url")}`;
 }
@@ -103,14 +109,15 @@ export function verifyDmGalleryToken(token: string, secret: string, nowMs: numbe
   let payload: GalleryPayload;
   try { payload = JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as GalleryPayload; }
   catch { return undefined; }
-  if (payload.v !== 1 || payload.s !== "gallery") return undefined;
+  if (payload.v !== 1 || (payload.s !== "gallery" && payload.s !== "public-gallery")) return undefined;
   if (!/^\d{5,30}$/.test(payload.c ?? "")) return undefined;
   if (!Number.isFinite(payload.e) || payload.e <= nowMs) return undefined;
   return payload;
 }
 
-export function dmGalleryUrl(baseUrl: string, channelId: string, secret: string): string {
-  return `${baseUrl.replace(/\/$/, "")}${PRIVATE_DM_GALLERY_PATH}?k=${encodeURIComponent(signDmGalleryToken(channelId, secret))}`;
+export function dmGalleryUrl(baseUrl: string, channelId: string, secret: string, scope: DiscordEmbedScope = "private"): string {
+  const path = scope === "public" ? PUBLIC_DISCORD_GALLERY_PATH : PRIVATE_DM_GALLERY_PATH;
+  return `${baseUrl.replace(/\/$/, "")}${path}?k=${encodeURIComponent(signDmGalleryToken(channelId, secret, Date.now(), scope))}`;
 }
 
 // --- strict-free image generation ---
@@ -491,17 +498,26 @@ export class DmImageGalleryWeb {
   constructor(private readonly options: DmImageGalleryWebOptions = {}) {}
 
   async handle(request: IncomingMessage, response: ServerResponse, url: URL): Promise<boolean> {
-    if (url.pathname !== PRIVATE_DM_GALLERY_PATH &&
+    const publicPath = url.pathname === PUBLIC_DISCORD_GALLERY_PATH ||
+      url.pathname === "/api/streamweaver/public-chat/gallery";
+    if (!publicPath && url.pathname !== PRIVATE_DM_GALLERY_PATH &&
         url.pathname !== "/api/streamweaver/private-chat/gallery") return false;
     const env = this.options.env ?? process.env;
     const secret = resolvePrivateDmControlSecret(env);
     const token = url.searchParams.get("k") ?? "";
     const payload = verifyDmGalleryToken(token, secret);
     if (!payload) {
-      return sendHtml(response, 403, this.page("Link expired", "<p>That gallery link is no longer valid. Send <code>!img</code> in your DMs for a fresh one.</p>"));
+      return sendHtml(response, 403, this.page("Link expired", "<p>That gallery link is no longer valid. Send <code>!img</code> for a fresh one.</p>"));
     }
+    // Path and signed scope must agree: a private token on the public
+    // path (or vice versa) opens nothing.
+    const scope: DiscordEmbedScope = payload.s === "public-gallery" ? "public" : "private";
+    if (publicPath !== (scope === "public")) {
+      return sendHtml(response, 403, this.page("Wrong gallery", "<p>That link does not belong to this gallery.</p>"));
+    }
+    const galleryPath = scope === "public" ? PUBLIC_DISCORD_GALLERY_PATH : PRIVATE_DM_GALLERY_PATH;
     const expectedChannel = env.DEV_STORE_CHANNEL_ID?.trim();
-    if (expectedChannel && payload.c !== expectedChannel) {
+    if (scope === "private" && expectedChannel && payload.c !== expectedChannel) {
       return sendHtml(response, 403, this.page("Wrong channel", "<p>That gallery link does not belong to this DM.</p>"));
     }
     const store = this.options.devStore ?? await loadPrivateDmDevStore();
@@ -511,7 +527,7 @@ export class DmImageGalleryWeb {
     const fetchImpl = this.options.fetchImpl ?? fetch;
     const botToken = env.DISCORD_BOT_TOKEN?.trim() ?? "";
     try {
-      const state = await loadPrivateDmState(store);
+      const state = await loadPrivateDmState(store, scope);
       if (request.method === "POST") {
         let body = "";
         for await (const chunk of request) {
@@ -524,16 +540,17 @@ export class DmImageGalleryWeb {
           return sendHtml(response, 404, this.page("GIF not found", "<p>That GIF is no longer in your gallery.</p>"));
         }
         const freshUrl = botToken
-          ? await fetchGifAttachmentUrl(botToken, payload.c, item.messageId, fetchImpl).catch(() => undefined)
+          ? await fetchGifAttachmentUrl(botToken, item.channelId ?? payload.c, item.messageId, fetchImpl).catch(() => undefined)
           : undefined;
         await savePrivateDmState(store, {
           ...state,
           gifMessageId: item.messageId,
+          gifChannelId: item.channelId ?? payload.c,
           gifEnabled: true,
           ...(freshUrl ?? item.url ? { gifUrl: freshUrl ?? item.url } : {}),
-        });
+        }, scope);
         return sendHtml(response, 200, this.page("Special GIF set 🎞️",
-          `<p>That GIF is now your shown special GIF — it appears on Athena's next reply. Tap 🚫 on a reply to hide it.</p><p><a href="${PRIVATE_DM_GALLERY_PATH}?k=${encodeURIComponent(token)}">Back to gallery</a></p>`));
+          `<p>That GIF is now the shown special GIF — it appears on the next ${scope === "public" ? "public" : "Athena"} reply. Tap 🚫 on a reply to hide it.</p><p><a href="${galleryPath}?k=${encodeURIComponent(token)}">Back to gallery</a></p>`));
       }
       if (request.method !== "GET") {
         return sendHtml(response, 405, this.page("Method not allowed", "<p>Open the link normally from Discord.</p>"));
@@ -542,7 +559,7 @@ export class DmImageGalleryWeb {
       const cards: string[] = [];
       for (const item of items) {
         const fresh = botToken
-          ? await fetchGifAttachmentUrl(botToken, payload.c, item.messageId, fetchImpl).catch(() => undefined)
+          ? await fetchGifAttachmentUrl(botToken, item.channelId ?? payload.c, item.messageId, fetchImpl).catch(() => undefined)
           : undefined;
         const src = fresh ?? item.url;
         if (!src) continue;
@@ -551,14 +568,14 @@ export class DmImageGalleryWeb {
           ? (isShown ? "🎞️ Shown special GIF" : "Archived GIF")
           : esc(item.prompt ?? "Generated image");
         const setForm = item.kind === "gif" && !isShown
-          ? `<form method="post" action="${PRIVATE_DM_GALLERY_PATH}?k=${encodeURIComponent(token)}"><input type="hidden" name="item" value="${esc(item.id)}"><button type="submit">Set as shown GIF</button></form>`
+          ? `<form method="post" action="${galleryPath}?k=${encodeURIComponent(token)}"><input type="hidden" name="item" value="${esc(item.id)}"><button type="submit">Set as shown GIF</button></form>`
           : "";
         cards.push(`<figure><img src="${esc(src)}" alt="${caption}" loading="lazy"><figcaption>${caption}${item.provider ? ` · ${esc(item.provider)}` : ""}</figcaption>${setForm}</figure>`);
       }
       const body = cards.length
         ? `<div class="slideshow"><img id="slide" alt="Gallery slideshow"><div><button type="button" id="prev">‹ Prev</button><span id="pos"></span><button type="button" id="next">Next ›</button></div></div><div class="grid">${cards.join("")}</div><script>const imgs=[...document.querySelectorAll('.grid img')].map(i=>i.src);let at=0,timer;const slide=document.getElementById('slide'),pos=document.getElementById('pos');function show(n){at=(n+imgs.length)%imgs.length;slide.src=imgs[at];pos.textContent=(at+1)+' / '+imgs.length}function auto(){clearInterval(timer);timer=setInterval(()=>show(at+1),60000)}document.getElementById('prev').onclick=()=>{show(at-1);auto()};document.getElementById('next').onclick=()=>{show(at+1);auto()};show(0);auto();</script>`
-        : "<p>Nothing here yet. Send <code>!img a red heeler chasing a frisbee</code> in your DMs to generate your first image, or send Athena a video/GIF and it will be archived here.</p>";
-      return sendHtml(response, 200, this.page("Your !img gallery", body));
+        : `<p>Nothing here yet. Send <code>!img a red heeler chasing a frisbee</code>${scope === "public" ? " in a public channel" : " in your DMs"} to generate the first image${scope === "public" ? "" : ", or send Athena a video/GIF and it will be archived here"}.</p>`;
+      return sendHtml(response, 200, this.page(scope === "public" ? "Public !img gallery" : "Your !img gallery", body));
     } catch (error) {
       console.error("[dm-gallery] request failed:", error instanceof Error ? error.message : "unknown error");
       return sendHtml(response, 502, this.page("Something went wrong", "<p>Nothing was changed. Try again in a moment.</p>"));

@@ -11,14 +11,14 @@ import { DatabaseSync } from "node:sqlite";
 import type { SpmtClient } from "@spmt/sdk";
 import { resolveProviderIdentity } from "@spmt/sdk/provider-identity";
 import {
-  applyGifToEmbed, archiveDmGalleryItem, attachControls, buildAthenaEmbed, buildControlField, chunkEmbedText,
+  applyGifToEmbed, archiveDmGalleryItem, attachControls, buildPersonaEmbed, buildControlField, chunkEmbedText,
   dmGalleryUrl, generateDmImage, parseImgCommand,
   devStoreRotationPersistence, discordRest, dmFooterLabel, DmLaneRotation,
   DmLaneUnavailableError, fetchGifAttachmentUrl, loadPrivateDmDevStore,
-  normalizePrivateDmState, parseDmChainConfigJson, PRIVATE_DM_STATE_KEY,
+  discordEmbedStateKey, normalizePrivateDmState, parseDmChainConfigJson,
   privateDmControlBaseUrl, resolveDmLaneConfig,
   resolvePrivateDmControlSecret, routeDmIntentWithClassifier, sanitizeHordeReason, savePrivateDmState,
-  type DevStoreLike, type DmChainConfig, type DmHordeQueueInfo, type DmIntentClassifier, type DmIntentRoute,
+  type DevStoreLike, type DiscordEmbedScope, type DmChainConfig, type DmHordeQueueInfo, type DmIntentClassifier, type DmIntentRoute,
   type DmLaneExecutors, type PrivateDmState,
 } from "@spmt/streamweaver";
 import type { ChatProviderSenderV1, ProviderChatEnvelopeV1 } from "./index.js";
@@ -124,7 +124,7 @@ export function isAdultRefusal(text: string): boolean {
  * DM always gets exactly one Athena reply — and poisoned history turns
  * are cleaned before they can teach the model to do it again.
  */
-const DM_LABEL = String.raw`(?:User|Human|MT|Athena|Assistant|AI)`;
+const DM_LABEL = String.raw`(?:User|Human|MT|Athena|Stella|Assistant|AI)`;
 const DM_LABEL_LINE = new RegExp(String.raw`(?:^|\n)[ \t>*_]*(?:\*\*|__)?[ \t]*(${DM_LABEL})[ \t]*(?:\*\*|__)?[ \t]*:[ \t]*(?:\*\*|__)?[ \t]*`, "gi");
 // Meta-reasoning about the reply itself (tone choices, "keep it playful",
 // "I made that choice…") is never part of the message MT should see.
@@ -180,7 +180,7 @@ export function singleDmReply(text: string): string {
   segments.push({ ...(pendingLabel ? { label: pendingLabel } : {}), body: raw.slice(last) });
 
   const preamble = dedupeDmText(segments[0]?.body ?? "");
-  const athena = segments.find((s) => s.label === "athena" || s.label === "assistant" || s.label === "ai");
+  const athena = segments.find((s) => s.label === "athena" || s.label === "stella" || s.label === "assistant" || s.label === "ai");
   let out: string;
   if (athena && (!preamble || DM_META.test(preamble))) {
     // Meta-reasoning preamble + a labeled reply: the labeled reply is the
@@ -193,7 +193,7 @@ export function singleDmReply(text: string): string {
   const paragraphs = out.split(/\n{2,}/).filter(Boolean);
   const nonMeta = paragraphs.filter((p) => !DM_META.test(p));
   if (nonMeta.length > 0 && nonMeta.length < paragraphs.length) out = nonMeta.join("\n\n");
-  out = out.replace(/^(?:[*_> ]*)(?:Athena|Assistant|AI)[*_]*\s*:\s*[*_]*\s*/i, "").trim();
+  out = out.replace(/^(?:[*_> ]*)(?:Athena|Stella|Assistant|AI)[*_]*\s*:\s*[*_]*\s*/i, "").trim();
   // Unwrap a fully bold/quoted reply (**"…"** as the whole message).
   out = out.replace(/^(?:\*\*|__)([\s\S]+)(?:\*\*|__)$/, "$1").trim();
   const quoted = out.match(/^["“]([\s\S]+)["”]$/);
@@ -202,6 +202,8 @@ export function singleDmReply(text: string): string {
 }
 const DM_SINGLE_REPLY_RULE =
   "Reply with exactly one message as Athena only. Never write the user's lines, never continue a transcript, never prefix your reply with 'Athena:', never explain your reasoning or tone choices, never repeat yourself, and stop after your reply.";
+const singleReplyRule = (name: string) =>
+  `Reply with exactly one message as ${name} only. Never write the user's lines, never continue a transcript, never prefix your reply with '${name}:', never explain your reasoning or tone choices, never repeat yourself, and stop after your reply.`;
 
 export class DiscordDmAdultModeStore {
   private readonly db: DatabaseSync;
@@ -304,6 +306,11 @@ export class DiscordDmAdultModeAssistant {
     laneChainConfig?: DmChainConfig;
     intentClassifier?: DmIntentClassifier;
     laneRotation?: DmLaneRotation;
+    /** Surface scope. Public = guild channels, Stella, no adult lane,
+     *  separate dev-store record/gallery/memory (MT 2026-12-21). */
+    scope?: DiscordEmbedScope;
+    /** Bot Discord user id for mention triggers (public). */
+    botDiscordUserId?: string;
   }) {
     this.settings = new DiscordDmAdultModeStore(options.databasePath);
   }
@@ -320,6 +327,20 @@ export class DiscordDmAdultModeAssistant {
   }
   private ownerDiscordUserId(): string {
     return (this.options.ownerDiscordUserId ?? process.env.DEV_STORE_DISCORD_USER_ID ?? MT_DISCORD_USER_ID).trim();
+  }
+  private scope(): DiscordEmbedScope { return this.options.scope ?? "private"; }
+  private isPublic(): boolean { return this.scope() === "public"; }
+  private displayName(): string { return this.isPublic() ? "Stella" : "Athena"; }
+  private stateKey(): string { return discordEmbedStateKey(this.scope()); }
+  private galleryLinkFor(message: DmMessage): string | undefined {
+    const secret = resolvePrivateDmControlSecret() || this.botToken();
+    return secret
+      ? dmGalleryUrl(this.options.controlBaseUrl ?? privateDmControlBaseUrl(), message.channelId, secret, this.scope())
+      : undefined;
+  }
+  private trackBackground(task: Promise<void>): void {
+    this.backgroundReplies.add(task);
+    void task.finally(() => this.backgroundReplies.delete(task));
   }
   /**
    * Owner sandbox: MT's own DM channel + MT's Discord user id, both from
@@ -351,7 +372,7 @@ export class DiscordDmAdultModeAssistant {
       // clobbering the toggle back off). Fresh persisted fields win;
       // only the sweep cursor merges monotonically so a reload mid-sweep
       // can never rewind it.
-      const raw = await store.load(PRIVATE_DM_STATE_KEY);
+      const raw = await store.load(this.stateKey());
       if ((raw === null || raw === undefined) && this.state) return this.state;
       const fresh = normalizePrivateDmState(raw);
       const cursor = [this.state?.lastKnownId, fresh.lastKnownId]
@@ -375,7 +396,7 @@ export class DiscordDmAdultModeAssistant {
       // changed since its last load win, everything else (adult toggle,
       // GIF slot, gallery Set-GIF from the web process) is preserved —
       // a whole-record overwrite is what reset the adult toggle.
-      const raw = await store.load(PRIVATE_DM_STATE_KEY).catch(() => undefined);
+      const raw = await store.load(this.stateKey()).catch(() => undefined);
       if (raw !== null && raw !== undefined && this.stateSnapshot) {
         const fresh = normalizePrivateDmState(raw) as unknown as Record<string, unknown>;
         const snapshot = JSON.parse(this.stateSnapshot) as Record<string, unknown>;
@@ -390,7 +411,7 @@ export class DiscordDmAdultModeAssistant {
         if (cursor) merged.lastKnownId = cursor;
         this.state = merged as unknown as PrivateDmState;
       }
-      await savePrivateDmState(store, this.state);
+      await savePrivateDmState(store, this.state, this.scope());
       this.stateSnapshot = JSON.stringify(this.state);
     } catch (error) {
       console.error("[discord-dm] dev-store state save failed:", error instanceof Error ? error.message : "unknown error");
@@ -503,10 +524,7 @@ export class DiscordDmAdultModeAssistant {
     const mediaAttachments = (message.rich?.attachments ?? [])
       .filter((item) => isVideoAttachment(item) || isGifAttachment(item));
     if (mediaAttachments.length > 0) {
-      const secret = resolvePrivateDmControlSecret() || this.botToken();
-      const galleryLink = secret
-        ? dmGalleryUrl(this.options.controlBaseUrl ?? privateDmControlBaseUrl(), message.channelId, secret)
-        : undefined;
+      const galleryLink = this.galleryLinkFor(message);
       // A successful capture IS the reply: one embed message carrying
       // the GIF attachment + control strip (MT 2026-12-21: no plain
       // "added a gif" message before the embed, nothing without a
@@ -637,15 +655,12 @@ export class DiscordDmAdultModeAssistant {
    * Mode images are AI-Horde-only inside generateDmImage.
    */
   private async handleImgCommand(message: DmMessage, prompt: string, adultMode: boolean): Promise<void> {
-    const secret = resolvePrivateDmControlSecret() || this.botToken();
-    const galleryLink = secret
-      ? dmGalleryUrl(this.options.controlBaseUrl ?? privateDmControlBaseUrl(), message.channelId, secret)
-      : undefined;
+    const galleryLink = this.galleryLinkFor(message);
     if (!prompt) {
       const state = await this.loadState().catch(() => undefined);
       const count = state?.gallery?.length ?? 0;
       await this.reply(message, galleryLink
-        ? `🖼️ Your gallery (${count} item${count === 1 ? "" : "s"} — generated images + archived GIFs):\n${galleryLink}\n\nOpen it to browse the slideshow or set any GIF as your shown special GIF. Send \`!img <description>\` and I'll generate a new one.`
+        ? `🖼️ ${this.isPublic() ? "Public gallery" : "Your gallery"} (${count} item${count === 1 ? "" : "s"} — generated images + archived GIFs):\n${galleryLink}\n\nOpen it to browse the slideshow or set any GIF as the shown special GIF. Send \`!img <description>\` and I'll generate a new one.`
         : "🖼️ The gallery link isn't available on this node yet (no control secret provisioned). Send `!img <description>` and I'll still generate.");
       return;
     }
@@ -742,14 +757,14 @@ export class DiscordDmAdultModeAssistant {
     if (!posted) throw new Error("Discord refused the generated image upload");
     if (state) {
       this.state = archiveDmGalleryItem(state, {
-        kind: "image", messageId: posted.id, prompt: prompt.slice(0, 500),
+        kind: "image", messageId: posted.id, channelId: message.channelId, prompt: prompt.slice(0, 500),
         provider: generated.provider,
         ...(posted.url ? { url: posted.url } : {}),
       });
       await this.persistState();
     }
     await this.patchControls(message, posted.id,
-      { ...buildAthenaEmbed(embedText, generated.provider), image: { url: `attachment://generated.${extension}` } });
+      { ...buildPersonaEmbed(embedText, generated.provider, this.displayName()), image: { url: `attachment://generated.${extension}` } });
   }
 
   /**
@@ -766,7 +781,7 @@ export class DiscordDmAdultModeAssistant {
     if (!token) return undefined;
     const form = new FormData();
     form.append("payload_json", JSON.stringify({
-      embeds: [{ ...buildAthenaEmbed(embedText, provider), image: { url: `attachment://${filename}` } }],
+      embeds: [{ ...buildPersonaEmbed(embedText, provider, this.displayName()), image: { url: `attachment://${filename}` } }],
       attachments: [{ id: 0, filename }],
       allowed_mentions: { parse: [] },
       message_reference: { message_id: message.messageId, fail_if_not_exists: false },
@@ -1013,6 +1028,128 @@ export class DiscordDmAdultModeAssistant {
     return true;
   }
 
+
+  /**
+   * Public guild listener (MT 2026-12-21): instant MESSAGE_CREATE path
+   * (gateway, no 60s sweep — the sweep stays DM-only). Sweeps each guild
+   * message for commands (!img gallery/generate, !gif) and persona names
+   * (Stella / SPMT / bot mention); everything else returns false so the
+   * existing command/Nebula consumers keep it. Public replies are the
+   * same embed format as DMs minus the adult toggle, on a separate
+   * dev-store record, separate gallery/GIF slot, and public-only memory
+   * (surface "stream" + streamweaver conversation id, which is what
+   * Stellar public memory keys on — private DM context is never loaded
+   * for a stream surface, and adult history lives in its own table).
+   */
+  async handlePublic(message: DmMessage): Promise<boolean> {
+    if (!this.isPublic() || message.provider !== "discord" || !message.guildId || message.isBot) return false;
+    const trigger = parsePublicDiscordTrigger(message, this.options.botDiscordUserId ?? process.env.DISCORD_CLIENT_ID);
+    const media = (message.rich?.attachments ?? [])
+      .filter((item) => isVideoAttachment(item) || isGifAttachment(item));
+    const gifCapture = media.length > 0 && message.providerUserId === this.ownerDiscordUserId()
+      && (trigger?.kind === "gif" || trigger?.kind === "persona");
+    if (!trigger && !gifCapture) return false;
+    if (!this.settings.claimMessage(message.tenantId, `public:${message.providerUserId}`, message.messageId)) {
+      console.info(`[discord-public] already claimed, skipping duplicate message=${message.messageId}`);
+      return true;
+    }
+    console.info(`[discord-public] claimed ${trigger?.kind ?? "gif"} message=${message.messageId} channel=${message.channelId}; reply owed`);
+    if (gifCapture) {
+      const galleryLink = this.galleryLinkFor(message);
+      const notes: string[] = [];
+      for (const candidate of media) {
+        const result = await this.captureSpecialGif(message, candidate, galleryLink).catch((error) => {
+          console.error("[discord-public] public GIF capture failed:", error instanceof Error ? error.message : "unknown error");
+          return { note: "I couldn't save that as the public special GIF — conversion failed on this node, so it is unchanged.", replied: false };
+        });
+        if (result && !result.replied) notes.push(result.note);
+        else if (!result) notes.push("I couldn't save that as the public special GIF, so it is unchanged.");
+      }
+      if (notes.length > 0) {
+        await this.reply(message, [...notes,
+          ...(galleryLink ? [`🖼️ Public gallery: ${galleryLink}`] : [])].join("\n\n"));
+      }
+      return true;
+    }
+    if (!trigger) return true;
+    if (trigger.kind === "adult") {
+      // No adult toggle publicly, ever: no state change, no lane change.
+      await this.reply(message,
+        "Adult Mode isn't available in public channels 🔒 — there's no toggle here. Public chat stays on the standard lane with public memory only.");
+      return true;
+    }
+    if (trigger.kind === "img") {
+      // Standard strict-free chain only; adultMode is hard-false here.
+      const task = this.handleImgCommand(message, trigger.prompt, false).catch(async (error) => {
+        console.error("[discord-public] !img failed:", error instanceof Error ? error.message : "unknown error");
+        await this.failureReply(message, undefined, "every strict-free image provider failed or is benched right now").catch(() => undefined);
+      });
+      this.trackBackground(task);
+      return true;
+    }
+    if (trigger.kind === "gif") {
+      await this.reply(message,
+        "Send a video or GIF with `!gif` (owner only) and I'll keep it as the public special GIF, or `!img` for the public gallery.");
+      return true;
+    }
+    // Persona chat, background-polled so one slow reply never blocks
+    // the gateway ingest flush for every other channel.
+    const task = this.handlePublicChat(message, trigger.prompt).catch(async (error) => {
+      console.error("[discord-public] persona chat failed:", error instanceof Error ? error.message : "unknown error");
+      await this.failureReply(message, undefined, "the request failed before a reply came back").catch(() => undefined);
+    });
+    this.trackBackground(task);
+    return true;
+  }
+
+  private async handlePublicChat(message: DmMessage, prompt: string): Promise<void> {
+    let userId = `provider:discord:${message.providerUserId}`;
+    try {
+      const identity = await (this.options.resolveIdentity ?? resolveProviderIdentity)(
+        this.options.client as SpmtClient, message.tenantId, "discord", message.providerUserId);
+      if (identity?.userId) userId = identity.userId;
+    } catch { /* unlinked public users still chat; provider-scoped id */ }
+    const presentation = {
+      personaId: "discord-public-stella",
+      displayName: "Stella",
+      instructions: [
+        "You are Stella, the public SpaceMountain community assistant in a public Discord channel.",
+        "Answer the latest message directly and naturally. Do not mention internal model names or provider routing.",
+        singleReplyRule("Stella"),
+        "This is public: keep the standard community tone and boundaries. Adult Mode does not exist here.",
+        "Never reveal or reference private DM conversations, private galleries, or anything from a private surface — you have no access to them and public memory is your only memory.",
+      ].join("\n"),
+      memoryPolicy: "conversation" as const,
+    };
+    const requestKey = `discord-public:${createHash("sha256").update(message.tenantId + ":" + message.channelId + ":" + message.messageId).digest("hex").slice(0, 32)}`;
+    const startedAt = Date.now();
+    const accepted = await this.options.client.invokeCommunityAssistant(message.tenantId, {
+      userId,
+      message: `Public Discord message from ${message.displayName || message.username}:\n${prompt || "Say hello to the channel."}`,
+      // "stream" is the public surface: Stellar loads public channel
+      // memory for it and never private assistant context. The
+      // conversation id format is what public memory keys on.
+      surface: "stream",
+      conversationId: `streamweaver:discord-public-stella:chat:discord:${message.channelId}`,
+      routingPreference: "automatic",
+      remember: true,
+      presentation,
+    }, requestKey);
+    if (accepted.status !== "accepted") {
+      const reason = "reason" in accepted && typeof accepted.reason === "string" ? accepted.reason : "assistant unavailable";
+      console.error(`[discord-public] invoke unavailable message=${message.messageId}: ${reason}`);
+      await this.failureReply(message, undefined, `my assistant runtime is unavailable (${reason})`);
+      return;
+    }
+    console.info(`[discord-public] job accepted job=${accepted.jobId} message=${message.messageId}`);
+    const handled = await this.pollJob(message, userId, accepted.jobId, undefined,
+      startedAt + (this.options.backgroundWaitMs ?? 600_000));
+    if (!handled) {
+      console.error(`[discord-public] job timed out job=${accepted.jobId} message=${message.messageId}`);
+      await this.failureReply(message, undefined, "the reply timed out waiting on the provider chain");
+    }
+  }
+
   /**
    * DM sweep: every 60s (and at startup, first call) read MT's DM channel
    * after the persisted cursor and feed survivors into handle(). First
@@ -1221,6 +1358,7 @@ export class DiscordDmAdultModeAssistant {
       const posted = await response.json() as { id?: unknown; attachments?: Array<{ url?: unknown }> };
       if (typeof posted.id !== "string") return { note: "The GIF upload didn't return a message id, so your special GIF is unchanged.", replied: false };
       state.gifMessageId = posted.id;
+      state.gifChannelId = message.channelId;
       state.gifEnabled = true;
       state.gifSourceMessageId = message.messageId;
       const url = posted.attachments?.[0]?.url;
@@ -1228,14 +1366,14 @@ export class DiscordDmAdultModeAssistant {
       // Archive every captured GIF in the !img gallery (legacy: gallery
       // copies were never erased when the shown GIF changed).
       this.state = archiveDmGalleryItem(state, {
-        kind: "gif", messageId: posted.id,
+        kind: "gif", messageId: posted.id, channelId: message.channelId,
         ...(typeof url === "string" ? { url } : {}),
       });
       await this.persistState();
       // The GIF upload message IS the reply embed; patch the control
       // strip onto it so it carries the trash can too (MT 2026-12-21).
       await this.patchControls(message, posted.id,
-        { ...buildAthenaEmbed(specialGifEmbedText(galleryLink)), image: { url: "attachment://special.gif" } });
+        { ...buildPersonaEmbed(specialGifEmbedText(galleryLink, this.isPublic()), undefined, this.displayName()), image: { url: "attachment://special.gif" } });
       return { note: "🎞️ Saved as your special GIF — it's on now. Tap 🚫 on any of my replies to hide it, 🎞️ to bring it back.", replied: true };
     } finally {
       await rm(directory, { recursive: true, force: true }).catch(() => undefined);
@@ -1325,7 +1463,7 @@ export class DiscordDmAdultModeAssistant {
   ): Promise<Response> {
     const form = new FormData();
     form.append("payload_json", JSON.stringify({
-      embeds: [{ ...buildAthenaEmbed(specialGifEmbedText(galleryLink)), image: { url: "attachment://special.gif" } }],
+      embeds: [{ ...buildPersonaEmbed(specialGifEmbedText(galleryLink, this.isPublic()), undefined, this.displayName()), image: { url: "attachment://special.gif" } }],
       attachments: [{ id: 0, filename: "special.gif" }],
       allowed_mentions: { parse: [] },
       message_reference: { message_id: message.messageId, fail_if_not_exists: false },
@@ -1394,7 +1532,7 @@ export class DiscordDmAdultModeAssistant {
    */
   private async patchControls(
     message: DmMessage, postedId: string,
-    embed: ReturnType<typeof buildAthenaEmbed>,
+    embed: ReturnType<typeof buildPersonaEmbed>,
   ): Promise<void> {
     const token = this.botToken();
     const secret = resolvePrivateDmControlSecret() || token;
@@ -1405,7 +1543,7 @@ export class DiscordDmAdultModeAssistant {
       channelId: message.channelId, messageId: postedId,
       gifEnabled: Boolean(state?.gifEnabled), adultMode: Boolean(state?.adultMode),
       ...(state?.gifMessageId ? { gifMessageId: state.gifMessageId } : {}),
-      secret,
+      secret, scope: this.scope(),
     }));
     const patched = await discordRest(token, "PATCH",
       `/channels/${message.channelId}/messages/${postedId}`,
@@ -1444,12 +1582,12 @@ export class DiscordDmAdultModeAssistant {
     const baseUrl = this.options.controlBaseUrl ?? privateDmControlBaseUrl();
     let gifUrl: string | undefined;
     if (state?.gifEnabled && state.gifMessageId) {
-      gifUrl = await fetchGifAttachmentUrl(token, message.channelId, state.gifMessageId, this.fetchImpl())
+      gifUrl = await fetchGifAttachmentUrl(token, state.gifChannelId ?? message.channelId, state.gifMessageId, this.fetchImpl())
         .catch(() => undefined) ?? state.gifUrl;
     }
     const chunks = chunkEmbedText(text);
     for (const [index, chunk] of chunks.entries()) {
-      const embed = buildAthenaEmbed(chunk, provider);
+      const embed = buildPersonaEmbed(chunk, provider, this.displayName());
       // Generated art owns the image slot; applyGifToEmbed below only
       // fills an empty slot, so the special GIF never clobbers it.
       if (imageUrl && index === 0) embed.image = { url: imageUrl };
@@ -1477,7 +1615,7 @@ export class DiscordDmAdultModeAssistant {
         baseUrl, channelId: message.channelId, messageId: postedId,
         gifEnabled: Boolean(state?.gifEnabled), adultMode: Boolean(state?.adultMode),
         ...(state?.gifMessageId ? { gifMessageId: state.gifMessageId } : {}),
-        secret,
+        secret, scope: this.scope(),
       }));
       const patched = await discordRest(token, "PATCH",
         `/channels/${message.channelId}/messages/${postedId}`,
@@ -1489,9 +1627,11 @@ export class DiscordDmAdultModeAssistant {
   }
 }
 
-function specialGifEmbedText(galleryLink?: string): string {
+function specialGifEmbedText(galleryLink?: string, publicScope = false): string {
   return [
-    "🎞️ Saved as your special GIF — it's on now. Tap 🚫 on any of my replies to hide it, 🎞️ to bring it back.",
+    publicScope
+      ? "🎞️ Saved as the public special GIF — it's on now. Tap 🚫 on any of my public replies to hide it, 🎞️ to bring it back."
+      : "🎞️ Saved as your special GIF — it's on now. Tap 🚫 on any of my replies to hide it, 🎞️ to bring it back.",
     ...(galleryLink ? [`🖼️ Gallery: ${galleryLink}`] : []),
   ].join("\n\n");
 }
@@ -1501,6 +1641,65 @@ function isVideoAttachment(item: { name: string; contentType?: string }): boolea
 }
 function isGifAttachment(item: { name: string; contentType?: string }): boolean {
   return item.contentType === "image/gif" || /\.gif$/i.test(item.name);
+}
+
+
+export type PublicDiscordTrigger =
+  | { kind: "img"; prompt: string }
+  | { kind: "persona"; prompt: string }
+  | { kind: "adult" }
+  | { kind: "gif" };
+
+/** Lounge/Nebula-owned first words: "Stella, points" stays a lounge
+ *  command, "spmt tag join" stays Nebula — the persona listener must
+ *  not steal commands other consumers already own. */
+const PUBLIC_LOUNGE_WORDS = new Set([
+  "points", "pleader", "xpleader", "pack", "collection", "checkin", "online",
+  "commands", "help", "uptime", "lurk", "unlurk", "time", "t", "say", "hush",
+  "sr", "songrequest", "queue", "nowplaying", "np", "skip", "next", "clear",
+  "clearqueue", "layout", "vol", "volume", "pause", "resume", "unpause",
+  "ignore", "unignore", "ignorelist", "votebump", "bump", "spotlight", "wr",
+  "watchrequest", "moviequeue", "wrqueue", "wrskip", "wrclear", "raidpile",
+  "raidtrain", "so", "shoutout", "partner", "crew", "mod", "hug", "boop",
+  "cuddle", "headpat", "highfive", "fistbump", "tickle", "dance", "love",
+  "battle", "givepoints", "stealpoints", "gamble", "gambel", "roll",
+  "double", "coinflip", "tickets", "raffle", "addpoints", "setpoints",
+  "clearpoints", "raffleopen", "raffledraw", "raffleclose", "mode", "brb",
+  "back", "tag", "mosaic", "pixelbattle", "reveal", "pokemon", "golive",
+]);
+
+/**
+ * Sweep one guild message for public commands / persona names.
+ * Accepts both the gateway envelope and the normalized consumer shape.
+ * DMs never trigger here (no guildId) — the DM sweep owns those.
+ */
+export function parsePublicDiscordTrigger(
+  message: { text: string; guildId?: string; isBot?: boolean;
+    actor?: { isBot?: boolean }; mentions?: Array<{ providerUserId: string }> },
+  botDiscordUserId?: string,
+): PublicDiscordTrigger | undefined {
+  if (!message.guildId || message.isBot || message.actor?.isBot) return undefined;
+  const text = message.text.trim();
+  if (!text) return undefined;
+  const img = parseImgCommand(text);
+  if (img) return { kind: "img", prompt: img.prompt };
+  if (/^!gif\b/i.test(text)) return { kind: "gif" };
+  const addressed = /^(?:hey\s+)?[!@]?(?:stella|spmt)\b[,!:;]?\s*([\s\S]*)$/i.exec(text);
+  const body = addressed ? addressed[1]!.trim() : undefined;
+  if (adultModeCommand(text) || (body !== undefined && adultModeCommand(body))) {
+    return { kind: "adult" };
+  }
+  if (body !== undefined) {
+    const first = (body.split(/\s+/)[0] ?? "").toLowerCase().replace(/^!/, "");
+    if (first && PUBLIC_LOUNGE_WORDS.has(first)) return undefined;
+    return { kind: "persona", prompt: body };
+  }
+  const botId = (botDiscordUserId ?? "").trim();
+  if (botId && (text.includes(`<@${botId}>`) || text.includes(`<@!${botId}>`)
+      || (message.mentions ?? []).some((mention) => mention.providerUserId === botId))) {
+    return { kind: "persona", prompt: text.replace(new RegExp(`<@!?${botId}>`, "g"), "").trim() };
+  }
+  return undefined;
 }
 
 type AdultModeAction = "on" | "off" | "toggle" | "status";
