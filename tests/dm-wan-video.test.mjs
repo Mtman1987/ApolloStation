@@ -132,15 +132,16 @@ test("wan !mimic: driving video + reference image mapped by name, defaults kept"
   assert.equal(data[4], false);
 });
 
-test("wan adult gate + missing token fail before any network call", async () => {
+test("wan adult gate uses MT private Space defaults, missing token fails first", async () => {
   const fetchImpl = async () => { throw new Error("must not be called"); };
+  // Private Space ids are baked-in defaults: no env vars needed, so the
+  // gate can never claim "no own Space" after a deploy/env round-trip.
+  assert.equal(privateWanSpace("i2v", {}), "mtman1212/spacemountain-wan-i2v");
+  assert.equal(privateWanSpace("animate", {}), "mtman1212/spacemountain-wan-animate");
   await assert.rejects(
-    generateWanVideo(image, "adult scene", { env: ENV, fetchImpl, adultMode: true }),
-    (e) => e instanceof WanVideoError && e.code === "adult-blocked"
-      && /private Hugging Face Space/.test(e.message));
-  await assert.rejects(
-    generateWanMimic(image, driving, { env: ENV, fetchImpl, adultMode: true }),
-    (e) => e.code === "adult-blocked");
+    generateWanVideo(image, "adult scene", { env: {}, fetchImpl, adultMode: true }),
+    (e) => e instanceof WanVideoError && e.code === "not-configured"
+      && /HF_TOKEN/.test(e.message));
   await assert.rejects(
     generateWanVideo(image, "cat", { env: {}, fetchImpl }),
     (e) => e.code === "not-configured" && /HF_TOKEN/.test(e.message));
@@ -355,7 +356,8 @@ test("public !mimic: standard-only, self-cleaning ack, clip to public gallery", 
 test("wan adult routes only to MT private Space when configured", async () => {
   assert.equal(privateWanSpace("i2v", { WAN_PRIVATE_I2V_SPACE: "mtman1212/spacemountain-wan-i2v" }),
     "mtman1212/spacemountain-wan-i2v");
-  assert.equal(privateWanSpace("i2v", { WAN_PRIVATE_I2V_SPACE: "https://evil.example/x" }), "");
+  assert.equal(privateWanSpace("i2v", { WAN_PRIVATE_I2V_SPACE: "https://evil.example/x" }),
+    "mtman1212/spacemountain-wan-i2v", "invalid env falls back to MT private default, never community");
   assert.equal(wanSpaceBase("mtman1212/spacemountain-wan-i2v"),
     "https://mtman1212-spacemountain-wan-i2v.hf.space");
   const priv = spaceFetch({});
