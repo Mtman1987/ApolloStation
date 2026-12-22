@@ -181,16 +181,44 @@ function guardAdultAndToken(options: WanOptions, lane: WanLane): string {
 
 const QUOTA_RE = /quota|gpu.{0,24}(limit|exhaust|exceed|unavailable)|exceeded|too many requests|rate.?limit|daily.{0,16}(limit|quota)/i;
 
-function spaceError(space: string, detail: string, status?: number): WanVideoError {
-  const clean = detail.replace(/[\u0000-\u001f\u007f`<>]/g, " ")
+/**
+ * Surface the Space's REAL error detail. Gradio/HF failures arrive as
+ * JSON bodies ({"detail": "..."} / {"error": "..."}), SSE error events
+ * (string, object, or null when the Space hides errors), or plain
+ * text. Dumping raw JSON — or the old generic "Space reported an
+ * error" — told MT nothing about quota vs crash vs bad input.
+ */
+export function wanSpaceErrorDetail(raw: string): string {
+  let detail = raw.trim();
+  if (detail.startsWith("{") || detail.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(detail) as unknown;
+      const record = Array.isArray(parsed) ? parsed[0] : parsed;
+      if (record && typeof record === "object") {
+        const fields = record as Record<string, unknown>;
+        const picked = fields.detail ?? fields.message ?? fields.error ?? fields.title;
+        if (typeof picked === "string" && picked) detail = picked;
+        else if (picked && typeof picked === "object") detail = JSON.stringify(picked);
+      } else if (typeof record === "string") detail = record;
+    } catch { /* plain text stands */ }
+  }
+  return detail.replace(/[\u0000-\u001f\u007f`<>]/g, " ")
     .replace(/\bhf_[A-Za-z0-9]{8,}\b/g, "[redacted]")
-    .replace(/\s+/g, " ").trim().slice(0, 240);
+    .replace(/\s+/g, " ").trim().slice(0, 300);
+}
+
+export function wanSpaceError(space: string, detail: string, status?: number): WanVideoError {
+  const clean = wanSpaceErrorDetail(detail);
   if (status === 402 || status === 429 || QUOTA_RE.test(clean)) {
     return new WanVideoError("quota",
-      `the free ZeroGPU quota looks exhausted for today (${space}${clean ? `: ${clean}` : ""}) — it resets ~24h after first use; try again tomorrow, private jobs go first`);
+      `the free ZeroGPU quota looks exhausted for today (${space}${clean ? `: ${clean}` : ""}) — it resets ~24h after first use`);
   }
   return new WanVideoError("space-error",
-    `the Wan Space (${space}) didn't produce a clip${status ? ` (HTTP ${status})` : ""}${clean ? `: ${clean}` : ""}`);
+    `the Wan Space (${space}) didn't produce a clip${status ? ` (HTTP ${status})` : ""}${clean ? `: ${clean}` : " and gave no error detail (its logs hold the traceback)"}`);
+}
+
+function spaceError(space: string, detail: string, status?: number): WanVideoError {
+  return wanSpaceError(space, detail, status);
 }
 
 interface GradioParam {
@@ -348,7 +376,7 @@ async function readSse(
         const detail = record.message ?? record.error ?? record.detail;
         if (detail) return { error: String(detail) };
       }
-      return { error: "Space reported an error" };
+      return { error: "Space reported an error with no detail (show_error off on that Space; its logs hold the traceback)" };
     }
     if (currentEvent === "heartbeat" || currentEvent === "generating") {
       return undefined;
@@ -373,7 +401,7 @@ async function readSse(
       return { data: output.data ?? event.data };
     }
     if (kind === "error" || event.success === false) {
-      return { error: String(event.message ?? event.error ?? "Space reported an error") };
+      return { error: String(event.message ?? event.error ?? "Space reported an error with no detail (its logs hold the traceback)") };
     }
     return undefined;
   };
