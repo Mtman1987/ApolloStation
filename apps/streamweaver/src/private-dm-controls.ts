@@ -16,7 +16,7 @@
 //
 // State (sweep cursor + special-GIF slot) lives in the Discord dev-store
 // under one key, shared by chat-gateway and this web handler.
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 export const PRIVATE_DM_STATE_KEY = "discord-dm-assistant:spacemountainlive";
@@ -39,14 +39,19 @@ export type PrivateDmControlAction = "g" | "d" | "a" | "v" | "s";
 export interface PrivateDmControlPayload {
   v: 1;
   /** Surface scope; absent = private (tokens minted before public existed). */
-  s?: DiscordEmbedScope;
+  /** "p" = public (slim form); "public"/"private" = legacy tokens. */
+  s?: DiscordEmbedScope | "p";
   c: string; // channel id
   m: string; // bot message id
   a: PrivateDmControlAction;
-  e: number; // expiry, epoch ms
+  e: number; // expiry, epoch seconds (legacy tokens: epoch ms)
   g?: string; // special-GIF message id, when known
-  /** Trigger user's Discord username (public trash/settings confirm:
-   *  only trigger user / bot owner / server admin may use them). */
+  /** Hash of trigger user's Discord username (public trash/settings
+   *  confirm: only trigger user / bot owner / server admin may use
+   *  them). Hashed + slim: a full username in every public token
+   *  pushed the 4-link strip past Discord's 1024-char field cap and
+   *  the strip PATCH 400'd — GIF toggle gone (MT 2026-12-22).
+   *  Legacy tokens carry the plain username; both verify. */
   un?: string;
 }
 
@@ -166,21 +171,28 @@ export function privateDmControlBaseUrl(env: NodeJS.ProcessEnv = process.env): s
   return PRIVATE_DM_DEFAULT_BASE_URL;
 }
 
+export function triggerUsernameHash(username: string): string {
+  return createHash("sha256").update(username.trim().toLowerCase()).digest("base64url").slice(0, 12);
+}
+
 export function signPrivateDmControlToken(
-  input: { channelId: string; messageId: string; action: PrivateDmControlAction; gifMessageId?: string; scope?: DiscordEmbedScope; triggerUsername?: string },
+  input: { channelId: string; messageId: string; action: PrivateDmControlAction; gifMessageId?: string; scope?: DiscordEmbedScope; triggerUsername?: string; triggerUsernameHash?: string },
   secret: string,
   nowMs: number = Date.now(),
 ): string {
   if (!secret) throw new Error("private DM control secret is not configured");
   const payload: PrivateDmControlPayload = {
-    v: 1, ...(input.scope ? { s: input.scope } : {}),
+    v: 1, ...(input.scope === "public" ? { s: "p" as const } : {}),
     c: input.channelId, m: input.messageId, a: input.action,
-    e: nowMs + TOKEN_TTL_MS,
+    e: Math.floor((nowMs + TOKEN_TTL_MS) / 1000),
     ...(input.gifMessageId ? { g: input.gifMessageId } : {}),
-    ...(input.triggerUsername ? { un: input.triggerUsername.slice(0, 40) } : {}),
+    ...(input.triggerUsernameHash ? { un: input.triggerUsernameHash }
+      : input.triggerUsername ? { un: triggerUsernameHash(input.triggerUsername) } : {}),
   };
   const body = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
-  const signature = createHmac("sha256", secret).update(body).digest("base64url");
+  // 27 chars = 162 bits of HMAC: plenty, and 16 chars/token shorter
+  // than the full digest — the strip has four tokens to fit in 1024.
+  const signature = createHmac("sha256", secret).update(body).digest("base64url").slice(0, 27);
   return `${body}.${signature}`;
 }
 
@@ -197,8 +209,8 @@ export function verifyPrivateDmControlToken(
   const signature = token.slice(dot + 1);
   const expected = createHmac("sha256", secret).update(body).digest("base64url");
   const given = Buffer.from(signature);
-  const wanted = Buffer.from(expected);
-  if (given.length !== wanted.length || !timingSafeEqual(given, wanted)) return undefined;
+  const wanted = Buffer.from(expected.slice(0, signature.length));
+  if (signature.length < 22 || given.length !== wanted.length || !timingSafeEqual(given, wanted)) return undefined;
   let payload: PrivateDmControlPayload;
   try {
     payload = JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as PrivateDmControlPayload;
@@ -207,13 +219,14 @@ export function verifyPrivateDmControlToken(
   if (!/^\d{5,30}$/.test(payload.c ?? "") || !/^\d{5,30}$/.test(payload.m ?? "")) return undefined;
   if (payload.a !== "g" && payload.a !== "d" && payload.a !== "a" && payload.a !== "v" && payload.a !== "s") return undefined;
   if (payload.a !== expectedAction) return undefined; // action-bound
-  if (payload.s !== undefined && payload.s !== "private" && payload.s !== "public") return undefined;
+  if (payload.s !== undefined && payload.s !== "private" && payload.s !== "public" && payload.s !== "p") return undefined;
   // Adult Mode does not exist on the public surface: a public-scoped
   // token can never carry the adult toggle, even if forged by hand
   // (the HMAC would fail anyway; this is belt and braces).
-  if (payload.s === "public" && payload.a === "a") return undefined;
+  if ((payload.s === "public" || payload.s === "p") && payload.a === "a") return undefined;
   if (payload.un !== undefined && (typeof payload.un !== "string" || payload.un.length > 40)) return undefined;
-  if (!Number.isFinite(payload.e) || payload.e <= nowMs) return undefined;
+  const expiryMs = payload.e < 1e12 ? payload.e * 1000 : payload.e;
+  if (!Number.isFinite(payload.e) || expiryMs <= nowMs) return undefined;
   if (payload.g !== undefined && !/^\d{5,30}$/.test(payload.g)) return undefined;
   return payload;
 }
@@ -234,6 +247,7 @@ export function buildControlField(input: {
   pendingDeletes?: Array<{ channelId: string; messageId: string; deleteAt: number }>;
   gifMessageId?: string;
   triggerUsername?: string;
+  triggerUsernameHash?: string;
   secret: string;
   nowMs?: number;
   /** Public strips carry GIF + trash only — never the adult toggle. */
@@ -248,10 +262,15 @@ export function buildControlField(input: {
     // speaker/trash strip at all (MT 2026-12-21). Only the GIF action
     // reads payload.g (fallback when state lost it), and an absent
     // scope already means private on verify, so only public carries it.
+    // Public GIF handler resolves the slot from state, so only the
+    // private GIF token carries the GIF id. Every public token
+    // carries the trigger-user hash so a strip rebuilt by any toggle
+    // (voice/GIF) keeps the trash rule intact.
     const token = signPrivateDmControlToken(
       { channelId: input.channelId, messageId: input.messageId, action,
-        ...(action === "g" && input.gifMessageId ? { gifMessageId: input.gifMessageId } : {}),
-        ...((action === "d" || action === "s") && input.triggerUsername ? { triggerUsername: input.triggerUsername } : {}),
+        ...(action === "g" && input.scope !== "public" && input.gifMessageId ? { gifMessageId: input.gifMessageId } : {}),
+        ...(input.scope === "public" && input.triggerUsernameHash ? { triggerUsernameHash: input.triggerUsernameHash } : {}),
+        ...(input.scope === "public" && !input.triggerUsernameHash && input.triggerUsername ? { triggerUsername: input.triggerUsername } : {}),
         ...(input.scope === "public" ? { scope: input.scope } : {}) },
       input.secret, input.nowMs,
     );
@@ -302,10 +321,16 @@ function urlPath(value: string | undefined): string {
 export function applyGifToEmbed(
   embed: DiscordEmbed,
   gifUrl: string | null,
-  options: { gifMessageId?: string; previousGifUrl?: string } = {},
+  options: { gifMessageId?: string; previousGifUrl?: string; gifAttachmentId?: string } = {},
 ): DiscordEmbed {
   const current = embed.image?.url;
+  // Discord CDN paths are /attachments/{channel}/{attachmentId}/file:
+  // the GIF *message* id is NOT in the path (attachment id is), so
+  // message-id matching alone never recognised the slot and close /
+  // reclose silently did nothing. special.gif is our slot filename.
   const isGifSlot = Boolean(current) && (
+    urlPath(current).endsWith("/special.gif") ||
+    (options.gifAttachmentId !== undefined && urlPath(current).includes(`/${options.gifAttachmentId}/`)) ||
     (options.gifMessageId !== undefined && urlPath(current).includes(`/${options.gifMessageId}/`)) ||
     (options.previousGifUrl !== undefined && urlPath(current) === urlPath(options.previousGifUrl))
   );
@@ -996,7 +1021,7 @@ export class PrivateDmControlWeb {
     if (!payload) {
       return sendHtml(response, 403, controlPage("Link expired", "That control link is no longer valid. Tap the emoji on a newer reply."));
     }
-    const scope: DiscordEmbedScope = payload.s === "public" ? "public" : "private";
+    const scope: DiscordEmbedScope = payload.s === "public" || payload.s === "p" ? "public" : "private";
     const expectedChannel = env.DEV_STORE_CHANNEL_ID?.trim();
     if (scope === "private" && expectedChannel && payload.c !== expectedChannel) {
       return sendHtml(response, 403, controlPage("Wrong channel", "That control link does not belong to this DM."));
@@ -1060,9 +1085,10 @@ export class PrivateDmControlWeb {
         if (!typed) return false;
         const store = this.options.devStore ?? await loadPrivateDmDevStore();
         const state = store ? await loadPrivateDmState(store, scope).catch(() => undefined) : undefined;
-        const allowed = [payload.un ?? "", state?.embedSettings?.ownerName ?? "spacemountainlive",
+        const allowed = [state?.embedSettings?.ownerName ?? "spacemountainlive",
           ...(state?.embedSettings?.adminUsernames ?? [])].map((x) => x.trim().toLowerCase()).filter(Boolean);
-        return allowed.includes(typed);
+        return allowed.includes(typed)
+          || (payload.un !== undefined && (payload.un === typed || payload.un === triggerUsernameHash(typed)));
       };
       if (action === "s") {
         if (!await allowedClicker()) {
@@ -1123,7 +1149,7 @@ export class PrivateDmControlWeb {
           const embeds = recordOf(current.body)?.embeds;
           const embed = (Array.isArray(embeds) ? recordOf(embeds[0]) : undefined) as DiscordEmbed | undefined;
           if (embed) {
-            const field = buildControlField({ baseUrl: privateDmControlBaseUrl(env), channelId: payload.c, messageId: payload.m, gifEnabled: state.gifEnabled, adultMode: Boolean(state.adultMode), voiceEnabled: nextVoice, ...(state.gifMessageId ? { gifMessageId: state.gifMessageId } : {}), secret, scope, ...(payload.un ? { triggerUsername: payload.un } : {}) });
+            const field = buildControlField({ baseUrl: privateDmControlBaseUrl(env), channelId: payload.c, messageId: payload.m, gifEnabled: state.gifEnabled, adultMode: Boolean(state.adultMode), voiceEnabled: nextVoice, ...(state.gifMessageId ? { gifMessageId: state.gifMessageId } : {}), secret, scope, ...(payload.un ? { triggerUsernameHash: payload.un } : {}) });
             await patchEmbedMessage(botToken, payload.c, payload.m, attachControls(embed, field), fetchImpl);
           }
         }
@@ -1150,7 +1176,7 @@ export class PrivateDmControlWeb {
           const embeds = recordOf(current.body)?.embeds;
           const embed = (Array.isArray(embeds) ? recordOf(embeds[0]) : undefined) as DiscordEmbed | undefined;
           if (embed) {
-            const field = buildControlField({ baseUrl: privateDmControlBaseUrl(env), channelId: payload.c, messageId: payload.m, gifEnabled: state.gifEnabled, adultMode: nextAdult, voiceEnabled: Boolean(state.voiceEnabled), ...(state.gifMessageId ? { gifMessageId: state.gifMessageId } : {}), secret, scope, ...(payload.un ? { triggerUsername: payload.un } : {}) });
+            const field = buildControlField({ baseUrl: privateDmControlBaseUrl(env), channelId: payload.c, messageId: payload.m, gifEnabled: state.gifEnabled, adultMode: nextAdult, voiceEnabled: Boolean(state.voiceEnabled), ...(state.gifMessageId ? { gifMessageId: state.gifMessageId } : {}), secret, scope, ...(payload.un ? { triggerUsernameHash: payload.un } : {}) });
             await patchEmbedMessage(botToken, payload.c, payload.m, attachControls(embed, field), fetchImpl);
           }
         }
@@ -1173,10 +1199,13 @@ export class PrivateDmControlWeb {
           baseUrl: privateDmControlBaseUrl(env), channelId: payload.c, messageId: payload.m,
           gifEnabled: open, voiceEnabled: Boolean(state.voiceEnabled),
           ...(state.gifMessageId ? { gifMessageId: state.gifMessageId } : {}),
-          ...(payload.un ? { triggerUsername: payload.un } : {}), secret, scope,
+          ...(payload.un ? { triggerUsernameHash: payload.un } : {}), secret, scope,
         });
-        const isOpen = Boolean(embed.image?.url) && Boolean(state.gifMessageId)
-          && urlPath(embed.image!.url).includes(`/${state.gifMessageId}/`);
+        const slotAttachmentId = (state.gallery ?? []).find((i) => i.messageId === state.gifMessageId)?.attachmentId;
+        const isOpen = Boolean(embed.image?.url) && (
+          urlPath(embed.image!.url).endsWith("/special.gif")
+          || (slotAttachmentId !== undefined && urlPath(embed.image!.url).includes(`/${slotAttachmentId}/`))
+          || (state.gifUrl !== undefined && urlPath(embed.image!.url) === urlPath(state.gifUrl)));
         if (isOpen) {
           const closed = applyGifToEmbed(embed, null,
             { ...(state.gifMessageId ? { gifMessageId: state.gifMessageId } : {}), ...(state.gifUrl ? { previousGifUrl: state.gifUrl } : {}) });
@@ -1200,7 +1229,7 @@ export class PrivateDmControlWeb {
             const live = (Array.isArray(list) ? recordOf(list[0]) : undefined) as DiscordEmbed | undefined;
             if (!live?.image?.url) return;
             const closed = applyGifToEmbed(live, null,
-              { gifMessageId: resolved.messageId, ...(state.gifUrl ? { previousGifUrl: state.gifUrl } : {}) });
+              { gifMessageId: resolved.messageId, previousGifUrl: resolved.url });
             await patchEmbedMessage(botToken, payload.c, payload.m, attachControls(closed, strip(false)), fetchImpl).catch(() => false);
           })();
         }, 65_000);
