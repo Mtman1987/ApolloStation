@@ -16,7 +16,7 @@ import {
   parseImgCommand, parseMimicCommand, parseVidCommand, privateWanSpace, wanQuotaNote, WanVideoError,
   synthesizeDmVoice, deleteDiscordMessage, patchEmbedMessage,
   devStoreRotationPersistence, discordRest, dmFooterLabel, DmLaneRotation,
-  DmLaneUnavailableError, fetchGifAttachmentUrl, loadPrivateDmDevStore,
+  DmLaneUnavailableError, fetchGifAttachmentUrl, loadPrivateDmDevStore, resolveShownGif,
   discordEmbedStateKey, mergeGalleryInto, normalizePrivateDmState, parseDmChainConfigJson,
   privateDmControlBaseUrl, resolveDmLaneConfig,
   resolvePrivateDmControlSecret, routeDmIntentWithClassifier, sanitizeHordeReason, savePrivateDmState,
@@ -2226,8 +2226,10 @@ export class DiscordDmAdultModeAssistant {
     const baseUrl = this.options.controlBaseUrl ?? privateDmControlBaseUrl();
     let gifUrl: string | undefined;
     if (state?.gifEnabled && state.gifMessageId) {
-      gifUrl = await fetchGifAttachmentUrl(token, state.gifChannelId ?? message.channelId, state.gifMessageId, this.fetchImpl())
-        .catch(() => undefined) ?? state.gifUrl;
+      // Fallback resolver: a deleted/mis-channeled slot message 404s;
+      // archived gallery GIFs still resolve (toggle-on 404 fix).
+      gifUrl = (await resolveShownGif(token, state, message.channelId, this.fetchImpl())
+        .catch(() => undefined))?.url;
     }
     const chunks = chunkEmbedText(text);
     const postedIds: string[] = [];

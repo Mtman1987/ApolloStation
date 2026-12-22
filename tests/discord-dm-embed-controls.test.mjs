@@ -281,3 +281,21 @@ test("sweep baselines first run, then feeds only human non-marker DMs oldest-fir
     assert.ok(posts.length >= 2);
   } finally { await f.close(); }
 });
+
+test("resolveShownGif falls back past a deleted slot message (toggle-on 404)", async () => {
+  const { resolveShownGif, normalizePrivateDmState } = await import("../apps/streamweaver/dist/private-dm-controls.js");
+  const alive = "1416041303707353888";
+  const fetchImpl = async (url) => {
+    const u = String(url);
+    if (u.includes(alive)) return { status: 200, ok: true, json: async () => ({ attachments: [{ url: "https://cdn.discordapp.com/attachments/1/2/special.gif" }] }) };
+    return { status: 404, ok: false, json: async () => ({ code: 10008 }) };
+  };
+  const state = normalizePrivateDmState({
+    gifEnabled: false, gifMessageId: GIF_MESSAGE, gifChannelId: "00000",
+    gallery: [{ id: "g1", kind: "gif", messageId: alive, channelId: CHANNEL, createdAt: "2026-12-22T00:00:00.000Z" }],
+  });
+  assert.equal(state.gifChannelId, undefined); // sentinel dropped
+  const resolved = await resolveShownGif("bot", state, CHANNEL, fetchImpl);
+  assert.equal(resolved.messageId, alive);
+  assert.match(resolved.url, /special\.gif/);
+});

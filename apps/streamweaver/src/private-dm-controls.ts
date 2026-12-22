@@ -293,7 +293,10 @@ export function normalizePrivateDmState(value: unknown): PrivateDmState {
   const state: PrivateDmState = { gifEnabled: record.gifEnabled === true, adultMode: record.adultMode === true, voiceEnabled: record.voiceEnabled === true };
   const lastKnownId = id(record.lastKnownId); if (lastKnownId) state.lastKnownId = lastKnownId;
   const gifMessageId = id(record.gifMessageId); if (gifMessageId) state.gifMessageId = gifMessageId;
-  const gifChannelId = id(record.gifChannelId); if (gifChannelId) state.gifChannelId = gifChannelId;
+  const gifChannelId = id(record.gifChannelId);
+  // "00000" is the public-gallery sentinel, never a real channel: a
+  // slot stamped with it 404s every GIF fetch (toggle-on failure).
+  if (gifChannelId && gifChannelId !== "00000") state.gifChannelId = gifChannelId;
   if (typeof record.gifUrl === "string" && record.gifUrl.startsWith("https://")) state.gifUrl = record.gifUrl.slice(0, 2048);
   const gifSourceMessageId = id(record.gifSourceMessageId); if (gifSourceMessageId) state.gifSourceMessageId = gifSourceMessageId;
   if (typeof record.updatedAt === "string") state.updatedAt = record.updatedAt;
@@ -495,6 +498,54 @@ export async function fetchGifAttachmentUrl(
   return undefined;
 }
 
+export interface ResolvedShownGif { url: string; messageId: string; channelId: string }
+
+/**
+ * Resolve the shown GIF with fallbacks (MT 2026-12-22: toggle OFF
+ * worked, toggle ON threw 404). The slot message can be gone — trash
+ * on a GIF embed deletes its stored attachment — or stamped with a
+ * wrong/sentinel channel, so a single fetch of gifMessageId is not
+ * enough. Try the slot in its channel and the fallback channel, then
+ * every archived gallery GIF (newest first), then the stored CDN URL
+ * if it still answers. Returns the winning message so callers can
+ * re-point the slot at a GIF that actually exists.
+ */
+export async function resolveShownGif(
+  token: string,
+  state: PrivateDmState,
+  fallbackChannelId: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<ResolvedShownGif | undefined> {
+  const candidates: Array<{ channelId: string; messageId: string }> = [];
+  const seen = new Set<string>();
+  const add = (channelId: string | undefined, messageId: string | undefined) => {
+    if (!channelId || !messageId || channelId === "00000") return;
+    const key = `${channelId}/${messageId}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    candidates.push({ channelId, messageId });
+  };
+  add(state.gifChannelId, state.gifMessageId);
+  add(fallbackChannelId, state.gifMessageId);
+  for (const item of state.gallery ?? []) {
+    if (item.kind !== "gif") continue;
+    if ((state.galleryDeleted ?? []).includes(item.messageId)) continue;
+    add(item.channelId ?? fallbackChannelId, item.messageId);
+    add(fallbackChannelId, item.messageId);
+  }
+  for (const candidate of candidates) {
+    const url = await fetchGifAttachmentUrl(token, candidate.channelId, candidate.messageId, fetchImpl)
+      .catch(() => undefined);
+    if (url) return { url, ...candidate };
+  }
+  if (state.gifUrl && state.gifMessageId) {
+    const alive = await fetchImpl(state.gifUrl, { method: "HEAD", signal: AbortSignal.timeout(10_000) })
+      .then((r) => r.ok).catch(() => false);
+    if (alive) return { url: state.gifUrl, messageId: state.gifMessageId, channelId: state.gifChannelId ?? fallbackChannelId };
+  }
+  return undefined;
+}
+
 function esc(value: unknown): string {
   return String(value ?? "").replace(/[&<>"']/g, (char) =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]!));
@@ -673,17 +724,30 @@ export class PrivateDmControlWeb {
         return sendHtml(response, 503, controlPage("GIF store unavailable", "The dev-store is not reachable right now; nothing was changed."));
       }
       const state = await loadPrivateDmState(store, scope);
-      const gifMessageId = state.gifMessageId ?? payload.g;
+      let gifMessageId = state.gifMessageId ?? payload.g;
+      let gifChannelId = state.gifChannelId;
       const nextEnabled = !state.gifEnabled;
       let gifUrl: string | undefined;
       if (nextEnabled) {
-        if (!gifMessageId) {
-          return sendHtml(response, 200, controlPage("No special GIF yet", scope === "public" ? "No public special GIF is set yet." : "Send Athena a video or GIF in your DMs and she will keep it as the special GIF."));
+        // Slot message may be deleted / mis-channeled (404 on toggle
+        // ON while OFF worked): fall back to archived gallery GIFs
+        // and re-point the slot at the one that resolves.
+        const resolved = await resolveShownGif(botToken,
+          { ...state, ...(gifMessageId ? { gifMessageId } : {}) }, payload.c, fetchImpl);
+        if (!resolved) {
+          if (!gifMessageId && !(state.gallery ?? []).some((i) => i.kind === "gif")) {
+            return sendHtml(response, 200, controlPage("No special GIF yet", scope === "public" ? "No public special GIF is set yet." : "Send Athena a video or GIF in your DMs and she will keep it as the special GIF."));
+          }
+          // Every stored GIF is gone from Discord: clear the dead
+          // slot so the toggle stops 404ing, and say so honestly.
+          const cleared = { ...state, gifEnabled: false };
+          delete cleared.gifMessageId; delete cleared.gifUrl; delete cleared.gifChannelId;
+          await savePrivateDmState(store, cleared, scope).catch(() => undefined);
+          return sendHtml(response, 200, controlPage("That GIF is gone", "The stored GIF was deleted from Discord, so I cleared the slot. Send a new video or GIF and it becomes the special GIF."));
         }
-        gifUrl = await fetchGifAttachmentUrl(botToken, state.gifChannelId ?? payload.c, gifMessageId, fetchImpl);
-        if (!gifUrl) {
-          return sendHtml(response, 502, controlPage("GIF unavailable", "The stored GIF message could not be read; nothing was changed."));
-        }
+        gifUrl = resolved.url;
+        gifMessageId = resolved.messageId;
+        gifChannelId = resolved.channelId;
       }
       const current = await discordRest(botToken, "GET",
         `/channels/${payload.c}/messages/${payload.m}`, undefined, fetchImpl);
@@ -711,6 +775,7 @@ export class PrivateDmControlWeb {
       await savePrivateDmState(store, {
         ...state, gifEnabled: nextEnabled,
         ...(gifMessageId ? { gifMessageId } : {}),
+        ...(gifChannelId ? { gifChannelId } : {}),
         ...(gifUrl ? { gifUrl } : {}),
       }, scope);
       const patchedOk = await patchEmbedMessage(botToken, payload.c, payload.m, attachControls(withGif, field), fetchImpl);
