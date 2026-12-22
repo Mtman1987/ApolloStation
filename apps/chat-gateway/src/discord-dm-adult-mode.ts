@@ -2111,7 +2111,7 @@ export class DiscordDmAdultModeAssistant {
         // over-limit GIF goes through the ladder.
         needsConvert = inputStat.size > MAX_GIF_BYTES;
       }
-      let response: { ok: boolean; status: number; id?: string; url?: string } | undefined;
+      let response: { ok: boolean; status: number; id?: string; url?: string; attachmentId?: string } | undefined;
       if (!needsConvert) {
         response = await this.postSpecialGif(message, token, galleryLink, await readFile(inputPath));
       } else {
@@ -2274,7 +2274,7 @@ export class DiscordDmAdultModeAssistant {
       attachments: [{ id: 0, filename: "special.gif" }],
       allowed_mentions: { parse: [] },
     }, { bytes, contentType: "image/gif", filename: "special.gif" })
-      .catch(() => ({ id: "", status: 0 }));
+      .catch((): { id: string; status: number; url?: string; attachmentId?: string } => ({ id: "", status: 0 }));
     // The upload response carries the CDN URL + attachment id; archive
     // BOTH so the gallery renders with zero Discord calls. If the URL
     // is ever missing, do NOT immediately re-fetch the message (that
