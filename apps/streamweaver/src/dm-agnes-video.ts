@@ -98,7 +98,18 @@ function retryAfterMs(response: Response): number | undefined {
   return Number.isFinite(at) ? Math.max(0, Math.min(at - Date.now(), 24 * 3600_000)) : undefined;
 }
 
-function httpError(status: number, response: Response): AgnesVideoError {
+async function errorDetail(response: Response): Promise<string> {
+  // Agnes error bodies carry {"detail": "..."} — keep a short sanitized
+  // snippet in the log message; a bare 503 told us nothing (2026-12-22).
+  try {
+    const text = (await response.text()).slice(0, 300);
+    const parsed = JSON.parse(text) as Record<string, unknown>;
+    const msg = parsed.detail ?? parsed.message ?? parsed.error;
+    return typeof msg === "string" && msg ? ` Agnes said: ${msg.slice(0, 200)}` : "";
+  } catch { return ""; }
+}
+
+function httpError(status: number, response: Response, detail = ""): AgnesVideoError {
   if (status === 402) {
     return bench(new AgnesVideoError("billing",
       "Agnes answered 402 (payment required) — the $0 trial looks over, so the lane is benched and !vid falls back to the server GIF. Nothing was billed by us.",
@@ -120,7 +131,7 @@ function httpError(status: number, response: Response): AgnesVideoError {
       5 * 60_000));
   }
   return bench(new AgnesVideoError("network",
-    `Agnes answered HTTP ${status} — benched 60s, server GIF covers !vid meanwhile.`,
+    `Agnes answered HTTP ${status} — benched 60s, server GIF covers !vid meanwhile.${detail}`,
     60_000));
 }
 
@@ -184,7 +195,7 @@ export async function generateAgnesVideo(prompt: string, options: AgnesOptions =
       }),
       signal: AbortSignal.timeout(30_000),
     });
-    if (!response.ok) throw httpError(response.status, response);
+    if (!response.ok) throw httpError(response.status, response, await errorDetail(response));
     created = (await response.json()) as Record<string, unknown>;
   } catch (error) {
     if (error instanceof AgnesVideoError) throw error;
@@ -219,7 +230,7 @@ export async function generateAgnesVideo(prompt: string, options: AgnesOptions =
         `${AGNES_POLL_URL}?video_id=${encodeURIComponent(videoId)}&model_name=${AGNES_VIDEO_MODEL}`,
         { headers: { authorization: `Bearer ${apiKey}` }, signal: AbortSignal.timeout(30_000) });
       if (response.status === 429) { await sleep(5_000); continue; }
-      if (!response.ok) throw httpError(response.status, response);
+      if (!response.ok) throw httpError(response.status, response, await errorDetail(response));
       payload = (await response.json()) as Record<string, unknown>;
     } catch (error) {
       if (error instanceof AgnesVideoError) throw error;
