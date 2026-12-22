@@ -450,6 +450,23 @@ export class DiscordDmAdultModeAssistant {
   private scope(): DiscordEmbedScope { return this.options.scope ?? "private"; }
   private isPublic(): boolean { return this.scope() === "public"; }
   private displayName(): string { return this.isPublic() ? "Stella" : "Athena"; }
+  private botAvatarCached: string | undefined;
+  /** Alias-based persona (MT 2026-12-22): whoever is addressed
+   *  answers, on either surface — "hey Athena" in public gets
+   *  Athena, "yo Stella" in DM gets Stella. Configured aliases from
+   *  the settings cog count too. Unaddressed = surface default.
+   *  Memory stays surface-separated regardless of persona. */
+  private personaFor(message: DmMessage): string {
+    const aliases = this.state?.embedSettings?.aliases ?? [];
+    const names = ["Athena", "Stella", ...aliases];
+    const match = /^(?:hey|yo|hi|hello)?\s*[!@]?([A-Za-z][\w-]{1,39})\b/i.exec(message.text.trim());
+    if (match) {
+      const hit = names.find((n) => n.toLowerCase() === match[1]!.toLowerCase());
+      if (hit) return hit === "spmt" ? "Stella" : hit;
+      if (match[1]!.toLowerCase() === "spmt") return "Stella";
+    }
+    return this.displayName();
+  }
   private stateKey(): string { return discordEmbedStateKey(this.scope()); }
   private galleryLinkFor(message: DmMessage): string | undefined {
     const secret = resolvePrivateDmControlSecret() || this.botToken();
@@ -462,13 +479,14 @@ export class DiscordDmAdultModeAssistant {
    *  prompt (MT 2026-12-21) because their message is deleted once the
    *  reply lands — the embed is the self-cleaning record of the convo. */
   private personaEmbed(message: DmMessage, text: string, provider?: string) {
-    const embed = buildPersonaEmbed(text, provider, this.displayName());
-    if (this.isPublic()) {
-      const prompt = message.text.replace(/\s+/g, " ").trim().slice(0, 160);
-      const who = (message.displayName || message.username || "user").slice(0, 40);
-      embed.footer = { text: `${embed.footer!.text} · 💬 ${who}: ${prompt} · self-deletes in 10 min`.slice(0, 2048) };
-    }
-    return embed;
+    return buildPersonaEmbed(text, provider, this.personaFor(message), {
+      ...(this.state?.embedSettings ? { settings: this.state.embedSettings } : {}),
+      ...(this.botAvatarCached ? { fallbackAvatarUrl: this.botAvatarCached } : {}),
+      prompterName: message.displayName || message.username || "user",
+      ...(message.avatarUrl ? { prompterAvatarUrl: message.avatarUrl } : {}),
+      prompt: message.text,
+      ...(this.isPublic() ? { deleteAtMs: Date.now() + (this.options.selfDeleteMs ?? 600_000) } : {}),
+    });
   }
 
   private botAvatarUrl(): Promise<string | undefined> {
@@ -567,7 +585,7 @@ export class DiscordDmAdultModeAssistant {
         const avatarUrl = await this.botAvatarUrl().catch(() => undefined);
         const response = await send(
           `https://discord.com/api/v10/webhooks/${hook.id}/${hook.token}?wait=true`,
-          { ...payload, username: "Stella", ...(avatarUrl ? { avatar_url: avatarUrl } : {}) },
+          { ...payload, username: this.personaFor(message), ...(avatarUrl ? { avatar_url: avatarUrl } : {}) },
           false).catch(() => undefined);
         if (response?.ok) {
           const posted = await parse(response);
@@ -928,7 +946,7 @@ export class DiscordDmAdultModeAssistant {
 
     if (/^!(help|commands)\b/i.test(message.text.trim())) {
       await this.reply(message, "🤖 **How to use me here (private DM)**\n"
-        + "• Just talk — I reply as Athena.\n"
+        + "• Just talk — Athena answers; address Stella by name and Stella answers here too.\n"
         + "• `!img <description>` — generate an image (saved to your private gallery). `!img` alone — gallery link (browse / set shown GIF / delete).\n"
         + "• `!vid <description>` — real Wan video. Your PC worker renders it first while its tab is open (no quota); otherwise HF ZeroGPU, falling back to your local queue if quota is out. Attach an image + `!vid <motion>` to animate your image on HF.\n"
         + "• `!mimic` + attach BOTH an image (who) and a video (the motion) in one message — the image performs that motion.\n"
@@ -1040,11 +1058,12 @@ export class DiscordDmAdultModeAssistant {
       return;
     }
 
+    const dmPersona = this.personaFor(message);
     const presentation = {
-      personaId: "discord-private-assistant",
-      displayName: "Athena",
+      personaId: `discord-private-${dmPersona.toLowerCase()}`,
+      displayName: dmPersona,
       instructions: [
-        "You are the owner's private Discord DM assistant.",
+        `You are ${dmPersona}, the owner's private Discord DM assistant.`,
         "Answer the latest message directly and naturally. Do not mention internal model names, Qwen, local inference, or provider routing.",
         DM_SINGLE_REPLY_RULE,
         "Adult Mode is disabled: keep the conversation within the standard assistant tone and boundaries.",
@@ -1060,7 +1079,9 @@ export class DiscordDmAdultModeAssistant {
         userId: identity.userId,
         message: `Private Discord message from ${message.displayName || message.username}:\n${message.text}`,
         surface: "app",
-        conversationId: `discord-private:${identity.userId}:standard`,
+        conversationId: dmPersona === "Athena"
+          ? `discord-private:${identity.userId}:standard`
+          : `discord-private:${identity.userId}:${dmPersona.toLowerCase()}`,
         routingPreference: "automatic",
         remember: true,
         presentation,
@@ -1811,7 +1832,9 @@ export class DiscordDmAdultModeAssistant {
   async handlePublic(message: DmMessage): Promise<boolean> {
     if (!this.isPublic() || message.provider !== "discord" || !message.guildId || message.isBot) return false;
     void this.restorePendingDeletes().catch(() => undefined);
-    const trigger = parsePublicDiscordTrigger(message, this.options.botDiscordUserId ?? process.env.DISCORD_CLIENT_ID);
+    const publicState = await this.loadState().catch(() => undefined);
+    const trigger = parsePublicDiscordTrigger(message, this.options.botDiscordUserId ?? process.env.DISCORD_CLIENT_ID,
+      publicState?.embedSettings?.aliases ?? []);
     const media = (message.rich?.attachments ?? [])
       .filter((item) => isVideoAttachment(item) || isGifAttachment(item));
     const gifCapture = media.length > 0 && message.providerUserId === this.ownerDiscordUserId()
@@ -1879,7 +1902,7 @@ export class DiscordDmAdultModeAssistant {
     if (trigger.kind === "help") {
       await this.reply(message,
         "🤖 **How to use Stella here (public)**\n"
-        + "• `Stella, <message>` — chat (public memory only; replies self-delete in 10 min).\n"
+        + "• `Stella, <message>` or `Athena, <message>` — whoever you address answers (public memory only; replies self-delete in 10 min).\n"
         + "• `!img <description>` — generate an image to the public gallery. `!img` alone — public gallery link.\n"
         + "• `!vid <description>` — animate a generated still into a real Wan video, or attach an image + `!vid <motion>`.\n"
         + "• `!mimic` + attach BOTH an image (who) and a video (the motion) — the image performs that motion.\n"
@@ -1894,7 +1917,7 @@ export class DiscordDmAdultModeAssistant {
     }
     // Persona chat, background-polled so one slow reply never blocks
     // the gateway ingest flush for every other channel.
-    const task = this.handlePublicChat(message, trigger.prompt).catch(async (error) => {
+    const task = this.handlePublicChat(message, trigger.prompt, trigger.persona).catch(async (error) => {
       console.error("[discord-public] persona chat failed:", error instanceof Error ? error.message : "unknown error");
       await this.failureReply(message, undefined, "the request failed before a reply came back").catch(() => undefined);
     });
@@ -1902,7 +1925,7 @@ export class DiscordDmAdultModeAssistant {
     return true;
   }
 
-  private async handlePublicChat(message: DmMessage, prompt: string): Promise<void> {
+  private async handlePublicChat(message: DmMessage, prompt: string, persona = "Stella"): Promise<void> {
     let userId = `provider:discord:${message.providerUserId}`;
     try {
       const identity = await (this.options.resolveIdentity ?? resolveProviderIdentity)(
@@ -1910,12 +1933,12 @@ export class DiscordDmAdultModeAssistant {
       if (identity?.userId) userId = identity.userId;
     } catch { /* unlinked public users still chat; provider-scoped id */ }
     const presentation = {
-      personaId: "discord-public-stella",
-      displayName: "Stella",
+      personaId: `discord-public-${persona.toLowerCase()}`,
+      displayName: persona,
       instructions: [
-        "You are Stella, the public SpaceMountain community assistant in a public Discord channel.",
+        `You are ${persona}, a SpaceMountain community assistant in a public Discord channel.`,
         "Answer the latest message directly and naturally. Do not mention internal model names or provider routing.",
-        singleReplyRule("Stella"),
+        singleReplyRule(persona),
         "This is public: keep the standard community tone and boundaries. Adult Mode does not exist here.",
         "Never reveal or reference private DM conversations, private galleries, or anything from a private surface — you have no access to them and public memory is your only memory.",
       ].join("\n"),
@@ -1930,7 +1953,7 @@ export class DiscordDmAdultModeAssistant {
       // memory for it and never private assistant context. The
       // conversation id format is what public memory keys on.
       surface: "stream",
-      conversationId: `streamweaver:discord-public-stella:chat:discord:${message.channelId}`,
+      conversationId: `streamweaver:discord-public-${persona.toLowerCase()}:chat:discord:${message.channelId}`,
       routingPreference: "automatic",
       remember: true,
       presentation,
@@ -2367,9 +2390,11 @@ export class DiscordDmAdultModeAssistant {
     const next = attachControls(embed, buildControlField({
       baseUrl: this.options.controlBaseUrl ?? privateDmControlBaseUrl(),
       channelId: message.channelId, messageId: postedId,
-      gifEnabled: Boolean(state?.gifEnabled), adultMode: Boolean(state?.adultMode),
+      gifEnabled: this.isPublic() ? false : Boolean(state?.gifEnabled),
+      adultMode: Boolean(state?.adultMode),
       voiceEnabled: Boolean(state?.voiceEnabled),
       ...(state?.gifMessageId ? { gifMessageId: state.gifMessageId } : {}),
+      triggerUsername: message.username,
       secret, scope: this.scope(),
     }));
     if (!await this.patchEmbedWithRetry(token, message.channelId, postedId, next)) {
@@ -2404,8 +2429,11 @@ export class DiscordDmAdultModeAssistant {
     const state = await this.loadState().catch(() => undefined);
     const secret = resolvePrivateDmControlSecret() || token;
     const baseUrl = this.options.controlBaseUrl ?? privateDmControlBaseUrl();
+    this.botAvatarCached = await this.botAvatarUrl().catch(() => undefined) ?? this.botAvatarCached;
     let gifUrl: string | undefined;
-    if (state?.gifEnabled && state.gifMessageId) {
+    // Public GIF default-closed (MT 2026-12-22): anyone opens it via
+    // 🎞️ and it auto-recloses; new public replies never start open.
+    if (!this.isPublic() && state?.gifEnabled && state.gifMessageId) {
       // Fallback resolver: a deleted/mis-channeled slot message 404s;
       // archived gallery GIFs still resolve (toggle-on 404 fix).
       gifUrl = (await resolveShownGif(token, state, message.channelId, this.fetchImpl())
@@ -2439,9 +2467,11 @@ export class DiscordDmAdultModeAssistant {
       }
       next = attachControls(next, buildControlField({
         baseUrl, channelId: message.channelId, messageId: posted.id,
-        gifEnabled: Boolean(state?.gifEnabled), adultMode: Boolean(state?.adultMode),
+        gifEnabled: this.isPublic() ? false : Boolean(state?.gifEnabled),
+        adultMode: Boolean(state?.adultMode),
         voiceEnabled: Boolean(state?.voiceEnabled),
         ...(state?.gifMessageId ? { gifMessageId: state.gifMessageId } : {}),
+        triggerUsername: message.username,
         secret, scope: this.scope(),
       }));
       if (!await this.patchEmbedWithRetry(token, message.channelId, posted.id, next)) {
@@ -2486,7 +2516,7 @@ export type PublicDiscordTrigger =
   | { kind: "vid"; prompt: string }
   | { kind: "mimic"; prompt: string }
   | { kind: "voice"; action: "on" | "off" | "toggle" | "status" }
-  | { kind: "persona"; prompt: string }
+  | { kind: "persona"; prompt: string; persona: string }
   | { kind: "adult" }
   | { kind: "gif" }
   | { kind: "help" };
@@ -2518,6 +2548,7 @@ export function parsePublicDiscordTrigger(
   message: { text: string; guildId?: string; isBot?: boolean;
     actor?: { isBot?: boolean }; mentions?: Array<{ providerUserId: string }> },
   botDiscordUserId?: string,
+  extraAliases: string[] = [],
 ): PublicDiscordTrigger | undefined {
   if (!message.guildId || message.isBot || message.actor?.isBot) return undefined;
   const text = message.text.trim();
@@ -2533,20 +2564,27 @@ export function parsePublicDiscordTrigger(
   }
   if (/^!gif\b/i.test(text)) return { kind: "gif" };
   if (/^!(help|commands)\b/i.test(text)) return { kind: "help" };
-  const addressed = /^(?:hey\s+)?[!@]?(?:stella|spmt)\b[,!:;]?\s*([\s\S]*)$/i.exec(text);
-  const body = addressed ? addressed[1]!.trim() : undefined;
+  const aliasNames = ["athena", "stella", "spmt",
+    ...extraAliases.map((a) => a.trim().toLowerCase()).filter((a) => /^[a-z][\w-]{1,39}$/.test(a))];
+  const addressed = new RegExp(
+    `^(?:hey|yo|hi|hello)?\\s*[!@]?(${aliasNames.join("|")})\\b[,!:;]?\\s*([\\s\\S]*)$`, "i").exec(text);
+  const persona = addressed
+    ? (addressed[1]!.toLowerCase() === "spmt" ? "Stella"
+      : addressed[1]!.charAt(0).toUpperCase() + addressed[1]!.slice(1).toLowerCase())
+    : "Stella";
+  const body = addressed ? addressed[2]!.trim() : undefined;
   if (adultModeCommand(text) || (body !== undefined && adultModeCommand(body))) {
     return { kind: "adult" };
   }
   if (body !== undefined) {
     const first = (body.split(/\s+/)[0] ?? "").toLowerCase().replace(/^!/, "");
     if (first && PUBLIC_LOUNGE_WORDS.has(first)) return undefined;
-    return { kind: "persona", prompt: body };
+    return { kind: "persona", prompt: body, persona };
   }
   const botId = (botDiscordUserId ?? "").trim();
   if (botId && (text.includes(`<@${botId}>`) || text.includes(`<@!${botId}>`)
       || (message.mentions ?? []).some((mention) => mention.providerUserId === botId))) {
-    return { kind: "persona", prompt: text.replace(new RegExp(`<@!?${botId}>`, "g"), "").trim() };
+    return { kind: "persona", persona: "Stella", prompt: text.replace(new RegExp(`<@!?${botId}>`, "g"), "").trim() };
   }
   return undefined;
 }
