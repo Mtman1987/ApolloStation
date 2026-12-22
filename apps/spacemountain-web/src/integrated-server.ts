@@ -139,7 +139,7 @@ export function createIntegratedSpaceMountainWebHost(options:IntegratedSpaceMoun
       // Lounge CORS lanes: the real browser Origin must reach DSH unrewritten
       // so its static-origin allowlist can echo it; every other green-app
       // request keeps the loopback rewrite.
-      return proxyDirect(request,response,options.greenAppOrigins[app]!,path,!LOUNGE_CORS_PATHS.has(url.pathname));
+      return proxyDirect(request,response,options.greenAppOrigins[app]!,path,!LOUNGE_CORS_PATHS.has(url.pathname),activityPath);
     }
     return proxyInner(request,response,basePort);
   }catch(error){if(!response.headersSent)json(response,500,{error:"parity_gateway_failure",message:error instanceof Error?error.message:"unknown error"});else response.destroy(error instanceof Error?error:undefined);}});
@@ -175,7 +175,7 @@ export function shellRedirectAppId(pathname:string,searchParams:URLSearchParams,
   if(!String(accept??"").includes("text/html"))return undefined;
   return match[1];
 }
-function proxyDirect(request:IncomingMessage,response:ServerResponse,originValue:string,path:string,rewriteOrigin:boolean){
+function proxyDirect(request:IncomingMessage,response:ServerResponse,originValue:string,path:string,rewriteOrigin:boolean,activity=false){
   const target=validateProxyOrigin(originValue);
   const headers={...request.headers};
   stripHopByHopHeaders(headers);
@@ -185,6 +185,7 @@ function proxyDirect(request:IncomingMessage,response:ServerResponse,originValue
   const handleResponse=(incoming:import("node:http").IncomingMessage)=>{
     const responseHeaders={...incoming.headers};
     stripHopByHopHeaders(responseHeaders);
+    if(activity)applyDiscordActivityHeaders(responseHeaders);
     response.writeHead(incoming.statusCode??502,responseHeaders);
     incoming.pipe(response);
   };
@@ -198,6 +199,18 @@ function validateProxyOrigin(originValue:string){
   if(target.username||target.password||target.search||target.hash||target.pathname!=="/")throw new Error("Parity proxy origins must be plain origins without credentials, paths, queries, or fragments");
   if(target.protocol!=="https:"&&!(target.protocol==="http:"&&loopback))throw new Error("Parity proxy targets must use HTTPS, or loopback HTTP for local development");
   return target;
+}
+// Discord Activities load in an iframe under *.discordsays.com. A
+// same-origin CORP/COOP or X-Frame-Options on the proxied page makes
+// Chromium refuse the frame outright (net::ERR_BLOCKED_BY_RESPONSE,
+// MT 2026-12-22). Activity responses explicitly allow Discord framing.
+export function applyDiscordActivityHeaders(headers:Record<string,string|string[]|number|undefined>){
+  delete headers["x-frame-options"];
+  delete headers["cross-origin-opener-policy"];
+  delete headers["cross-origin-embedder-policy"];
+  headers["cross-origin-resource-policy"]="cross-origin";
+  headers["content-security-policy"]="frame-ancestors https://discord.com https://*.discord.com https://*.discordsays.com";
+  headers["permissions-policy"]="camera=(self), microphone=(self), autoplay=(self), display-capture=(self), geolocation=(), payment=(), usb=(), serial=(), bluetooth=()";
 }
 export function stripHopByHopHeaders(headers:Record<string,string|string[]|number|undefined>){
   const connection=headers.connection;
@@ -217,6 +230,7 @@ function proxyInner(request:IncomingMessage,response:ServerResponse,port:number)
   const upstream=httpRequest({hostname:"127.0.0.1",port,path:request.url??"/",method:request.method,headers},(incoming)=>{
     const responseHeaders={...incoming.headers};
     stripHopByHopHeaders(responseHeaders);
+    if(/[?&](?:frame_id|instance_id)=/.test(request.url??""))applyDiscordActivityHeaders(responseHeaders);
     response.writeHead(incoming.statusCode??502,responseHeaders);
     incoming.pipe(response);
   });

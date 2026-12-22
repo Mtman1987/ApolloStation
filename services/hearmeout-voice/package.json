@@ -2,6 +2,7 @@
   "dependencies": {
     "@discordjs/opus": "^0.10.0",
     "@discordjs/voice": "^0.19.2",
+    "@snazzah/davey": "^0.1.0",
     "@livekit/rtc-node": "^0.12.2",
     "discord.js": "14.26.5",
     "libsodium-wrappers": "^0.8.4",

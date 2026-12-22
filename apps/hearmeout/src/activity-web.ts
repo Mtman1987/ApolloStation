@@ -58,7 +58,9 @@ export function handleHearMeOutActivityRequest(request: IncomingMessage, respons
 }
 
 function send(response: ServerResponse, status: number, body: string, type: string) {
-  response.writeHead(status, { 'content-type': `${type}; charset=utf-8`, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+  // Framed by Discord under *.discordsays.com: no X-Frame-Options,
+  // CORP cross-origin, explicit frame-ancestors (ERR_BLOCKED_BY_RESPONSE fix).
+  response.writeHead(status, { 'content-type': `${type}; charset=utf-8`, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'cross-origin-resource-policy': 'cross-origin', 'content-security-policy': 'frame-ancestors https://discord.com https://*.discord.com https://*.discordsays.com', 'permissions-policy': 'camera=(self), microphone=(self), autoplay=(self), display-capture=(self)' });
   response.end(body);
 }
 

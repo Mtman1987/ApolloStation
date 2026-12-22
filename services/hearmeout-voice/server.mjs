@@ -21,6 +21,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { existsSync, mkdirSync, copyFileSync } from "node:fs";
 import { execFile } from "node:child_process";
+import { Readable } from "node:stream";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
@@ -163,6 +164,87 @@ function wavToPcm48kMono(buffer) {
   return Buffer.from(out.buffer, out.byteOffset, out.byteLength);
 }
 
+// Direct voice-channel speech (MT 2026-12-22): when Athena/Stella
+// replies in a voice channel's text chat, the bot joins that voice
+// channel and speaks the clip live instead of posting a voice note
+// MT has to tap play on. One connection per guild, clips queue,
+// bot leaves after 90s idle. Same bot token/deps as the bridge.
+let vcClient = null;
+let vcClientReady = null;
+const vcSessions = new Map(); // guildId -> {connection, player, queue, playing, idleTimer}
+async function loadVcClient() {
+  if (vcClientReady) return vcClientReady;
+  vcClientReady = (async () => {
+    await ensureDeps();
+    const req = requireFromDeps();
+    const { Client, GatewayIntentBits } = req("discord.js");
+    vcClient = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates] });
+    await vcClient.login(BOT_TOKEN);
+    return vcClient;
+  })().catch((error) => { vcClientReady = null; throw error; });
+  return vcClientReady;
+}
+async function speakInVoiceChannel({ guildId, channelId, bytes, contentType }) {
+  if (!BOT_TOKEN) throw new Error("DISCORD_BOT_TOKEN is not configured on the voice worker");
+  const req = requireFromDeps();
+  const { joinVoiceChannel, createAudioPlayer, createAudioResource, AudioPlayerStatus, VoiceConnectionStatus, entersState, StreamType, NoSubscriberBehavior } = req("@discordjs/voice");
+  const client = await loadVcClient();
+  const guild = await client.guilds.fetch(guildId);
+  const channel = await guild.channels.fetch(channelId);
+  if (!channel || ![2, 13].includes(channel.type)) throw new Error("channel is not a voice channel");
+  let session = vcSessions.get(guildId);
+  if (!session || session.connection.state.status === VoiceConnectionStatus.Destroyed) {
+    const connection = joinVoiceChannel({ channelId, guildId, adapterCreator: guild.voiceAdapterCreator, selfDeaf: true, selfMute: false });
+    const player = createAudioPlayer({ behaviors: { noSubscriber: NoSubscriberBehavior.Play } });
+    connection.subscribe(player);
+    session = { connection, player, queue: [], playing: false, idleTimer: null, channelId };
+    vcSessions.set(guildId, session);
+    connection.on(VoiceConnectionStatus.Disconnected, () => { vcSessions.delete(guildId); });
+  } else if (session.channelId !== channelId) {
+    session.connection.rejoin({ channelId, selfDeaf: true, selfMute: false });
+    session.channelId = channelId;
+  }
+  if (session.idleTimer) { clearTimeout(session.idleTimer); session.idleTimer = null; }
+  await entersState(session.connection, VoiceConnectionStatus.Ready, 20_000);
+  return new Promise((resolve, reject) => {
+    session.queue.push({ bytes, contentType, resolve, reject });
+    void drainVcQueue(guildId, session, { createAudioResource, AudioPlayerStatus, StreamType });
+  });
+}
+async function drainVcQueue(guildId, session, voice) {
+  if (session.playing) return;
+  const item = session.queue.shift();
+  if (!item) {
+    session.idleTimer = setTimeout(() => {
+      try { session.connection.destroy(); } catch {}
+      vcSessions.delete(guildId);
+    }, 90_000);
+    session.idleTimer.unref?.();
+    return;
+  }
+  session.playing = true;
+  try {
+    const isOgg = item.contentType === "audio/ogg" || item.bytes.subarray(0, 4).toString("ascii") === "OggS";
+    const resource = voice.createAudioResource(Readable.from(item.bytes), { inputType: isOgg ? voice.StreamType.OggOpus : voice.StreamType.Arbitrary });
+    const done = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("voice playback timed out")), 180_000);
+      const onIdle = () => { cleanup(); resolve(); };
+      const onError = (error) => { cleanup(); reject(error); };
+      const cleanup = () => { clearTimeout(timer); session.player.off(voice.AudioPlayerStatus.Idle, onIdle); session.player.off("error", onError); };
+      session.player.once(voice.AudioPlayerStatus.Idle, onIdle);
+      session.player.once("error", onError);
+    });
+    session.player.play(resource);
+    await done;
+    item.resolve({ success: true, spoken: true, queued: session.queue.length });
+  } catch (error) {
+    item.reject(error);
+  } finally {
+    session.playing = false;
+    void drainVcQueue(guildId, session, voice);
+  }
+}
+
 const server = createServer(async (request, response) => {
   try {
     const url = new URL(request.url ?? "/", SELF_ORIGIN);
@@ -236,6 +318,16 @@ const server = createServer(async (request, response) => {
       return send(response, 404, { success: false, message: "unknown voice-bridge route" });
     }
 
+    if (request.method === "POST" && url.pathname === "/vc-speak") {
+      const body = await readJson(request, 16 * 1024 * 1024);
+      const guildId = String(body.guildId ?? "").trim();
+      const channelId = String(body.channelId ?? "").trim();
+      if (!/^\d{5,30}$/.test(guildId) || !/^\d{5,30}$/.test(channelId)) return send(response, 400, { success: false, message: "guildId and channelId snowflakes required" });
+      const bytes = Buffer.from(String(body.audioBase64 ?? ""), "base64");
+      if (bytes.length < 100) return send(response, 400, { success: false, message: "audioBase64 clip required" });
+      const result = await speakInVoiceChannel({ guildId, channelId, bytes, contentType: String(body.contentType ?? "audio/ogg") });
+      return send(response, 200, result);
+    }
     if (request.method === "POST" && url.pathname === "/persona") {
       const body = await readJson(request);
       const roomId = String(body.roomId ?? "").trim();

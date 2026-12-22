@@ -95,7 +95,7 @@ export function createSpaceMountainWebHost(options: SpaceMountainWebHostOptions)
   const nebulaArcadeOrigin = options.nebulaArcadeOrigin ? requireServiceOrigin(options.nebulaArcadeOrigin) : undefined;
   const server = createServer(async (request, response) => {
     const nonce = randomBytes(18).toString("base64url");
-    applySecurityHeaders(response, nonce);
+    applySecurityHeaders(response, nonce, request);
     let overlayRequest = false;
     try {
       const url = new URL(request.url ?? "/", "http://spacemountain.local");
@@ -552,14 +552,25 @@ function browserProxyAllowed(method: string, pathname: string) {
   return false;
 }
 
-function applySecurityHeaders(response: ServerResponse, nonce: string) {
-  
-  response.setHeader("cross-origin-opener-policy", "same-origin");
-  response.setHeader("cross-origin-resource-policy", "same-origin");
-  response.setHeader("permissions-policy", "camera=(), microphone=(self), geolocation=(), payment=(), usb=(), serial=(), bluetooth=()");
+function applySecurityHeaders(response: ServerResponse, nonce: string, request?: IncomingMessage) {
+  // Discord Activity iframe (frame_id/instance_id, discordsays host):
+  // same-origin CORP/COOP here is exactly what Chromium blocks with
+  // ERR_BLOCKED_BY_RESPONSE, so Activity loads get Discord framing.
+  const url = request?.url ?? "";
+  const host = String(request?.headers.host ?? "");
+  const referer = String(request?.headers.referer ?? "");
+  const activity = /[?&](?:frame_id|instance_id)=/.test(url) || host.endsWith(".discordsays.com") || referer.includes(".discordsays.com");
+  if (activity) {
+    response.setHeader("cross-origin-resource-policy", "cross-origin");
+    response.setHeader("content-security-policy", "frame-ancestors https://discord.com https://*.discord.com https://*.discordsays.com");
+    response.setHeader("permissions-policy", "camera=(self), microphone=(self), autoplay=(self), display-capture=(self), geolocation=(), payment=(), usb=(), serial=(), bluetooth=()");
+  } else {
+    response.setHeader("cross-origin-opener-policy", "same-origin");
+    response.setHeader("cross-origin-resource-policy", "same-origin");
+    response.setHeader("permissions-policy", "camera=(), microphone=(self), geolocation=(), payment=(), usb=(), serial=(), bluetooth=()");
+  }
   response.setHeader("referrer-policy", "no-referrer");
   response.setHeader("x-content-type-options", "nosniff");
-
 }
 
 function requireSameOrigin(request: IncomingMessage) {
