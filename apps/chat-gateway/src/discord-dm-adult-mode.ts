@@ -526,7 +526,7 @@ export class DiscordDmAdultModeAssistant {
   private personaEmbed(message: DmMessage, text: string, provider?: string) {
     return buildPersonaEmbed(text, provider, this.personaFor(message), {
       ...(this.state?.embedSettings ? { settings: this.state.embedSettings } : {}),
-      fallbackAvatarUrl: this.botAvatarCached ?? "https://spacemountain.live/favicon.ico",
+      ...(this.botAvatarCached ? { fallbackAvatarUrl: this.botAvatarCached } : {}),
       prompterName: message.displayName || message.username || "user",
       ...(message.avatarUrl ? { prompterAvatarUrl: message.avatarUrl } : {}),
       prompt: message.text,
@@ -542,9 +542,15 @@ export class DiscordDmAdultModeAssistant {
         if (!token) return undefined;
         const me = await discordRest(token, "GET", "/users/@me", undefined, this.fetchImpl()).catch(() => undefined);
         const body = me?.body as { id?: unknown; avatar?: unknown } | null;
-        return typeof body?.id === "string" && typeof body?.avatar === "string"
+        const url = typeof body?.id === "string" && typeof body?.avatar === "string"
           ? `https://cdn.discordapp.com/avatars/${body.id}/${body.avatar}.png?size=128`
           : undefined;
+        // Populate the sync cache personaEmbed reads; without this the
+        // embed logo/thumbnail fallback was a dead favicon URL and
+        // Discord rendered neither (MT screenshot 2026-12-22).
+        if (url) this.botAvatarCached = url;
+        else this.botAvatarPromise = undefined; // allow a later retry
+        return url;
       })();
     }
     return this.botAvatarPromise;
@@ -558,7 +564,7 @@ export class DiscordDmAdultModeAssistant {
     try {
       const embed = buildPersonaEmbed(puckPassText(decision), undefined, decision.handoff.from, {
         ...(this.state?.embedSettings ? { settings: this.state.embedSettings } : {}),
-        fallbackAvatarUrl: this.botAvatarCached ?? "https://spacemountain.live/favicon.ico",
+        ...(this.botAvatarCached ? { fallbackAvatarUrl: this.botAvatarCached } : {}),
         handoff: true,
       });
       const posted = await this.postMessage(message,
@@ -960,6 +966,7 @@ export class DiscordDmAdultModeAssistant {
 
   async handle(message: DmMessage): Promise<void> {
     if (message.provider !== "discord" || message.guildId || message.isBot || !message.text.trim()) return;
+    await this.botAvatarUrl().catch(() => undefined); // embed logo/thumbnail default
     let identity: { userId: string; tenantRole?: string | null } | undefined;
     let identityError: string | undefined;
     try {
@@ -1949,6 +1956,7 @@ export class DiscordDmAdultModeAssistant {
     if (!trigger && !gifCapture) return false;
     // Trigger confirmed: one fresh load so toggles/settings are current.
     await this.loadState().catch(() => undefined);
+    await this.botAvatarUrl().catch(() => undefined); // embed logo/thumbnail default
     if (!this.settings.claimMessage(message.tenantId, `public:${message.providerUserId}`, message.messageId)) {
       console.info(`[discord-public] already claimed, skipping duplicate message=${message.messageId}`);
       return true;
