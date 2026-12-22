@@ -29,8 +29,8 @@ body.auto section{margin:10px 0;padding:16px}#worker-prompt{color:#dbe4ff;overfl
 </div>
 <label><span><input id="causvid" type="checkbox"> CausVid 4-step LoRA — faster test, <span class="warn">non-commercial license</span></span></label>
 <label><span><input id="offload" type="checkbox" checked> CPU offload (recommended for 8 GB VRAM)</span></label>
-<p><button id="check">1. Check GPU</button> <button id="run">2. Generate locally</button> <button id="cancel" disabled>Cancel</button></p>
-<p id="status">Use Chrome/Edge on the PC. Optional speed flag: <code>chrome://flags/#enable-unsafe-webgpu</code></p>
+<p><button type="button" id="check">1. Check GPU</button> <button type="button" id="run">2. Generate locally</button> <button type="button" id="cancel" disabled>Cancel</button></p>
+<p id="status">Loading controls…</p><p id="capability" class="warn"></p><p>Use Chrome/Edge on the PC. Optional speed flag: <code>chrome://flags/#enable-unsafe-webgpu</code></p>
 <video id="video" controls playsinline></video>
 <p><a id="download" hidden download="spacemountain-local-wan.mp4">Download MP4</a></p>
 <pre id="log"></pre>
@@ -39,124 +39,14 @@ body.auto section{margin:10px 0;padding:16px}#worker-prompt{color:#dbe4ff;overfl
 <p id="worker-prompt">Waiting for a job from your DM…</p>
 <div class="bar"><i id="progress"></i></div>
 <p><span id="worker-status">Worker off.</span></p>
-<p><button id="worker">▶ Start DM worker</button> <button id="keep" hidden>Keep window open</button></p>
+<p><button type="button" id="worker">▶ Start DM worker</button> <button type="button" id="keep" hidden>Keep window open</button></p>
 <p>Opened from a signed DM link this window auto-starts, fills the prompt in itself, renders on this GPU, posts the clip to your DM + gallery, then closes itself. Keep it private — the link is the worker key.</p>
 </section>
 <section class="manual"><h2>What this proves</h2><p>Browser lane is text-to-video only. Image-to-video and motion-mimic belong to the local ComfyUI worker package.</p></section>
 </main>
-<script type="module">
-const $=id=>document.getElementById(id), logEl=$('log'), statusEl=$('status');
-const MODEL='Wan-AI/Wan2.1-T2V-1.3B-Diffusers';
-let pipe=null, controller=null;
-function log(...a){const s=a.map(x=>typeof x==='string'?x:JSON.stringify(x)).join(' ');logEl.textContent+=s+'\n';logEl.scrollTop=logEl.scrollHeight;console.log(...a)}
-function setStatus(s,cls=''){statusEl.textContent=s;statusEl.className=cls}
-function setProgress(pct,label){const bar=$('progress');if(bar)bar.style.width=Math.max(0,Math.min(100,pct))+'%';if(label)setWorker(label)}
-function progressPct(p,lo,hi){try{const o=typeof p==='object'&&p?p:{};let f=null;
-  if(typeof o.progress==='number')f=o.progress>1?o.progress/100:o.progress;
-  else if(typeof o.step==='number'&&typeof o.total_steps==='number'&&o.total_steps>0)f=o.step/o.total_steps;
-  else if(typeof o.loaded==='number'&&typeof o.total==='number'&&o.total>0)f=o.loaded/o.total;
-  return f===null?lo:lo+(hi-lo)*Math.max(0,Math.min(1,f))}catch(e){return lo}}
-async function loadLib(){return import('https://cdn.jsdelivr.net/npm/@huggingface/diffusers@0.0.1-preview.1')}
-$('check').onclick=async()=>{try{
-  setStatus('Checking WebGPU…');log('secureContext',window.isSecureContext,'navigator.gpu',!!navigator.gpu);
-  if(!navigator.gpu)throw new Error('WebGPU unavailable — use current Chrome/Edge on the PC.');
-  const adapter=await navigator.gpu.requestAdapter();log('adapter',adapter?adapter.info||'present':'none');
-  if(!adapter)throw new Error('No WebGPU adapter returned.');
-  const {DiffusionPipeline}=await loadLib();
-  const result=await DiffusionPipeline.checkAvailability(MODEL);log('checkAvailability',result);
-  setStatus(result.ok?'GPU check passed. Generate when ready — first run downloads ~6.7 GB.':'GPU check failed: '+(result.reason||'unknown'),result.ok?'ok':'warn');
-}catch(e){log('ERROR',e.stack||e.message);setStatus(e.message,'warn')}};
-$('cancel').onclick=()=>controller?.abort();
-async function generateBlob(promptText){
-  controller=new AbortController();
-  const {Generator,WanPipeline,export_to_video}=await loadLib();
-  if(!pipe){
-    setStatus('Loading Wan 2.1 — first run downloads ~6.7 GB…');
-    setProgress(3,'Loading Wan 2.1 — first run downloads ~6.7 GB, then it is cached…');pipe=await WanPipeline.from_pretrained(MODEL,{progress_callback:p=>{log('load',p);setProgress(progressPct(p,3,40))}});
-    if($('offload').checked&&pipe.enable_model_cpu_offload){pipe.enable_model_cpu_offload();log('CPU offload enabled')}
-  }
-  const causvid=$('causvid').checked;
-  if(causvid&&!pipe.__causvid){await pipe.load_lora_weights('Kijai/WanVideo_comfy');pipe.__causvid=true;log('CausVid loaded (non-commercial)')}
-  const [width,height]=$('size').value.split('x').map(Number);
-  const steps=causvid?4:Number($('steps').value);
-  setStatus('Generating on your GPU… keep this tab open.');
-  const {frames}=await pipe({prompt:promptText,height,width,num_frames:Number($('frames').value),num_inference_steps:steps,guidance_scale:causvid?1:5,generator:new Generator().manual_seed(Number($('seed').value)||0),signal:controller.signal,progress_callback:p=>{log('generate',p);setProgress(progressPct(p,40,95),'Rendering on your GPU…')}});
-  return export_to_video(frames[0],undefined,16);
-}
-$('run').onclick=async()=>{
-  $('run').disabled=true;$('cancel').disabled=false;
-  const started=performance.now();
-  try{
-    const blob=await generateBlob($('prompt').value);
-    const url=URL.createObjectURL(blob);$('video').src=url;const d=$('download');d.href=url;d.hidden=false;
-    const secs=((performance.now()-started)/1000).toFixed(1);log('done seconds',secs,'bytes',blob.size);
-    setStatus('Done in '+secs+'s — generated locally.','ok');
-  }catch(e){log('ERROR',e.stack||e.message);setStatus(e.name==='AbortError'?'Cancelled.':e.message,'warn')}
-  finally{$('run').disabled=false;$('cancel').disabled=true}
-};
-// DM worker: poll the signed queue, render, upload, repeat. The ?k=
-// capability comes from the !local DM link — nothing to paste.
-const workerKey=new URLSearchParams(location.search).get('k')||'';
-let workerOn=false, jobsDone=0, keepOpen=false, wakeLock=null;
-function setWorker(s){$('worker-status').textContent=s}
-async function workerLoop(){
-  while(workerOn){
-    try{
-      const claim=await fetch('/api/local-gpu/claim?k='+encodeURIComponent(workerKey),{method:'POST'});
-      const data=await claim.json().catch(()=>({}));
-      if(!claim.ok)throw new Error(data.error||('claim HTTP '+claim.status));
-      if(!data.job){
-        if(jobsDone>0&&!keepOpen){setProgress(100,'Done — clip posted to your DM. Closing this window…');workerOn=false;await new Promise(r=>setTimeout(r,2500));window.close();setWorker('Done — you can close this tab. (Browsers only let a page close itself if it was opened as a popup.)');return}
-        setWorker('Worker on — waiting for !vid / !local jobs from your DM…');await new Promise(r=>setTimeout(r,5000));continue}
-      const job=data.job;
-      $('worker-prompt').textContent=job.prompt;setProgress(2,'Queued job picked up — starting…');
-      log('worker job',job.id,job.prompt);
-      $('prompt').value=job.prompt;
-      try{
-        const blob=await generateBlob(job.prompt);
-        const url=URL.createObjectURL(blob);$('video').src=url;
-        setProgress(96,'Uploading clip to your DM…');
-        const done=await fetch('/api/local-gpu/complete?k='+encodeURIComponent(workerKey)+'&job='+encodeURIComponent(job.id),{method:'POST',headers:{'content-type':blob.type||'video/mp4'},body:blob});
-        const doneData=await done.json().catch(()=>({}));
-        if(!done.ok)throw new Error(doneData.error||('complete HTTP '+done.status));
-        jobsDone++;setProgress(100,'Posted to DM + gallery. Checking for another job…');
-        log('worker done',job.id,'bytes',blob.size);
-      }catch(e){
-        log('worker ERROR',e.stack||e.message);
-        await fetch('/api/local-gpu/fail?k='+encodeURIComponent(workerKey)+'&job='+encodeURIComponent(job.id),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({reason:String(e.message||e).slice(0,200)})}).catch(()=>{});
-        jobsDone++;setProgress(100,'Job failed (DM notified): '+e.message);
-        await new Promise(r=>setTimeout(r,5000));
-      }
-    }catch(e){
-      log('worker poll ERROR',e.message);setWorker('Worker poll error: '+e.message+' — retrying…');
-      await new Promise(r=>setTimeout(r,10000));
-    }
-  }
-  setWorker('Worker off.');
-}
-async function startWorker(){
-  if(!workerKey){setWorker('No signed link — send !local <prompt> in your DM and open the link Athena replies with.');return}
-  if(workerOn)return;workerOn=true;
-  $('worker').textContent='⏸ Stop DM worker';$('keep').hidden=false;
-  try{if(navigator.wakeLock)wakeLock=await navigator.wakeLock.request('screen')}catch(e){}
-  workerLoop();
-}
-$('worker').onclick=()=>{
-  if(workerOn){workerOn=false;$('worker').textContent='▶ Start DM worker';setWorker('Worker stopping after this poll…');return}
-  startWorker();
-};
-$('keep').onclick=()=>{keepOpen=true;$('keep').hidden=true;setWorker('Window will stay open after jobs finish.')};
-if(workerKey){
-  // Painless mode (MT 2026-12-22): the DM link click is the only tap.
-  // Compact window, auto-start, prompt fills itself, progress bar,
-  // auto-close when the queue drains. Browsers block a page from
-  // opening itself from Discord or force-closing a normal tab, so
-  // resize/close are best-effort with an honest fallback message.
-  document.body.classList.add('auto');
-  try{window.resizeTo(460,620)}catch(e){}
-  setWorker('Auto-starting worker…');
-  startWorker();
-}
-log('Ready. Check GPU first; no model downloads until Generate.');
-</script></body></html>
+<script src="/local-gpu/app.js" defer></script>
+<!-- controls load as a classic same-origin script: module scripts that fail/truncate leave dead buttons with no feedback (MT phone, 2026-12-22) -->
+</body></html>
 `;
+
+export const LOCAL_GPU_TEST_JS = "const $=id=>document.getElementById(id), logEl=$('log'), statusEl=$('status');\nwindow.addEventListener('error',e=>{try{log('PAGE ERROR',e.message||'script error');setStatus('Page error: '+(e.message||'script error'),'warn')}catch(_){}});\nwindow.addEventListener('unhandledrejection',e=>{try{log('PAGE ERROR',String(e.reason&&e.reason.message||e.reason));setStatus('Page error: '+String(e.reason&&e.reason.message||e.reason),'warn')}catch(_){}});\nfunction capability(){const ua=navigator.userAgent||'';const mobile=/Android|iPhone|iPad|Mobile/i.test(ua)||(navigator.maxTouchPoints>1&&Math.min(screen.width,screen.height)<820);\n return {mobile,secure:window.isSecureContext,webgpu:!!navigator.gpu,deviceMemory:navigator.deviceMemory||null,cores:navigator.hardwareConcurrency||null,touch:navigator.maxTouchPoints||0}}\nconst CAP=capability();\nfunction phoneVerdict(){return 'Phone detected: this Wan lane needs a PC browser. A phone GPU shares system RAM (no separate 8 GB VRAM), the first run downloads ~6.7 GB into the tab, and Android can kill/throttle it mid-render \u2014 so Generate/worker are blocked here instead of failing silently. Open this page / the signed DM link on the PC in Chrome/Edge. Check GPU still works here to show what the phone reports.'}\nfunction withTimeout(promise,ms,label){return Promise.race([promise,new Promise((_,rej)=>setTimeout(()=>rej(new Error(label+' timed out after '+Math.round(ms/1000)+'s')),ms))])}\nconst MODEL='Wan-AI/Wan2.1-T2V-1.3B-Diffusers';\nlet pipe=null, controller=null;\nfunction log(...a){const s=a.map(x=>typeof x==='string'?x:JSON.stringify(x)).join(' ');logEl.textContent+=s+'\\n';logEl.scrollTop=logEl.scrollHeight;console.log(...a)}\nfunction setStatus(s,cls=''){statusEl.textContent=s;statusEl.className=cls}\nfunction setProgress(pct,label){const bar=$('progress');if(bar)bar.style.width=Math.max(0,Math.min(100,pct))+'%';if(label)setWorker(label)}\nfunction progressPct(p,lo,hi){try{const o=typeof p==='object'&&p?p:{};let f=null;\n  if(typeof o.progress==='number')f=o.progress>1?o.progress/100:o.progress;\n  else if(typeof o.step==='number'&&typeof o.total_steps==='number'&&o.total_steps>0)f=o.step/o.total_steps;\n  else if(typeof o.loaded==='number'&&typeof o.total==='number'&&o.total>0)f=o.loaded/o.total;\n  return f===null?lo:lo+(hi-lo)*Math.max(0,Math.min(1,f))}catch(e){return lo}}\nasync function loadLib(){return import('https://cdn.jsdelivr.net/npm/@huggingface/diffusers@0.0.1-preview.1')}\n$('check').addEventListener('click',async()=>{try{\n  setStatus('Checking WebGPU\u2026');log('secureContext',window.isSecureContext,'navigator.gpu',!!navigator.gpu);\n  if(!navigator.gpu)throw new Error('WebGPU unavailable \u2014 use current Chrome/Edge on the PC.');\n  const adapter=await withTimeout(navigator.gpu.requestAdapter(),10000,'WebGPU adapter request');let info='present';try{info=adapter?(adapter.info||(adapter.requestAdapterInfo?await adapter.requestAdapterInfo():'present')):'none'}catch(_){}log('adapter',info);log('capability',CAP);\n  if(!adapter)throw new Error('No WebGPU adapter returned.');\n  const {DiffusionPipeline}=await withTimeout(loadLib(),20000,'Diffusers.js download');\n  const result=await withTimeout(DiffusionPipeline.checkAvailability(MODEL),20000,'checkAvailability');log('checkAvailability',result);\n  setStatus(CAP.mobile?phoneVerdict():(result.ok?'GPU check passed. Generate when ready \u2014 first run downloads ~6.7 GB.':'GPU check failed: '+(result.reason||'unknown')),CAP.mobile||!result.ok?'warn':'ok');\n}catch(e){log('ERROR',e.stack||e.message);setStatus((CAP.mobile?phoneVerdict()+' ':'')+e.message,'warn')}});\n$('cancel').addEventListener('click',()=>{if(controller)controller.abort();setStatus('Cancelling\u2026','warn')});\nasync function generateBlob(promptText){\n  controller=new AbortController();\n  const {Generator,WanPipeline,export_to_video}=await loadLib();\n  if(!pipe){\n    setStatus('Loading Wan 2.1 \u2014 first run downloads ~6.7 GB\u2026');\n    setProgress(3,'Loading Wan 2.1 \u2014 first run downloads ~6.7 GB, then it is cached\u2026');pipe=await WanPipeline.from_pretrained(MODEL,{progress_callback:p=>{log('load',p);setProgress(progressPct(p,3,40))}});\n    if($('offload').checked&&pipe.enable_model_cpu_offload){pipe.enable_model_cpu_offload();log('CPU offload enabled')}\n  }\n  const causvid=$('causvid').checked;\n  if(causvid&&!pipe.__causvid){await pipe.load_lora_weights('Kijai/WanVideo_comfy');pipe.__causvid=true;log('CausVid loaded (non-commercial)')}\n  const [width,height]=$('size').value.split('x').map(Number);\n  const steps=causvid?4:Number($('steps').value);\n  setStatus('Generating on your GPU\u2026 keep this tab open.');\n  const {frames}=await pipe({prompt:promptText,height,width,num_frames:Number($('frames').value),num_inference_steps:steps,guidance_scale:causvid?1:5,generator:new Generator().manual_seed(Number($('seed').value)||0),signal:controller.signal,progress_callback:p=>{log('generate',p);setProgress(progressPct(p,40,95),'Rendering on your GPU\u2026')}});\n  return export_to_video(frames[0],undefined,16);\n}\n$('run').addEventListener('click',async()=>{\n  if(CAP.mobile){log('phone generate blocked',CAP);setStatus(phoneVerdict(),'warn');return}\n  $('run').disabled=true;$('cancel').disabled=false;\n  const started=performance.now();\n  try{\n    const blob=await generateBlob($('prompt').value);\n    const url=URL.createObjectURL(blob);$('video').src=url;const d=$('download');d.href=url;d.hidden=false;\n    const secs=((performance.now()-started)/1000).toFixed(1);log('done seconds',secs,'bytes',blob.size);\n    setStatus('Done in '+secs+'s \u2014 generated locally.','ok');\n  }catch(e){log('ERROR',e.stack||e.message);setStatus(e.name==='AbortError'?'Cancelled.':e.message,'warn')}\n  finally{$('run').disabled=false;$('cancel').disabled=true}\n});\n// DM worker: poll the signed queue, render, upload, repeat. The ?k=\n// capability comes from the !local DM link \u2014 nothing to paste.\nconst workerKey=new URLSearchParams(location.search).get('k')||'';\nlet workerOn=false, jobsDone=0, keepOpen=false, wakeLock=null;\nfunction setWorker(s){$('worker-status').textContent=s}\nasync function workerLoop(){\n  while(workerOn){\n    try{\n      const claim=await fetch('/api/local-gpu/claim?k='+encodeURIComponent(workerKey),{method:'POST'});\n      const data=await claim.json().catch(()=>({}));\n      if(!claim.ok)throw new Error(data.error||('claim HTTP '+claim.status));\n      if(!data.job){\n        if(jobsDone>0&&!keepOpen){setProgress(100,'Done \u2014 clip posted to your DM. Closing this window\u2026');workerOn=false;await new Promise(r=>setTimeout(r,2500));window.close();setWorker('Done \u2014 you can close this tab. (Browsers only let a page close itself if it was opened as a popup.)');return}\n        setWorker('Worker on \u2014 waiting for !vid / !local jobs from your DM\u2026');await new Promise(r=>setTimeout(r,5000));continue}\n      const job=data.job;\n      $('worker-prompt').textContent=job.prompt;setProgress(2,'Queued job picked up \u2014 starting\u2026');\n      log('worker job',job.id,job.prompt);\n      $('prompt').value=job.prompt;\n      try{\n        const blob=await generateBlob(job.prompt);\n        const url=URL.createObjectURL(blob);$('video').src=url;\n        setProgress(96,'Uploading clip to your DM\u2026');\n        const done=await fetch('/api/local-gpu/complete?k='+encodeURIComponent(workerKey)+'&job='+encodeURIComponent(job.id),{method:'POST',headers:{'content-type':blob.type||'video/mp4'},body:blob});\n        const doneData=await done.json().catch(()=>({}));\n        if(!done.ok)throw new Error(doneData.error||('complete HTTP '+done.status));\n        jobsDone++;setProgress(100,'Posted to DM + gallery. Checking for another job\u2026');\n        log('worker done',job.id,'bytes',blob.size);\n      }catch(e){\n        log('worker ERROR',e.stack||e.message);\n        await fetch('/api/local-gpu/fail?k='+encodeURIComponent(workerKey)+'&job='+encodeURIComponent(job.id),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({reason:String(e.message||e).slice(0,200)})}).catch(()=>{});\n        jobsDone++;setProgress(100,'Job failed (DM notified): '+e.message);\n        await new Promise(r=>setTimeout(r,5000));\n      }\n    }catch(e){\n      log('worker poll ERROR',e.message);setWorker('Worker poll error: '+e.message+' \u2014 retrying\u2026');\n      await new Promise(r=>setTimeout(r,10000));\n    }\n  }\n  setWorker('Worker off.');\n}\nasync function startWorker(){\n  if(CAP.mobile){setWorker(phoneVerdict());log('phone worker blocked',CAP);return}\n  if(!workerKey){setWorker('No signed link \u2014 send !local <prompt> in your DM and open the link Athena replies with.');return}\n  if(workerOn)return;workerOn=true;\n  $('worker').textContent='\u23f8 Stop DM worker';$('keep').hidden=false;\n  try{if(navigator.wakeLock)wakeLock=await navigator.wakeLock.request('screen')}catch(e){}\n  workerLoop();\n}\n$('worker').addEventListener('click',()=>{\n  if(CAP.mobile){setWorker(phoneVerdict());log('phone worker blocked',CAP);return}\n  if(workerOn){workerOn=false;$('worker').textContent='\u25b6 Start DM worker';setWorker('Worker stopping after this poll\u2026');return}\n  startWorker();\n});\n$('keep').addEventListener('click',()=>{keepOpen=true;$('keep').hidden=true;setWorker('Window will stay open after jobs finish.')});;\nif(workerKey){\n  // Painless mode (MT 2026-12-22): the DM link click is the only tap.\n  // Compact window, auto-start, prompt fills itself, progress bar,\n  // auto-close when the queue drains. Browsers block a page from\n  // opening itself from Discord or force-closing a normal tab, so\n  // resize/close are best-effort with an honest fallback message.\n  document.body.classList.add('auto');\n  try{window.resizeTo(460,620)}catch(e){}\n  setWorker('Auto-starting worker\u2026');\n  startWorker();\n}\nif(CAP.mobile){$('capability').textContent='\ud83d\udcf1 '+phoneVerdict();setStatus('Controls ready \u2014 phone detected, PC needed for generation.','warn')}\nelse setStatus('Controls ready. Check GPU first; no model downloads until Generate.','ok');\nlog('Ready. Controls loaded.','capability',CAP);\n";
