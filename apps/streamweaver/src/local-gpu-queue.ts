@@ -24,6 +24,43 @@ export const LOCAL_GPU_FAIL_PATH = "/api/local-gpu/fail";
 const TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_CLIP_BYTES = Math.floor(19.5 * 1024 * 1024);
 const CLAIM_STALE_MS = 30 * 60_000;
+/** Worker page polls claim every ~5s; seen within this window = online. */
+export const LOCAL_WORKER_ONLINE_MS = 90_000;
+/** Heartbeat writes are throttled so 5s polling doesn't hammer the
+ *  dev-store (Discord messages) — one write per 30s is plenty. */
+const HEARTBEAT_WRITE_MS = 30_000;
+
+export function localWorkerOnline(
+  state: { localWorkerSeenAt?: number } | undefined, nowMs: number = Date.now(),
+): boolean {
+  return Boolean(state?.localWorkerSeenAt)
+    && nowMs - (state!.localWorkerSeenAt as number) <= LOCAL_WORKER_ONLINE_MS;
+}
+
+/**
+ * !vid routing (MT 2026-12-22): private prompt-only !vid goes to MT's
+ * PC browser worker FIRST while its heartbeat is fresh (no ZeroGPU
+ * quota, adult prompts never leave his machine); otherwise HF Space,
+ * with local queue as the fallback when HF quota/Space fails. The
+ * local lane is text-to-video only, so an attached image (!vid image)
+ * and !mimic stay HF, and public never touches MT's PC queue.
+ */
+export type VidRoute = "local-first" | "hf" | "local-queue";
+export function decideVidRoute(input: {
+  scope: "private" | "public";
+  kind: "vid" | "mimic";
+  hasImage: boolean;
+  hasPrompt: boolean;
+  workerOnline: boolean;
+  hfConfigured: boolean;
+}): VidRoute {
+  const localEligible = input.scope === "private" && input.kind === "vid"
+    && !input.hasImage && input.hasPrompt;
+  if (!localEligible) return "hf";
+  if (input.workerOnline) return "local-first";
+  if (!input.hfConfigured) return "local-queue";
+  return "hf";
+}
 
 /** `!local <prompt>` queues browser-GPU video; `!local` alone = link. */
 export function parseLocalCommand(text: string): { prompt: string } | undefined {
@@ -64,13 +101,15 @@ export function localGpuWorkerUrl(baseUrl: string, channelId: string, secret: st
 
 export function enqueueLocalGpuJob(
   jobs: LocalGpuJob[] | undefined,
-  input: { prompt: string; channelId: string; adultMode?: boolean },
+  input: { prompt: string; channelId: string; adultMode?: boolean;
+    source?: LocalGpuJob["source"] },
   nowMs: number = Date.now(),
 ): { jobs: LocalGpuJob[]; job: LocalGpuJob } {
   const job: LocalGpuJob = {
     id: randomUUID(), prompt: input.prompt.slice(0, 2000), status: "queued",
     createdAt: nowMs, channelId: input.channelId,
     ...(input.adultMode ? { adultMode: true } : {}),
+    ...(input.source ? { source: input.source } : {}),
   };
   // Keep queued/claimed plus the newest finished for status honesty.
   const kept = [...(jobs ?? []), job]
@@ -130,10 +169,19 @@ export class LocalGpuQueueWeb {
           .filter((entry) => entry.status === "queued"
             || (entry.status === "claimed" && nowMs - (entry.claimedAt ?? 0) > CLAIM_STALE_MS))
           .sort((a, b) => a.createdAt - b.createdAt)[0];
-        if (!job) return sendJson(response, 200, { job: null });
+        if (!job) {
+          // Heartbeat: this poll IS the worker-online signal !vid
+          // routing reads. Throttled write, never per-poll.
+          if (nowMs - (state.localWorkerSeenAt ?? 0) >= HEARTBEAT_WRITE_MS) {
+            await savePrivateDmStatePatch(store, { localWorkerSeenAt: nowMs }, "private")
+              .catch(() => undefined);
+          }
+          return sendJson(response, 200, { job: null });
+        }
         const jobs = (state.localJobs ?? []).map((entry) =>
           entry.id === job.id ? { ...entry, status: "claimed" as const, claimedAt: nowMs } : entry);
-        await savePrivateDmStatePatch(store, { localJobs: jobs }, "private");
+        await savePrivateDmStatePatch(store,
+          { localJobs: jobs, localWorkerSeenAt: nowMs }, "private");
         console.info(`[local-gpu] job claimed id=${job.id}`);
         return sendJson(response, 200, {
           job: { id: job.id, prompt: job.prompt, adultMode: Boolean(job.adultMode) },

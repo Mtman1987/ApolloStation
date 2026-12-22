@@ -58,6 +58,9 @@ export interface LocalGpuJob {
   claimedAt?: number;
   channelId: string;
   adultMode?: boolean;
+  /** How the job entered the queue: explicit !local, or !vid routed
+   *  local-first / fell back after HF quota or a Space error. */
+  source?: "local" | "vid-local-first" | "vid-hf-fallback";
 }
 
 export interface PrivateDmState {
@@ -67,6 +70,10 @@ export interface PrivateDmState {
    *  Discord rate-limit buckets (MT 2026-12-22 couldn't-load cards). */
   galleryScanAt?: number;
   localJobs?: LocalGpuJob[];
+  /** Last claim-poll from MT's /local-gpu worker page (epoch ms).
+   *  !vid routes local-first only while this heartbeat is fresh, so
+   *  a closed tab never silently swallows a job HF could have run. */
+  localWorkerSeenAt?: number;
   /** !img gallery index (generated images + archived GIFs); see dm-image-gallery.ts. */
   gallery?: import("./dm-image-gallery.js").DmGalleryItem[];
   /** Tombstones: messageIds deleted from the gallery. Union merges
@@ -328,10 +335,15 @@ export function normalizePrivateDmState(value: unknown): PrivateDmState {
         ...(typeof job.claimedAt === "number" ? { claimedAt: job.claimedAt } : {}),
         channelId: job.channelId,
         ...(job.adultMode === true ? { adultMode: true } : {}),
+        ...(job.source === "local" || job.source === "vid-local-first" || job.source === "vid-hf-fallback"
+          ? { source: job.source } : {}),
       });
       if (jobs.length >= 20) break;
     }
     if (jobs.length) state.localJobs = jobs;
+  }
+  if (typeof record.localWorkerSeenAt === "number" && Number.isFinite(record.localWorkerSeenAt)) {
+    state.localWorkerSeenAt = record.localWorkerSeenAt;
   }
   const gifMessageId = id(record.gifMessageId); if (gifMessageId) state.gifMessageId = gifMessageId;
   const gifChannelId = id(record.gifChannelId);

@@ -207,3 +207,66 @@ test("paste restore of CDN URL finds real message via attachment scan (no false 
   saved = normalizePrivateDmState(values.get("discord-dm-assistant:spacemountainlive"));
   assert.equal(saved.gallery[0].messageId, MESSAGE);
 });
+
+import {
+  decideVidRoute, localWorkerOnline, signLocalGpuToken as signLocal2,
+} from "../apps/streamweaver/dist/local-gpu-queue.js";
+import { wanSpaceError, wanSpaceErrorDetail } from "../apps/streamweaver/dist/dm-wan-video.js";
+
+test("!vid routing: local first when worker online, HF otherwise, image/mimic/public stay HF", () => {
+  const base = { scope: "private", kind: "vid", hasImage: false, hasPrompt: true, workerOnline: true, hfConfigured: true };
+  assert.equal(decideVidRoute(base), "local-first");
+  assert.equal(decideVidRoute({ ...base, workerOnline: false }), "hf");
+  assert.equal(decideVidRoute({ ...base, workerOnline: false, hfConfigured: false }), "local-queue");
+  assert.equal(decideVidRoute({ ...base, hasImage: true }), "hf");
+  assert.equal(decideVidRoute({ ...base, kind: "mimic" }), "hf");
+  assert.equal(decideVidRoute({ ...base, scope: "public" }), "hf");
+  assert.equal(localWorkerOnline({ localWorkerSeenAt: Date.now() - 10_000 }), true);
+  assert.equal(localWorkerOnline({ localWorkerSeenAt: Date.now() - 10 * 60_000 }), false);
+  assert.equal(localWorkerOnline(undefined), false);
+});
+
+test("claim poll writes worker heartbeat (throttled)", async () => {
+  const values = new Map();
+  const store = {
+    enabled: true,
+    load: async (key) => values.get(key),
+    save: (key, next) => { values.set(key, next); },
+    saveNow: async (key, next) => { values.set(key, next); },
+  };
+  const web = new LocalGpuQueueWeb({
+    env: { DISCORD_BOT_TOKEN: "bot", BOT_SECRET_KEY: SECRET, DEV_STORE_CHANNEL_ID: CHANNEL },
+    fetchImpl: async () => new Response("{}", { status: 200 }), devStore: store,
+  });
+  const token = signLocal2(CHANNEL, SECRET);
+  const claim = async () => {
+    let status = 0; let text = "";
+    const request = (async function* () {})();
+    request.method = "POST"; request.headers = {};
+    const response = {
+      setHeader() {}, end(chunk) { text = String(chunk ?? ""); },
+      set statusCode(value) { status = value; }, get statusCode() { return status; },
+    };
+    await web.handle(request, response,
+      new URL(`https://x/api/local-gpu/claim?k=${encodeURIComponent(token)}`));
+    return { status, body: JSON.parse(text) };
+  };
+  const first = await claim();
+  assert.equal(first.body.job, null);
+  const seen = normalizePrivateDmState(values.get("discord-dm-assistant:spacemountainlive")).localWorkerSeenAt;
+  assert.ok(seen && Date.now() - seen < 5000, "heartbeat recorded");
+  assert.equal(localWorkerOnline({ localWorkerSeenAt: seen }), true);
+});
+
+test("Space error surfacing extracts real detail, quota classified", () => {
+  assert.equal(wanSpaceErrorDetail('{"detail":"ZeroGPU quota exceeded for today"}'),
+    "ZeroGPU quota exceeded for today");
+  assert.equal(wanSpaceErrorDetail('{"error":{"message":"nested"}}'), '{"message":"nested"}');
+  const quota = wanSpaceError("mtman1212/spacemountain-wan-i2v", '{"detail":"You have exceeded your ZeroGPU runs limit"}');
+  assert.equal(quota.code, "quota");
+  assert.match(quota.message, /exceeded your ZeroGPU/);
+  const crash = wanSpaceError("mtman1212/spacemountain-wan-i2v", "generate_video failed: OutOfMemoryError: CUDA out of memory");
+  assert.equal(crash.code, "space-error");
+  assert.match(crash.message, /OutOfMemoryError/);
+  assert.match(wanSpaceError("a/b", "").message, /no error detail/);
+});

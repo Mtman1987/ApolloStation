@@ -51,6 +51,16 @@ def _fit(image: Image.Image) -> Image.Image:
 
 @spaces.GPU(duration=120)
 def generate_video(image, prompt, duration_seconds=3, seed=42):
+    try:
+        return _generate_video(image, prompt, duration_seconds, seed)
+    except gr.Error:
+        raise
+    except Exception as exc:  # surface real detail to the API client
+        traceback.print_exc()
+        raise gr.Error(f"generate_video failed: {type(exc).__name__}: {exc}") from exc
+
+
+def _generate_video(image, prompt, duration_seconds=3, seed=42):
     print("[spacemountain-i2v] generate_video start", flush=True)
     if image is None:
         raise gr.Error("Upload a starting image first.")
@@ -83,6 +93,16 @@ IMG_MODEL_ID = os.environ.get("ADULT_IMG_MODEL", "SG161222/RealVisXL_V5.0")
 
 @spaces.GPU(duration=90)
 def generate_image(prompt, negative_prompt="", width=832, height=1216, seed=42):
+    try:
+        return _generate_image(prompt, negative_prompt, width, height, seed)
+    except gr.Error:
+        raise
+    except Exception as exc:
+        traceback.print_exc()
+        raise gr.Error(f"generate_image failed: {type(exc).__name__}: {exc}") from exc
+
+
+def _generate_image(prompt, negative_prompt="", width=832, height=1216, seed=42):
     global _IMG_PIPE
     from diffusers import StableDiffusionXLPipeline
 
@@ -139,4 +159,4 @@ with gr.Blocks(title="SpaceMountain Wan I2V (private)") as demo:
     )
 
 if __name__ == "__main__":
-    demo.queue(max_size=4).launch()
+    demo.queue(max_size=4).launch(show_error=True)

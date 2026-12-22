@@ -12,8 +12,8 @@ import type { SpmtClient } from "@spmt/sdk";
 import { resolveProviderIdentity } from "@spmt/sdk/provider-identity";
 import {
   applyGifToEmbed, archiveDmGalleryItem, attachControls, buildPersonaEmbed, buildControlField, chunkEmbedText,
-  dmGalleryUrl, enqueueLocalGpuJob, generateDmImage, generateWanMimic, generateWanVideo,
-  localGpuWorkerUrl, parseImgCommand, parseLocalCommand, parseMimicCommand, parseVidCommand,
+  decideVidRoute, dmGalleryUrl, enqueueLocalGpuJob, generateDmImage, generateWanMimic, generateWanVideo,
+  localGpuWorkerUrl, localWorkerOnline, parseImgCommand, parseLocalCommand, parseMimicCommand, parseVidCommand,
   privateWanSpace, wanQuotaNote, WanVideoError,
   synthesizeDmVoice, deleteDiscordMessage, patchEmbedMessage,
   devStoreRotationPersistence, discordRest, dmFooterLabel, DmLaneRotation,
@@ -924,7 +924,7 @@ export class DiscordDmAdultModeAssistant {
       await this.reply(message, "🤖 **How to use me here (private DM)**\n"
         + "• Just talk — I reply as Athena.\n"
         + "• `!img <description>` — generate an image (saved to your private gallery). `!img` alone — gallery link (browse / set shown GIF / delete).\n"
-        + "• `!vid <description>` — generate a still, then animate it into a real ~4s Wan video. Or attach an image + `!vid <motion>` to animate your image.\n"
+        + "• `!vid <description>` — real Wan video. Your PC worker renders it first while its tab is open (no quota); otherwise HF ZeroGPU, falling back to your local queue if quota is out. Attach an image + `!vid <motion>` to animate your image on HF.\n"
         + "• `!mimic` + attach BOTH an image (who) and a video (the motion) in one message — the image performs that motion.\n"
         + "• `!local <description>` — queue video for YOUR PC GPU (browser worker, no quota). Open the signed link I reply with, press Start DM worker, clip posts back here + gallery.\n"
         + "• Send any video/GIF alone — I convert + save it as your shown GIF (no looking, just saving).\n"
@@ -1128,23 +1128,42 @@ export class DiscordDmAdultModeAssistant {
         + `${workerLink}\n\nThen send \`!local <description>\` here and the clip renders on your GPU (no ZeroGPU quota) and posts back to this DM + gallery. Keep the link private — it is the worker key.`);
       return;
     }
-    const state = await this.loadState().catch(() => undefined);
-    if (!state) {
+    const queuedJob = await this.queueLocalJob(message, prompt, adultMode, "local");
+    if (!queuedJob) {
       await this.reply(message, "🎬 Local GPU queue store isn't available right now, so that job wasn't queued.");
       return;
     }
-    const { jobs, job } = enqueueLocalGpuJob(state.localJobs, {
-      prompt, channelId: message.channelId, adultMode,
-    });
-    this.state = { ...state, localJobs: jobs };
-    const persisted = await this.persistState();
-    const queued = jobs.filter((entry) => entry.status === "queued" || entry.status === "claimed").length;
+    const { persisted, queued } = queuedJob;
     await this.reply(message, persisted
       ? `🎬 Queued for your PC GPU (${queued} in line): ${prompt.slice(0, 300)}\n`
         + `Worker page (keep open on PC, press Start DM worker if it isn't running):\n${workerLink}\n`
         + "The clip posts back here + your gallery when it renders. No quota spent."
       : "🎬 That local job didn't save to the queue store — send it again in a moment.");
-    console.info(`[local-gpu] job queued id=${job.id} adult=${adultMode} persisted=${persisted}`);
+    console.info(`[local-gpu] job queued id=${queuedJob.jobId} adult=${adultMode} persisted=${persisted}`);
+  }
+
+  /** Enqueue one browser-GPU job; returns queue position honesty. */
+  private async queueLocalJob(
+    message: DmMessage, prompt: string, adultMode: boolean,
+    source: "local" | "vid-local-first" | "vid-hf-fallback",
+  ): Promise<{ persisted: boolean; queued: number; ahead: number; jobId: string; workerLink: string } | undefined> {
+    const secret = resolvePrivateDmControlSecret() || this.botToken() || "";
+    if (!secret) return undefined;
+    const state = await this.loadState().catch(() => undefined);
+    if (!state) return undefined;
+    const { jobs, job } = enqueueLocalGpuJob(state.localJobs, {
+      prompt, channelId: message.channelId, adultMode, source,
+    });
+    this.state = { ...state, localJobs: jobs };
+    const persisted = await this.persistState();
+    const active = jobs.filter((entry) => entry.status === "queued" || entry.status === "claimed");
+    return {
+      persisted, queued: active.length,
+      ahead: Math.max(0, active.findIndex((entry) => entry.id === job.id)),
+      jobId: job.id,
+      workerLink: localGpuWorkerUrl(
+        this.options.controlBaseUrl ?? privateDmControlBaseUrl(), message.channelId, secret),
+    };
   }
 
   private async handleImgCommand(message: DmMessage, prompt: string, adultMode: boolean): Promise<void> {
@@ -1287,7 +1306,17 @@ export class DiscordDmAdultModeAssistant {
     const imageAtt = attachments.find((item) => isImageAttachment(item));
     const videoAtt = attachments.find((item) => isVideoAttachment(item) && !isGifAttachment(item));
     const wanEnv = this.options.wanEnv ?? process.env;
-    if (adultMode && !privateWanSpace(command.kind === "vid" ? "i2v" : "animate", wanEnv)) {
+    // !vid routing (MT 2026-12-22): private prompt-only !vid renders
+    // on MT's PC browser worker FIRST while its heartbeat is fresh —
+    // no ZeroGPU quota burned, adult prompts never leave his machine.
+    // Worker offline -> HF Space, and an HF quota/Space failure falls
+    // back into the local queue (below) instead of a dead end. The
+    // local lane is text-to-video only: attached-image !vid and
+    // !mimic stay HF, and public never touches MT's PC queue.
+    const localEligible = command.kind === "vid" && Boolean(command.prompt)
+      && !imageAtt && !this.isPublic();
+    if (adultMode && !localEligible
+        && !privateWanSpace(command.kind === "vid" ? "i2v" : "animate", wanEnv)) {
       await this.reply(message,
         "🎬 Adult Mode video needs your own private Hugging Face Space 🔞 — community Spaces must never see adult prompts, and yours isn't wired yet. "
         + "Turn Adult Mode off for video; adult !img still runs on AI Horde.");
@@ -1305,7 +1334,37 @@ export class DiscordDmAdultModeAssistant {
         + `I got ${imageAtt ? "the image but no video" : videoAtt ? "the video but no image" : "neither"} — resend with both attached.`);
       return;
     }
-    if (!((wanEnv).HF_TOKEN ?? "").trim()) {
+    const hfConfigured = Boolean(((wanEnv).HF_TOKEN ?? "").trim());
+    if (localEligible) {
+      const state = await this.loadState().catch(() => undefined);
+      const route = decideVidRoute({
+        scope: "private", kind: "vid", hasImage: false, hasPrompt: true,
+        workerOnline: localWorkerOnline(state), hfConfigured,
+      });
+      if (route !== "hf") {
+        const queuedJob = await this.queueLocalJob(
+          message, command.prompt, adultMode, "vid-local-first");
+        if (queuedJob?.persisted) {
+          await this.reply(message, route === "local-first"
+            ? `🎬 Rendering on your PC GPU (${queuedJob.ahead === 0 ? "next up" : `${queuedJob.ahead} ahead of it`}): ${command.prompt.slice(0, 300)}\n`
+              + "Your browser worker is online, so !vid went local first — no ZeroGPU quota spent. "
+              + "The clip posts back here + your gallery when it renders. Keep the worker tab open."
+            : `🎬 Queued for your PC GPU (${queuedJob.ahead === 0 ? "next up" : `${queuedJob.ahead} ahead of it`}): ${command.prompt.slice(0, 300)}\n`
+              + "The HF lane isn't configured on this node, so this is waiting on your browser worker instead of failing. "
+              + `Open it on your PC and press Start DM worker:\n${queuedJob.workerLink}`);
+          console.info(`[local-gpu] !vid routed ${route} id=${queuedJob.jobId} adult=${adultMode}`);
+          return;
+        }
+        if (!hfConfigured) {
+          await this.reply(message,
+            "🎬 Neither lane could take that: HF_TOKEN is missing on this node and the local queue store didn't save. "
+            + "Send `!local` for the worker link, then try again.");
+          return;
+        }
+        // Local queue unavailable but HF is: fall through honestly.
+      }
+    }
+    if (!hfConfigured) {
       await this.reply(message,
         "🎬 The Wan video lane isn't sealed yet — HF_TOKEN is missing on this node, so no clip was generated and no quota spent. "
         + "Once MT seals the free Hugging Face token, !vid/!mimic light up.");
@@ -1332,6 +1391,11 @@ export class DiscordDmAdultModeAssistant {
           + `${command.prompt ? ` (${command.prompt.slice(0, 160)})` : ""}. `
         : "🎭 On it — Wan 2.2 Animate is putting your image through that motion. ")
       + "This runs on a free Hugging Face ZeroGPU Space and takes a few minutes; I'll post the clip + gallery link here when it lands. "
+      + (localEligible
+        ? "Your PC worker page hasn't checked in recently, so this went to HF — if quota is out, it falls back into your local queue automatically. "
+        : command.kind === "vid" && image && !this.isPublic()
+          ? "Attached-image animation stays on HF (your PC lane is text-to-video). "
+          : "")
       + wanQuotaNote(priority),
       command.kind === "vid" ? "wan2.2-i2v · hf-zerogpu" : "wan2.2-animate · hf-zerogpu")
       .catch((error) => {
@@ -1339,6 +1403,24 @@ export class DiscordDmAdultModeAssistant {
       });
     const task = this.finishWanCommand(message, command, image, drivingVideo, adultMode).catch(async (error) => {
       console.error("[discord-dm] wan generation failed:", error instanceof Error ? error.message : "unknown error");
+      // HF quota out / Space error on a private prompt-only !vid is
+      // not a dead end: surface the real Space error, then queue the
+      // same prompt on MT's PC GPU (honest queue + worker link).
+      if (localEligible && error instanceof WanVideoError
+          && ["quota", "space-error", "timeout", "not-configured"].includes(error.code)) {
+        const queuedJob = await this.queueLocalJob(
+          message, command.prompt, adultMode, "vid-hf-fallback").catch(() => undefined);
+        if (queuedJob?.persisted) {
+          await this.reply(message,
+            `🎬 HF lane: ${error.message}.\n`
+            + `Fell back to your PC GPU — queued (${queuedJob.ahead === 0 ? "next up" : `${queuedJob.ahead} ahead of it`}): ${command.prompt.slice(0, 300)}\n`
+            + `It renders when your browser worker is running (open + Start DM worker if needed):\n${queuedJob.workerLink}\n`
+            + "Clip posts back here + gallery. No quota spent on the local lane.")
+            .catch(() => undefined);
+          console.info(`[local-gpu] !vid HF fallback queued id=${queuedJob.jobId} code=${error.code}`);
+          return;
+        }
+      }
       if (error instanceof WanVideoError) {
         // Honest quota/gate/space note — no "send it again" retry push
         // against an exhausted free tier.
