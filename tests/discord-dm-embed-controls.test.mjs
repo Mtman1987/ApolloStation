@@ -55,6 +55,9 @@ test("control field is an emoji masked-link strip with no components", () => {
     messageId: MESSAGE, gifEnabled: true, secret: SECRET, nowMs: 1_000,
   });
   assert.match(on.value, /^\[🚫\]/);
+  assert.match(field.value, /\[🔒\]\([^)]+&a=a\)/);
+  const adult = buildControlField({ baseUrl: "https://apollo-node-2.hostless.app", channelId: CHANNEL, messageId: MESSAGE, gifEnabled: false, adultMode: true, secret: SECRET, nowMs: 1_000 });
+  assert.match(adult.value, /\[🔞\]\([^)]+&a=a\)/);
   const embed = buildAthenaEmbed("hello");
   assert.equal(embed.footer.text, "Athena");
   assert.ok(!("components" in embed));
