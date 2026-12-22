@@ -270,3 +270,18 @@ test("Space error surfacing extracts real detail, quota classified", () => {
   assert.match(crash.message, /OutOfMemoryError/);
   assert.match(wanSpaceError("a/b", "").message, /no error detail/);
 });
+
+import { synthesizeDmVoice } from "../apps/streamweaver/dist/dm-voice.js";
+test("TTS failure surfaces Cloudflare detail, success returns ogg clip", async () => {
+  const env = { CLOUDFLARE_ACCOUNT_ID: "a".repeat(32), CLOUDFLARE_API_TOKEN: "t" };
+  const failing = async () => new Response(
+    JSON.stringify({ errors: [{ message: "daily neuron limit exceeded" }] }), { status: 429 });
+  await assert.rejects(
+    synthesizeDmVoice("hello there", { env, fetchImpl: failing }),
+    /HTTP 429: daily neuron limit exceeded/);
+  const ogg = Buffer.concat([Buffer.from("OggS"), Buffer.alloc(200, 1)]);
+  const ok = async () => new Response(ogg, { status: 200 });
+  const clip = await synthesizeDmVoice("hello there", { env, fetchImpl: ok });
+  assert.equal(clip.contentType, "audio/ogg");
+  assert.match(clip.provider, /aura-2-en\/athena/);
+});

@@ -54,7 +54,18 @@ async function auraAttempt(
       redirect: "error",
       signal: AbortSignal.timeout(60_000),
     });
-  if (!response.ok) throw new Error(`cloudflare ${model} HTTP ${response.status}`);
+  if (!response.ok) {
+    // Surface Cloudflare's real detail (quota/model/speaker), not just
+    // the status — silent generic TTS failure is undebuggable.
+    const body = await response.text().catch(() => "");
+    let detail = "";
+    try {
+      const parsed = JSON.parse(body) as { errors?: Array<{ message?: unknown }> };
+      detail = (parsed.errors ?? []).map((e) => String(e.message ?? "")).filter(Boolean).join("; ");
+    } catch { detail = body; }
+    detail = detail.replace(/[\u0000-\u001f`<>]/g, " ").replace(/\s+/g, " ").trim().slice(0, 200);
+    throw new Error(`cloudflare ${model} HTTP ${response.status}${detail ? `: ${detail}` : ""}`);
+  }
   const bytes = Buffer.from(await response.arrayBuffer());
   if (bytes.length < 100) throw new Error(`cloudflare ${model} returned empty audio`);
   // Trust bytes, not labels: OggS magic = Ogg container.
