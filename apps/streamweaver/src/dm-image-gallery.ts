@@ -184,48 +184,120 @@ async function pollinationsImage(prompt: string, fetchImpl: typeof fetch): Promi
   return { bytes, contentType: sniffImageType(bytes, response.headers.get("content-type")), provider: "pollinations/flux" };
 }
 
-async function aiHordeImage(prompt: string, adultMode: boolean, env: NodeJS.ProcessEnv, fetchImpl: typeof fetch): Promise<DmGeneratedImage> {
-  const apiKey = (env.AI_HORDE_API_KEY ?? "").trim() || "0000000000";
-  const headers = { "content-type": "application/json", apikey: apiKey, "Client-Agent": "SpaceMountain:1.0:spacemountain.live" };
+// NSFW-capable image models with live workers (checked 2026-12-21);
+// adult requests naming them land on workers that actually accept nsfw.
+const HORDE_ADULT_MODELS = [
+  "WAI-NSFW-illustrious-SDXL", "AbsoluteReality", "Deliberate",
+  "ICBINP - I Can't Believe It's Not Photography", "AbyssOrangeMix-AfterDark",
+];
+
+async function aiHordeImageAttempt(
+  prompt: string, adultMode: boolean, headers: Record<string, string>,
+  fetchImpl: typeof fetch,
+  rung: { size: number; steps: number; models: string[]; budgetMs: number },
+): Promise<DmGeneratedImage> {
   const submit = await fetchImpl("https://aihorde.net/api/v2/generate/async", {
     method: "POST",
     headers,
     body: JSON.stringify({
       prompt: prompt.slice(0, 1000),
-      params: { width: 768, height: 768, steps: 25, n: 1 },
+      params: {
+        width: rung.size, height: rung.size, steps: rung.steps, n: 1,
+        cfg_scale: 7, sampler_name: "k_euler_a",
+        seed: String(Math.floor(Math.random() * 2_000_000_000)),
+      },
+      ...(rung.models.length ? { models: rung.models } : {}),
       nsfw: adultMode,
       censor_nsfw: !adultMode,
       trusted_workers: false,
+      slow_workers: true,
+      allow_downgrade: true,
+      replacement_filter: true,
+      r2: true,
+      shared: false,
     }),
     signal: AbortSignal.timeout(30_000),
   });
-  if (!submit.ok) throw new Error(`ai-horde HTTP ${submit.status}`);
+  if (!submit.ok) {
+    const detail = await submit.text().catch(() => "");
+    let message = detail.slice(0, 200);
+    try { message = String((JSON.parse(detail) as { message?: string }).message ?? message); } catch { /* keep raw */ }
+    throw new Error(`ai-horde HTTP ${submit.status}${message ? `: ${message}` : ""}`);
+  }
   const submitted = await submit.json() as { id?: string };
   if (!submitted.id) throw new Error("ai-horde returned no job id");
-  const deadline = Date.now() + 300_000;
-  while (Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 5_000));
-    const check = await fetchImpl(`https://aihorde.net/api/v2/generate/status/${submitted.id}`, {
-      headers, signal: AbortSignal.timeout(30_000),
-    });
-    if (!check.ok) continue;
-    const status = await check.json() as { done?: boolean; faulted?: boolean; generations?: Array<{ img?: string; model?: string; censored?: boolean }> };
-    if (status.faulted) throw new Error("ai-horde job faulted");
-    if (!status.done) continue;
-    const generation = status.generations?.[0];
-    if (!generation?.img || generation.censored) throw new Error("ai-horde returned no usable image");
-    const provider = `ai-horde${generation.model ? `/${generation.model}` : ""}`;
-    if (generation.img.startsWith("https://")) {
-      const response = await fetchImpl(generation.img, { signal: AbortSignal.timeout(60_000) });
-      if (!response.ok) throw new Error(`ai-horde image fetch HTTP ${response.status}`);
-      const bytes = await boundedBytes(response);
-      return { bytes, contentType: sniffImageType(bytes, response.headers.get("content-type")), provider };
+  const cancel = () => fetchImpl(`https://aihorde.net/api/v2/generate/status/${submitted.id}`, {
+    method: "DELETE", headers, signal: AbortSignal.timeout(15_000),
+  }).catch(() => undefined);
+  const deadline = Date.now() + rung.budgetMs;
+  try {
+    let firstPoll = true;
+    while (Date.now() < deadline) {
+      if (!firstPoll) await new Promise((resolve) => setTimeout(resolve, 4_000));
+      firstPoll = false;
+      // Light /check poll; /status (full generations) only once done.
+      const check = await fetchImpl(`https://aihorde.net/api/v2/generate/check/${submitted.id}`, {
+        headers, signal: AbortSignal.timeout(30_000),
+      });
+      if (!check.ok) continue;
+      const state = await check.json() as {
+        done?: boolean; faulted?: boolean; is_possible?: boolean;
+        wait_time?: number; processing?: number; queue_position?: number;
+      };
+      if (state.faulted) throw new Error("ai-horde job faulted");
+      if (state.is_possible === false) throw new Error("ai-horde: no worker can fulfill this request");
+      if (!state.done) {
+        // Queue estimate beyond this rung's budget: bail to a cheaper rung
+        // instead of burning the whole timeout in line.
+        const remainingSec = (deadline - Date.now()) / 1000;
+        if ((state.processing ?? 0) === 0 && (state.wait_time ?? 0) > remainingSec + 30) {
+          throw new Error(`ai-horde queue too long (wait ~${state.wait_time}s, position ${state.queue_position ?? "?"})`);
+        }
+        continue;
+      }
+      const statusRes = await fetchImpl(`https://aihorde.net/api/v2/generate/status/${submitted.id}`, {
+        headers, signal: AbortSignal.timeout(30_000),
+      });
+      if (!statusRes.ok) throw new Error(`ai-horde status HTTP ${statusRes.status}`);
+      const status = await statusRes.json() as { generations?: Array<{ img?: string; model?: string; censored?: boolean }> };
+      const generation = status.generations?.find((g) => g.img && !g.censored);
+      if (!generation?.img) throw new Error("ai-horde returned no usable image (censored or empty)");
+      const provider = `ai-horde${generation.model ? `/${generation.model}` : ""}`;
+      if (generation.img.startsWith("https://")) {
+        const response = await fetchImpl(generation.img, { signal: AbortSignal.timeout(60_000) });
+        if (!response.ok) throw new Error(`ai-horde image fetch HTTP ${response.status}`);
+        const bytes = await boundedBytes(response);
+        return { bytes, contentType: sniffImageType(bytes, response.headers.get("content-type")), provider };
+      }
+      const bytes = Buffer.from(generation.img, "base64");
+      if (bytes.length < 100 || bytes.length > MAX_IMAGE_BYTES) throw new Error("ai-horde image size invalid");
+      return { bytes, contentType: sniffImageType(bytes), provider };
     }
-    const bytes = Buffer.from(generation.img, "base64");
-    if (bytes.length < 100 || bytes.length > MAX_IMAGE_BYTES) throw new Error("ai-horde image size invalid");
-    return { bytes, contentType: sniffImageType(bytes), provider };
+    throw new Error("ai-horde timed out (volunteer queue)");
+  } catch (error) {
+    await cancel();
+    throw error;
   }
-  throw new Error("ai-horde timed out (volunteer queue)");
+}
+
+async function aiHordeImage(prompt: string, adultMode: boolean, env: NodeJS.ProcessEnv, fetchImpl: typeof fetch): Promise<DmGeneratedImage> {
+  const apiKey = (env.AI_HORDE_API_KEY ?? "").trim() || "0000000000";
+  const headers = { "content-type": "application/json", apikey: apiKey, "Client-Agent": "SpaceMountain:1.0:spacemountain.live" };
+  // Adult lane retries cheaper/smaller rungs instead of failing once at
+  // 768px/25 steps in a long NSFW queue (MT 2026-12-21). Still Horde-only.
+  const rungs = adultMode
+    ? [
+        { size: 768, steps: 24, models: HORDE_ADULT_MODELS, budgetMs: 150_000 },
+        { size: 640, steps: 18, models: HORDE_ADULT_MODELS, budgetMs: 120_000 },
+        { size: 512, steps: 14, models: [] as string[], budgetMs: 120_000 },
+      ]
+    : [{ size: 768, steps: 25, models: [] as string[], budgetMs: 300_000 }];
+  const failures: string[] = [];
+  for (const rung of rungs) {
+    try { return await aiHordeImageAttempt(prompt, adultMode, headers, fetchImpl, rung); }
+    catch (error) { failures.push(error instanceof Error ? error.message : "unknown error"); }
+  }
+  throw new Error(`ai-horde failed after ${rungs.length} attempt${rungs.length === 1 ? "" : "s"}: ${failures.join("; ").slice(0, 500)}`);
 }
 
 /**
