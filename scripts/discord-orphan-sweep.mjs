@@ -9,13 +9,25 @@
  *
  * Safety shape:
  * - DRY RUN IS THE DEFAULT. Nothing is deleted unless mode=delete
- *   AND the exact confirmation phrase is supplied.
- * - Delete mode only ever deletes the two categories that are
- *   supposed to self-delete anyway: Athena/Stella persona embeds
- *   with no attachment, and our voice notes. Gallery/media posts
- *   (anything with a non-voice attachment), pinned messages, human
- *   messages, other bots, and other webhooks are counted in the
- *   dry-run report but never deleted by this tool.
+ *   AND the exact confirmation phrase for the chosen scope is
+ *   supplied.
+ * - Scope "safe" (default) only ever deletes the two categories
+ *   that are supposed to self-delete anyway: Athena/Stella persona
+ *   embeds with no attachment, and our voice notes.
+ * - Scope "all-bot" (MT, 2026-12-22: "delete anything sent by the
+ *   bot spmt") widens that to every guild message authored by the
+ *   SPMT bot itself or by an Athena/Stella/SPMT persona webhook,
+ *   including old go-live announcements, calendars, and plain bot
+ *   texts. Even in all-bot scope this tool never deletes pinned
+ *   messages, messages younger than the self-clean grace window,
+ *   or messages carrying a non-voice attachment, because bot media
+ *   posts are gallery storage and deleting them would break the
+ *   gallery items that point at their CDN URLs. Those exclusions
+ *   are counted in the report so MT can decide on them separately.
+ * - Guild channels and threads only. DMs are never scanned: they
+ *   hold conversation history, the dev-store, and gallery records.
+ * - Human messages, other bots, and other webhooks (allied/relay
+ *   traffic) are counted in the dry-run report but never deleted.
  * - The same bot token serves production, so pacing is deliberately
  *   conservative: ~10 requests/second while scanning, bulk-delete
  *   batches for messages under 14 days, and one delete every
@@ -29,6 +41,10 @@
 import fs from "node:fs";
 
 export const CONFIRM_PHRASE = "DELETE SAFE ORPHANS";
+export const CONFIRM_PHRASE_ALL_BOT = "DELETE ALL SPMT BOT MESSAGES";
+export const SCOPES = new Set(["safe", "all-bot"]);
+export const confirmPhraseForScope = (scope) =>
+  scope === "all-bot" ? CONFIRM_PHRASE_ALL_BOT : CONFIRM_PHRASE;
 export const SELF_CLEAN_GRACE_MS = 12 * 60_000; // 10m window + 2m grace
 export const BULK_DELETE_MAX_AGE_MS = 14 * 24 * 3600_000;
 
@@ -38,10 +54,9 @@ const THREAD_PARENT_TYPES = new Set([0, 5, 15, 16]); // text, announcement, foru
 
 export function classifyMessage(raw, { botId, cutoffMs, nowMs }) {
   const at = typeof raw?.timestamp === "string" ? Date.parse(raw.timestamp) : NaN;
-  if (!raw?.id || !Number.isFinite(at)) return { category: "unreadable", at };
-  if (at < cutoffMs) return { category: "before-cutoff", at };
-  if (at > nowMs - SELF_CLEAN_GRACE_MS) return { category: "too-fresh", at };
-
+  if (!raw?.id || !Number.isFinite(at)) {
+    return { category: "unreadable", at, source: "unknown", pinned: false, mediaAttachment: false };
+  }
   const author = raw.author ?? {};
   const attachments = Array.isArray(raw.attachments) ? raw.attachments : [];
   const embeds = Array.isArray(raw.embeds) ? raw.embeds : [];
@@ -49,28 +64,65 @@ export function classifyMessage(raw, { botId, cutoffMs, nowMs }) {
   const isWebhook = Boolean(raw.webhook_id);
   const personaName = /^(Athena|Stella|SPMT)\b/i.test(author.username ?? "");
   const oursPersona = isBotAuthor || (isWebhook && personaName);
+  const source = isBotAuthor
+    ? "bot"
+    : isWebhook && personaName
+      ? "persona-webhook"
+      : isWebhook
+        ? "webhook"
+        : author.bot === true
+          ? "other-bot"
+          : "human";
+  const pinned = raw.pinned === true;
+  // A non-voice attachment on one of our posts is gallery/media
+  // storage, not an orphan; all-bot scope still keeps those.
+  const mediaAttachment = attachments.some((item) =>
+    !/^voice-(message|reply)\./.test(item?.filename ?? ""));
+  const base = { at, source, pinned, mediaAttachment };
+
+  if (at < cutoffMs) return { category: "before-cutoff", ...base };
+  if (at > nowMs - SELF_CLEAN_GRACE_MS) return { category: "too-fresh", ...base };
 
   const personaEmbed = attachments.length === 0 && embeds.some((embed) =>
     /^(Athena|Stella)\b/.test(embed?.author?.name ?? ""));
   const voiceNote = attachments.length > 0 && attachments.every((item) =>
     /^voice-(message|reply)\./.test(item?.filename ?? ""));
 
-  if (oursPersona && raw.pinned !== true && personaEmbed) {
-    return { category: "safe-persona-embed", at };
+  if (oursPersona && !pinned && personaEmbed) {
+    return { category: "safe-persona-embed", ...base };
   }
-  if (oursPersona && raw.pinned !== true && voiceNote) {
-    return { category: "safe-voice-note", at };
+  if (oursPersona && !pinned && voiceNote) {
+    return { category: "safe-voice-note", ...base };
   }
-  if (isBotAuthor || (isWebhook && personaName)) {
-    return { category: raw.pinned === true ? "bot-pinned" : "bot-other", at };
+  if (oursPersona) {
+    return { category: pinned ? "bot-pinned" : "bot-other", ...base };
   }
-  if (isWebhook) return { category: "webhook-other", at };
-  if (author.bot === true) return { category: "other-bot", at };
-  return { category: "human", at };
+  if (isWebhook) return { category: "webhook-other", ...base };
+  if (author.bot === true) return { category: "other-bot", ...base };
+  return { category: "human", ...base };
 }
 
 export const isSafeCategory = (category) =>
   category === "safe-persona-embed" || category === "safe-voice-note";
+
+export const isOurs = (classification) =>
+  classification?.source === "bot" || classification?.source === "persona-webhook";
+
+/**
+ * Whether a classified message may be deleted in the given scope.
+ * Pinned, too-fresh, before-cutoff, and non-voice media attachments
+ * are kept in every scope; see the header for why.
+ */
+export function isDeletable(classification, scope = "safe") {
+  if (!classification || classification.pinned) return false;
+  if (classification.category === "too-fresh" ||
+      classification.category === "before-cutoff" ||
+      classification.category === "unreadable") return false;
+  if (scope === "all-bot") {
+    return isOurs(classification) && !classification.mediaAttachment;
+  }
+  return isSafeCategory(classification.category);
+}
 
 /**
  * Duration estimate from a dry-run count. Scan pages are 100
@@ -166,7 +218,7 @@ export class DiscordClient {
   }
 }
 
-export async function scanChannel(client, channel, { botId, cutoffMs, nowMs, deadlineMs }) {
+export async function scanChannel(client, channel, { botId, cutoffMs, nowMs, deadlineMs, scope = "safe" }) {
   const stats = {
     channelId: channel.id,
     name: channel.name ?? channel.id,
@@ -175,7 +227,11 @@ export async function scanChannel(client, channel, { botId, cutoffMs, nowMs, dea
     pages: 0,
     scanned: 0,
     categories: {},
+    // Deletable in the chosen scope (named "safe" for report compat).
     safe: [],
+    // Our own messages this tool keeps even in all-bot scope.
+    excludedOurs: { pinned: 0, mediaAttachment: 0, tooFresh: 0 },
+    oursBySource: { bot: 0, "persona-webhook": 0 },
     samples: [],
     error: null,
     complete: false,
@@ -196,7 +252,8 @@ export async function scanChannel(client, channel, { botId, cutoffMs, nowMs, dea
     if (batch.length === 0) { stats.complete = true; return stats; }
     let reachedCutoff = false;
     for (const raw of batch) {
-      const { category, at } = classifyMessage(raw, { botId, cutoffMs, nowMs });
+      const classification = classifyMessage(raw, { botId, cutoffMs, nowMs });
+      const { category, at } = classification;
       if (category === "before-cutoff") { reachedCutoff = true; continue; }
       stats.scanned++;
       stats.categories[category] = (stats.categories[category] ?? 0) + 1;
@@ -204,13 +261,26 @@ export async function scanChannel(client, channel, { botId, cutoffMs, nowMs, dea
         stats.oldestAt = stats.oldestAt === null ? at : Math.min(stats.oldestAt, at);
         stats.newestAt = stats.newestAt === null ? at : Math.max(stats.newestAt, at);
       }
-      if (isSafeCategory(category)) {
-        stats.safe.push({ channelId: channel.id, messageId: raw.id, at, category });
+      if (isOurs(classification)) {
+        stats.oursBySource[classification.source]++;
+        if (classification.pinned) stats.excludedOurs.pinned++;
+        else if (category === "too-fresh") stats.excludedOurs.tooFresh++;
+        else if (classification.mediaAttachment) stats.excludedOurs.mediaAttachment++;
       }
-      if (category !== "human" && stats.samples.length < 3) {
+      if (isDeletable(classification, scope)) {
+        stats.safe.push({
+          channelId: channel.id, messageId: raw.id, at, category,
+          source: classification.source,
+        });
+      }
+      // Sample our own messages more deeply so a dry run shows what
+      // all-bot scope would actually remove, channel by channel.
+      const sampleCap = isOurs(classification) ? 10 : 3;
+      if (category !== "human" && stats.samples.length < sampleCap) {
         const embed = Array.isArray(raw.embeds) ? raw.embeds[0] : undefined;
         stats.samples.push({
           category,
+          source: classification.source,
           at: new Date(at).toISOString(),
           embedAuthor: String(embed?.author?.name ?? "").slice(0, 60) || null,
           embedTitle: String(embed?.title ?? "").slice(0, 80) || null,
@@ -333,11 +403,16 @@ async function main() {
   const guildId = argValue("guild", process.env.SWEEP_GUILD_ID ?? "");
   const months = Math.max(0.1, Number(argValue("months", process.env.SWEEP_MONTHS ?? "6")) || 6);
   const mode = argValue("mode", process.env.SWEEP_MODE ?? "dry-run");
+  const scope = argValue("scope", process.env.SWEEP_SCOPE ?? "safe");
   const confirm = process.env.SWEEP_CONFIRM ?? "";
   const maxMinutes = Math.max(5, Number(process.env.SWEEP_MAX_MINUTES ?? "330") || 330);
   const maxDeletes = Math.max(0, Number(process.env.SWEEP_MAX_DELETES ?? "100000") || 100000);
-  if (mode === "delete" && confirm !== CONFIRM_PHRASE) {
-    console.error(`delete mode requires SWEEP_CONFIRM="${CONFIRM_PHRASE}"`);
+  if (!SCOPES.has(scope)) {
+    console.error(`unknown scope "${scope}" (expected safe or all-bot)`);
+    process.exit(1);
+  }
+  if (mode === "delete" && confirm !== confirmPhraseForScope(scope)) {
+    console.error(`delete mode scope=${scope} requires SWEEP_CONFIRM="${confirmPhraseForScope(scope)}"`);
     process.exit(1);
   }
   const nowMs = Date.now();
@@ -360,7 +435,7 @@ async function main() {
     process.exit(1);
   }
   const guildName = guildList.find((g) => g.id === targetGuild)?.name ?? targetGuild;
-  console.log(`sweep guild=${guildName} months=${months} mode=${mode} cutoff=${new Date(cutoffMs).toISOString()}`);
+  console.log(`sweep guild=${guildName} months=${months} mode=${mode} scope=${scope} cutoff=${new Date(cutoffMs).toISOString()}`);
 
   const channels = await listGuildChannels(client, targetGuild, cutoffMs, deadlineMs);
   console.log(`message channels+threads=${channels.length}`);
@@ -370,18 +445,23 @@ async function main() {
   const workers = Array.from({ length: 4 }, async () => {
     while (cursor < channels.length) {
       const channel = channels[cursor++];
-      const stats = await scanChannel(client, channel, { botId, cutoffMs, nowMs, deadlineMs });
+      const stats = await scanChannel(client, channel, { botId, cutoffMs, nowMs, deadlineMs, scope });
       results.push(stats);
       const safeCount = stats.safe.length;
       console.log(
         `#${stats.name} type=${stats.type} pages=${stats.pages} scanned=${stats.scanned} ` +
-        `safe=${safeCount} bot-other=${stats.categories["bot-other"] ?? 0} ` +
+        `deletable=${safeCount} bot-other=${stats.categories["bot-other"] ?? 0} ` +
+        `excludedOurs=${JSON.stringify(stats.excludedOurs)} ` +
         `${stats.complete ? "complete" : `INCOMPLETE ${stats.error ?? ""}`}`);
     }
   });
   await Promise.all(workers);
 
-  const totals = { scanned: 0, pages: 0, categories: {} };
+  const totals = {
+    scanned: 0, pages: 0, categories: {},
+    excludedOurs: { pinned: 0, mediaAttachment: 0, tooFresh: 0 },
+    oursBySource: { bot: 0, "persona-webhook": 0 },
+  };
   const safe = [];
   for (const stats of results) {
     totals.scanned += stats.scanned;
@@ -390,7 +470,24 @@ async function main() {
     for (const [category, count] of Object.entries(stats.categories)) {
       totals.categories[category] = (totals.categories[category] ?? 0) + count;
     }
+    for (const key of Object.keys(totals.excludedOurs)) {
+      totals.excludedOurs[key] += stats.excludedOurs?.[key] ?? 0;
+    }
+    for (const key of Object.keys(totals.oursBySource)) {
+      totals.oursBySource[key] += stats.oursBySource?.[key] ?? 0;
+    }
   }
+  const sixMonthsMs = 6 * 30.44 * 24 * 3600_000;
+  const ageBuckets = {
+    under14d: safe.filter((item) => item.at > nowMs - BULK_DELETE_MAX_AGE_MS).length,
+    fourteenDaysTo6mo: safe.filter((item) =>
+      item.at <= nowMs - BULK_DELETE_MAX_AGE_MS && item.at > nowMs - sixMonthsMs).length,
+    over6mo: safe.filter((item) => item.at <= nowMs - sixMonthsMs).length,
+  };
+  const deletableBySource = {
+    bot: safe.filter((item) => item.source === "bot").length,
+    "persona-webhook": safe.filter((item) => item.source === "persona-webhook").length,
+  };
   const bulkCutoff = nowMs - BULK_DELETE_MAX_AGE_MS + 3600_000;
   const safeRecent = safe.filter((item) => item.at > bulkCutoff).length;
   const safeOld = safe.length - safeRecent;
@@ -405,7 +502,9 @@ async function main() {
   console.log(`channels=${results.length} complete=${results.length - incomplete.length} incomplete=${incomplete.length}`);
   console.log(`scanned=${totals.scanned} pages=${totals.pages} requests=${client.requests} rateLimited=${client.rateLimited}`);
   console.log(`categories=${JSON.stringify(totals.categories)}`);
-  console.log(`safe orphans=${safe.length} (recent bulk-eligible=${safeRecent}, older single-delete=${safeOld})`);
+  console.log(`oursBySource=${JSON.stringify(totals.oursBySource)} deletableBySource=${JSON.stringify(deletableBySource)}`);
+  console.log(`excludedOurs=${JSON.stringify(totals.excludedOurs)} ageBuckets=${JSON.stringify(ageBuckets)}`);
+  console.log(`deletable scope=${scope} count=${safe.length} (recent bulk-eligible=${safeRecent}, older single-delete=${safeOld})`);
   console.log(
     `estimated delete time=${formatDuration(estimate.deleteSeconds.fast)}-${formatDuration(estimate.deleteSeconds.slow)} ` +
     `(scan itself at this size=${formatDuration(estimate.scanSeconds.fast)}-${formatDuration(estimate.scanSeconds.slow)})`);
@@ -416,7 +515,7 @@ async function main() {
       console.error("scan incomplete; refusing to delete from a partial count");
       process.exitCode = 2;
     } else {
-      console.log(`deleting up to ${Math.min(maxDeletes, safe.length)} safe orphans...`);
+      console.log(`deleting up to ${Math.min(maxDeletes, safe.length)} messages scope=${scope}...`);
       deletion = await deleteSafe(client, safe, { nowMs, maxDeletes, deadlineMs });
       console.log(`deleted=${deletion.deleted} failed=${deletion.failed} bulkBatches=${deletion.bulkBatches} incomplete=${deletion.incomplete}`);
     }
@@ -428,6 +527,7 @@ async function main() {
     guildName,
     months,
     mode,
+    scope,
     cutoff: new Date(cutoffMs).toISOString(),
     channels: results.map(({ safe: _safe, ...rest }) => ({
       ...rest,
@@ -437,6 +537,8 @@ async function main() {
     })),
     totals,
     safe: { total: safe.length, recent: safeRecent, old: safeOld, bulkBatches },
+    deletableBySource,
+    ageBuckets,
     estimateSeconds: estimate,
     requests: client.requests,
     rateLimited: client.rateLimited,
@@ -446,11 +548,14 @@ async function main() {
   const summary = [
     `## Discord orphan sweep (${mode})`,
     ``,
-    `- Guild: ${guildName} (${targetGuild}), lookback ${months} months`,
+    `- Guild: ${guildName} (${targetGuild}), lookback ${months} months, scope ${scope}`,
     `- Channels/threads scanned: ${results.length} (${incomplete.length} incomplete)`,
     `- Messages scanned: ${totals.scanned} in ${totals.pages} pages`,
     `- Categories: ${JSON.stringify(totals.categories)}`,
-    `- Safe orphans: **${safe.length}** (recent ${safeRecent}, older ${safeOld})`,
+    `- Ours by source: ${JSON.stringify(totals.oursBySource)}; deletable by source: ${JSON.stringify(deletableBySource)}`,
+    `- Kept even in all-bot scope: ${JSON.stringify(totals.excludedOurs)} (pinned / media attachment / too fresh)`,
+    `- Deletable age buckets: ${JSON.stringify(ageBuckets)}`,
+    `- Deletable (${scope}): **${safe.length}** (recent ${safeRecent}, older ${safeOld})`,
     `- Estimated delete time: ${formatDuration(estimate.deleteSeconds.fast)}-${formatDuration(estimate.deleteSeconds.slow)}`,
     deletion ? `- Deleted: ${deletion.deleted}, failed: ${deletion.failed}` : `- Nothing deleted (dry run or refused).`,
     ``,

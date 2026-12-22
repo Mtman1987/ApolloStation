@@ -1,20 +1,29 @@
 name: Discord orphan sweep (one-off, dry-run first)
 
-# MT 2026-12-22: full-server sweep for redeploy-orphaned Athena/Stella
-# embeds + voice notes, months deep. Dry-run counts first and deletes
-# nothing. Delete mode removes ONLY the safe categories (persona
-# embeds with no attachment, voice notes; never pinned, never gallery
-# media, never humans/other bots/other webhooks) and requires typing
-# the confirmation phrase. Report lands in the run summary + artifact.
+# MT 2026-12-22: full-server sweep, months deep. Dry-run counts first
+# and deletes nothing. Scope safe removes ONLY the self-clean
+# categories (persona embeds with no attachment, voice notes).
+# Scope all-bot (MT: "delete anything sent by the bot spmt") removes
+# every guild message from the SPMT bot or an Athena/Stella/SPMT
+# persona webhook. Both scopes keep pinned, too-fresh, and
+# non-voice-media-attachment posts (gallery storage), and never
+# touch humans/other bots/other webhooks or DMs. Delete mode
+# requires the scope's confirmation phrase. Report lands in the
+# run summary + artifact.
 
 on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "dry-run counts only; delete removes safe orphans"
+        description: "dry-run counts only; delete removes the chosen scope"
         type: choice
         options: [dry-run, delete]
         default: dry-run
+      scope:
+        description: "safe = persona embeds + voice notes; all-bot = every SPMT bot / persona-webhook guild message"
+        type: choice
+        options: [safe, all-bot]
+        default: safe
       months:
         description: "Lookback in months"
         type: string
@@ -28,7 +37,7 @@ on:
         type: string
         default: "100000"
       confirm:
-        description: 'Delete mode only: type DELETE SAFE ORPHANS'
+        description: 'Delete mode only: DELETE SAFE ORPHANS (safe) or DELETE ALL SPMT BOT MESSAGES (all-bot)'
         type: string
         default: ""
 
@@ -49,6 +58,7 @@ jobs:
         env:
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
           SWEEP_MODE: ${{ inputs.mode }}
+          SWEEP_SCOPE: ${{ inputs.scope }}
           SWEEP_MONTHS: ${{ inputs.months }}
           SWEEP_GUILD_ID: ${{ inputs.guild_id }}
           SWEEP_MAX_DELETES: ${{ inputs.max_deletes }}
