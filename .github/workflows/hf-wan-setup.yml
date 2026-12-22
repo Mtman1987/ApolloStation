@@ -32,12 +32,12 @@ jobs:
           except Exception as e:
               print(f"::error::hf-wan whoami-failed {type(e).__name__}: {str(e)[:400]}"); sys.exit(1)
           user = me.get("name") or me.get("fullname") or "?"
-          print(f"::notice::hf-wan whoami=200 user={user} type={me.get('type')}")
+          print(f"::notice::hf-wan whoami=200 user={user} type={me.get('type')} isPro={me.get('isPro')} emailVerified={me.get('emailVerified')}")
           i2v = f"{user}/spacemountain-wan-i2v"
           animate = f"{user}/spacemountain-wan-animate"
           # I2V Space (private, Gradio, ZeroGPU)
           try:
-              api.create_repo(i2v, repo_type="space", space_sdk="gradio", private=True, exist_ok=True)
+              api.create_repo(i2v, repo_type="space", space_sdk="gradio", space_hardware="zero-a10g", private=True, exist_ok=True)
               print(f"::notice::hf-wan i2v-space-ready={i2v} private=true")
           except Exception as e:
               print(f"::error::hf-wan create-i2v-failed {type(e).__name__}: {str(e)[:400]}"); sys.exit(1)
