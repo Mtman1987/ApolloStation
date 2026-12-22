@@ -162,7 +162,7 @@ jobs:
           APOLLO_RUNTIME_NODE2_OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           APOLLO_RUNTIME_NODE2_TOGETHER_API_KEY: ${{ secrets.TOGETHER_API_KEY }}
           APOLLO_RUNTIME_NODE2_STELLAR_EXECUTION_TARGET: "hosted"
-          APOLLO_RUNTIME_NODE2_STELLAR_AI_CHAIN: "venice,gemini,openai,together,groq,openrouter,cloudflare"
+          APOLLO_RUNTIME_NODE2_STELLAR_AI_CHAIN: "gemini,groq,openrouter,cloudflare"
         run: |
           set +e
           node scripts/hostless/ensure-node-app.mjs "${{ inputs.node }}" "${GITHUB_SHA}" > /tmp/sync.log 2>&1

@@ -1,8 +1,15 @@
 import { StellarProviderError, type StellarChatCompletionV1, type StellarChatMessageV1, type StellarChatProviderV1, looksIncompleteCompletion } from "./worker.js";
 
 /** Default failover order. Providers without a key are skipped, so adding a key later enables it with no code change. */
-/** Venice is the primary hosted model; the remaining configured slots are outage/quota fallback. */
-export const DEFAULT_CHAT_CHAIN = ["venice", "gemini", "openai", "together", "groq", "openrouter", "cloudflare"] as const;
+/**
+ * Strict-free chain (MT 2026-12-21: if it isn't free, take it out).
+ * Venice/OpenAI/Together are paid per token — Venice balance was $0 and
+ * 402'd first on every DM — so they are excluded even if a stale
+ * STELLAR_AI_CHAIN or key still names them. Free tiers only: Gemini,
+ * Groq, OpenRouter :free models, Cloudflare Workers AI.
+ */
+export const DEFAULT_CHAT_CHAIN = ["gemini", "groq", "openrouter", "cloudflare"] as const;
+const PAID_PROVIDERS_EXCLUDED = new Set(["venice", "openai", "together"]);
 export type ChatChainName = typeof DEFAULT_CHAT_CHAIN[number];
 
 export interface NamedChatProvider { name: string; provider: StellarChatProviderV1; }
@@ -73,16 +80,14 @@ type Env = Record<string, string | undefined>;
 
 /**
  * Builds the chain from environment. Each slot is optional: no key means the slot is skipped.
- * `openAi` is the existing OpenAI Responses provider, passed in so this module stays independent of its key handling.
  */
-export function buildChatChainFromEnv(env: Env, options: { openAi?: StellarChatProviderV1; fetchImpl?: typeof fetch; localProvider?: StellarChatProviderV1 } = {}): { chain: FallbackChatProvider | undefined; enabled: string[] } {
-  const order = (env.STELLAR_AI_CHAIN ?? DEFAULT_CHAT_CHAIN.join(",")).split(",").map(s => s.trim().toLowerCase()).filter(Boolean);
-  // Always retain Venice when configured, even if a stale custom chain omitted it.
-  if (env.VENICE_API_KEY?.trim() && !order.includes("venice")) order.push("venice");
+export function buildChatChainFromEnv(env: Env, options: { fetchImpl?: typeof fetch; localProvider?: StellarChatProviderV1 } = {}): { chain: FallbackChatProvider | undefined; enabled: string[] } {
+  // Paid providers are dropped, never force-retained (strict-free).
+  const order = (env.STELLAR_AI_CHAIN ?? DEFAULT_CHAT_CHAIN.join(",")).split(",").map(s => s.trim().toLowerCase()).filter(name => name && !PAID_PROVIDERS_EXCLUDED.has(name));
   const providers: NamedChatProvider[] = [];
   const fetchImpl = options.fetchImpl;
   for (const name of order) {
-    const provider = slotProvider(name, env, options.openAi, fetchImpl);
+    const provider = slotProvider(name, env, fetchImpl);
     if (provider) providers.push({ name, provider });
     else if (!(DEFAULT_CHAT_CHAIN as readonly string[]).includes(name)) throw new Error(`STELLAR_AI_CHAIN contains unknown provider "${name}"`);
   }
@@ -90,13 +95,10 @@ export function buildChatChainFromEnv(env: Env, options: { openAi?: StellarChatP
   return { chain: providers.length ? new FallbackChatProvider(providers) : undefined, enabled: providers.map(p => p.name) };
 }
 
-function slotProvider(name: string, env: Env, openAi: StellarChatProviderV1 | undefined, fetchImpl: typeof fetch | undefined): StellarChatProviderV1 | undefined {
+function slotProvider(name: string, env: Env, fetchImpl: typeof fetch | undefined): StellarChatProviderV1 | undefined {
   const key = (v: string) => env[v]?.trim() ?? "";
   switch (name) {
-    case "venice": return key("VENICE_API_KEY") ? new HostedChatCompletionsProvider({ name, baseUrl: "https://api.venice.ai/api/v1", apiKey: key("VENICE_API_KEY"), model: env.VENICE_CHAT_MODEL || "deepseek-v4-1-flash-1017-uncensored", ...(fetchImpl ? { fetchImpl } : {}) }) : undefined;
-    case "openai": return openAi;
     case "gemini": return key("GEMINI_API_KEY") ? new HostedChatCompletionsProvider({ name, baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", apiKey: key("GEMINI_API_KEY"), model: env.GEMINI_CHAT_MODEL || "gemini-2.5-flash", ...(fetchImpl ? { fetchImpl } : {}) }) : undefined;
-    case "together": return key("TOGETHER_API_KEY") ? new HostedChatCompletionsProvider({ name, baseUrl: "https://api.together.xyz/v1", apiKey: key("TOGETHER_API_KEY"), model: env.TOGETHER_CHAT_MODEL || "meta-llama/Llama-3.3-70B-Instruct-Turbo", ...(fetchImpl ? { fetchImpl } : {}) }) : undefined;
     case "groq": return key("GROQ_API_KEY") ? new HostedChatCompletionsProvider({ name, baseUrl: "https://api.groq.com/openai/v1", apiKey: key("GROQ_API_KEY"), model: env.GROQ_CHAT_MODEL || "llama-3.3-70b-versatile", ...(fetchImpl ? { fetchImpl } : {}) }) : undefined;
     case "openrouter": return key("OPENROUTER_API_KEY") ? new HostedChatCompletionsProvider({ name, baseUrl: "https://openrouter.ai/api/v1", apiKey: key("OPENROUTER_API_KEY"), model: env.OPENROUTER_CHAT_MODEL || "meta-llama/llama-3.3-70b-instruct:free", ...(fetchImpl ? { fetchImpl } : {}) }) : undefined;
     case "cloudflare": return key("CLOUDFLARE_API_TOKEN") && key("CLOUDFLARE_ACCOUNT_ID") ? new HostedChatCompletionsProvider({ name, baseUrl: `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(key("CLOUDFLARE_ACCOUNT_ID"))}/ai/v1`, apiKey: key("CLOUDFLARE_API_TOKEN"), model: env.CLOUDFLARE_CHAT_MODEL || "@cf/meta/llama-3.3-70b-instruct-fp8-fast", ...(fetchImpl ? { fetchImpl } : {}) }) : undefined;

@@ -15,8 +15,8 @@ test("no keys means no chain, and missing slots are skipped without error", () =
 
 test("only the configured slots are enabled, in default failover order", () => {
   const { enabled } = buildChatChainFromEnv({ GEMINI_API_KEY: "g", TOGETHER_API_KEY: "t" });
-  assert.deepEqual(enabled, ["gemini", "together"]);
-  assert.deepEqual(DEFAULT_CHAT_CHAIN, ["venice", "gemini", "openai", "together", "groq", "openrouter", "cloudflare"]);
+  assert.deepEqual(enabled, ["gemini"]);
+  assert.deepEqual(DEFAULT_CHAT_CHAIN, ["gemini", "groq", "openrouter", "cloudflare"]);
 });
 
 test("Cloudflare needs both the token and the account id", () => {
@@ -27,7 +27,7 @@ test("Cloudflare needs both the token and the account id", () => {
 test("STELLAR_AI_CHAIN overrides the order and rejects unknown names", () => {
   const env = { GEMINI_API_KEY: "g", GROQ_API_KEY: "q" };
   assert.deepEqual(buildChatChainFromEnv({ ...env, STELLAR_AI_CHAIN: "groq,gemini" }).enabled, ["groq", "gemini"]);
-  assert.deepEqual(buildChatChainFromEnv({ ...env, VENICE_API_KEY: "v", STELLAR_AI_CHAIN: "groq,gemini" }).enabled, ["groq", "gemini", "venice"]);
+  assert.deepEqual(buildChatChainFromEnv({ ...env, VENICE_API_KEY: "v", STELLAR_AI_CHAIN: "venice,groq,gemini,openai,together" }).enabled, ["groq", "gemini"], "paid providers are dropped, never force-retained");
   assert.throws(() => buildChatChainFromEnv({ ...env, STELLAR_AI_CHAIN: "gemini,bogus" }), /unknown provider "bogus"/);
 });
 
@@ -76,25 +76,21 @@ test("a cut-off reply is treated as retryable so the next provider answers", asy
 });
 
 
-test("Venice is the first configured fallback slot with the selected model", () => {
-  const { enabled } = buildChatChainFromEnv({ VENICE_API_KEY: "v-key" });
-  assert.deepEqual(enabled, ["venice"]);
+test("strict-free: Venice/OpenAI/Together keys alone enable nothing", () => {
+  const { chain, enabled } = buildChatChainFromEnv({ VENICE_API_KEY: "v", OPENAI_API_KEY: "o", TOGETHER_API_KEY: "t" });
+  assert.equal(chain, undefined);
+  assert.deepEqual(enabled, []);
 });
 
-test("Venice OpenAI-compatible endpoint sends the selected model and falls through on provider errors", async () => {
+test("strict-free: paid slot in a stale chain string is skipped, free fallback answers", async () => {
   const calls = [];
-  const fetchImpl = async (url, init) => {
-    calls.push({ url, body: JSON.parse(init.body) });
-    if (url.startsWith("https://api.venice.ai/")) return fail(429);
-    return ok("fallback answer");
-  };
+  const fetchImpl = async (url) => { calls.push(url); return ok("fallback answer"); };
   const { chain, enabled } = buildChatChainFromEnv({ VENICE_API_KEY: "v-key", GROQ_API_KEY: "g", STELLAR_AI_CHAIN: "venice,groq" }, { fetchImpl });
-  assert.deepEqual(enabled, ["venice", "groq"]);
+  assert.deepEqual(enabled, ["groq"]);
   const result = await chain.complete(message);
   assert.equal(result.provider, "groq");
   assert.equal(result.text, "fallback answer");
-  assert.equal(calls[0].url, "https://api.venice.ai/api/v1/chat/completions");
-  assert.equal(calls[0].body.model, "deepseek-v4-1-flash-1017-uncensored");
+  assert.equal(calls.some((url) => url.includes("venice")), false);
 });
 
 test("chain result carries provider and model for the DM footer", async () => {

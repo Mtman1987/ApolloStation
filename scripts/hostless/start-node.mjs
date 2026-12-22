@@ -508,9 +508,10 @@ if (nebulaConfigForServer && process.env.NEBULA_ARCADE_PROVIDER_RUNTIME_ENABLED 
 
 // Hostless Node 2 runs the hosted Stellar worker. No retired local Qwen or Fly endpoint is required.
 const stellarCredential = process.env.STELLAR_WORKER_CREDENTIAL?.trim();
+// Strict-free chain (MT 2026-12-21): paid Venice/OpenAI/Together keys
+// alone do not enable the worker.
 const hasHostedChatProvider = Boolean(
-  process.env.VENICE_API_KEY?.trim() || process.env.GEMINI_API_KEY?.trim() ||
-  process.env.OPENAI_API_KEY?.trim() || process.env.TOGETHER_API_KEY?.trim() ||
+  process.env.GEMINI_API_KEY?.trim() ||
   process.env.GROQ_API_KEY?.trim() || process.env.OPENROUTER_API_KEY?.trim() ||
   (process.env.CLOUDFLARE_API_TOKEN?.trim() && process.env.CLOUDFLARE_ACCOUNT_ID?.trim())
 );
@@ -520,11 +521,11 @@ if (role === "node2" && stellarCredential && hasHostedChatProvider) {
     STELLAR_WORKER_ID: process.env.STELLAR_WORKER_ID ?? "stellar-hostless-node2",
     SPMT_ORIGIN: process.env.SPMT_ORIGIN ?? "https://apollo-node-1.hostless.app",
   }, { restartOnExit: true, nodeArgs: ["--max-old-space-size=128"] }]);
-  console.info("[stellar-core] Hosted worker configured: Venice-first with provider-chain fallback.");
+  console.info("[stellar-core] Hosted worker configured: strict-free provider chain (gemini/groq/openrouter/cloudflare).");
   console.info("[stellar-core] Hosted AI worker enabled on Node 2; provider failover is active.");
 } else if (role === "node2") {
   // Booleans/names only, never values: which half is missing decides the fix.
-  const providerNames = ["VENICE_API_KEY","GEMINI_API_KEY","OPENAI_API_KEY","TOGETHER_API_KEY","GROQ_API_KEY","OPENROUTER_API_KEY","CLOUDFLARE_API_TOKEN"]
+  const providerNames = ["GEMINI_API_KEY","GROQ_API_KEY","OPENROUTER_API_KEY","CLOUDFLARE_API_TOKEN"]
     .filter((name) => process.env[name]?.trim());
   console.warn(`[stellar-core] Hosted AI worker deferred: credentialPresent=${Boolean(stellarCredential)} providerKeysPresent=${providerNames.join(",") || "none"}`);
 }
