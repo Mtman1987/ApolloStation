@@ -911,6 +911,19 @@ export class DiscordDmAdultModeAssistant {
       return;
     }
 
+    if (/^!(help|commands)\b/i.test(message.text.trim())) {
+      await this.reply(message, "🤖 **How to use me here (private DM)**\n"
+        + "• Just talk — I reply as Athena.\n"
+        + "• `!img <description>` — generate an image (saved to your private gallery). `!img` alone — gallery link (browse / set shown GIF / delete).\n"
+        + "• `!vid <description>` — generate a still, then animate it into a real ~4s Wan video. Or attach an image + `!vid <motion>` to animate your image.\n"
+        + "• `!mimic` + attach BOTH an image (who) and a video (the motion) in one message — the image performs that motion.\n"
+        + "• Send any video/GIF alone — I convert + save it as your shown GIF (no looking, just saving).\n"
+        + "• `adult on` / `adult off` (or 🔞/🔒 on a reply) — adult lane with isolated memory; adult images/video stay private-only.\n"
+        + "• `voice on` / `voice off` (or 🔊/🔇) — every reply also spoken as a voice note.\n"
+        + "• 🎞️/🚫 show/hide the GIF · 🗑️ deletes that reply.\n"
+        + "Video runs on free ZeroGPU (~5 GPU-min/day shared), so only a few clips a day — private jobs go first.");
+      return;
+    }
     const imgCommand = parseImgCommand(message.text);
     if (imgCommand) {
       await this.handleImgCommand(message, imgCommand.prompt, enabled);
@@ -1227,8 +1240,8 @@ export class DiscordDmAdultModeAssistant {
     }
     if (command.kind === "vid" && !command.prompt && !imageAtt) {
       await this.reply(message,
-        "🎬 Send `!vid <description>` and I'll generate a still, then animate it with Wan 2.2 — or attach an image with `!vid <motion>` to animate that. "
-        + "Attach an image + a video with `!mimic` and the image performs the video's motion.");
+        "🎬 Usage: `!vid <description>` generates a still then animates it (~4s Wan video), or attach an image + `!vid <motion>` to animate your image. "
+        + "`!mimic` needs BOTH an image (who) and a video (motion) attached in one message. `!help` lists everything.");
       return;
     }
     if (command.kind === "mimic" && (!imageAtt || !videoAtt)) {
@@ -1712,6 +1725,17 @@ export class DiscordDmAdultModeAssistant {
       // DM jobs jump ahead of these in the shared quota queue.
       await this.handleWanCommand(message,
         { kind: trigger.kind, prompt: trigger.prompt }, false);
+      return true;
+    }
+    if (trigger.kind === "help") {
+      await this.reply(message,
+        "🤖 **How to use Stella here (public)**\n"
+        + "• `Stella, <message>` — chat (public memory only; replies self-delete in 10 min).\n"
+        + "• `!img <description>` — generate an image to the public gallery. `!img` alone — public gallery link.\n"
+        + "• `!vid <description>` — animate a generated still into a real Wan video, or attach an image + `!vid <motion>`.\n"
+        + "• `!mimic` + attach BOTH an image (who) and a video (the motion) — the image performs that motion.\n"
+        + "• `!voice on/off` — spoken voice-note replies. 🎞️/🚫 GIF · 🗑️ delete.\n"
+        + "No Adult Mode in public channels — that's private-DM only. Video quota is shared free ZeroGPU, private jobs first.");
       return true;
     }
     if (trigger.kind === "gif") {
@@ -2308,7 +2332,8 @@ export type PublicDiscordTrigger =
   | { kind: "voice"; action: "on" | "off" | "toggle" | "status" }
   | { kind: "persona"; prompt: string }
   | { kind: "adult" }
-  | { kind: "gif" };
+  | { kind: "gif" }
+  | { kind: "help" };
 
 /** Lounge/Nebula-owned first words: "Stella, points" stays a lounge
  *  command, "spmt tag join" stays Nebula — the persona listener must
@@ -2351,6 +2376,7 @@ export function parsePublicDiscordTrigger(
     return { kind: "voice", action: voiceModeCommand(text.replace(/^!/, "")) ?? "toggle" };
   }
   if (/^!gif\b/i.test(text)) return { kind: "gif" };
+  if (/^!(help|commands)\b/i.test(text)) return { kind: "help" };
   const addressed = /^(?:hey\s+)?[!@]?(?:stella|spmt)\b[,!:;]?\s*([\s\S]*)$/i.exec(text);
   const body = addressed ? addressed[1]!.trim() : undefined;
   if (adultModeCommand(text) || (body !== undefined && adultModeCommand(body))) {

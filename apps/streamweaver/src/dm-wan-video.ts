@@ -225,7 +225,8 @@ async function fetchEndpointSchema(
       const body = await response.json() as {
         named_endpoints?: Record<string, GradioEndpoint>;
         unnamed_endpoints?: Record<string, GradioEndpoint>;
-      };
+      } | null;
+      if (!body || typeof body !== "object") continue;
       const endpoint = body.named_endpoints?.[`/${apiName}`]
         ?? body.named_endpoints?.[apiName];
       if (endpoint?.parameters?.length) return endpoint.parameters;
@@ -323,9 +324,14 @@ async function readSse(
         buffer = buffer.slice(newline + 1);
         newline = buffer.indexOf("\n");
         if (!line.startsWith("data:")) continue;
-        let event: Record<string, unknown>;
-        try { event = JSON.parse(line.slice(5).trim()) as Record<string, unknown>; }
+        let parsed: unknown;
+        try { parsed = JSON.parse(line.slice(5).trim()); }
         catch { continue; }
+        // Gradio/ZeroGPU streams emit literal `data: null` keepalives and
+        // bare scalars — dereferencing .msg on null was the live crash
+        // MT hit ("Cannot read properties of null (reading 'msg')").
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+        const event = parsed as Record<string, unknown>;
         const kind = String(event.msg ?? event.event ?? "");
         if (kind === "estimation" || kind === "queue_full" || typeof event.rank === "number") {
           onStatus?.({
@@ -335,7 +341,8 @@ async function readSse(
           if (kind === "queue_full") return { error: "the Space queue is full right now" };
         }
         if (kind === "process_completed" || kind === "complete") {
-          const output = (event.output ?? {}) as Record<string, unknown>;
+          const output = (event.output && typeof event.output === "object"
+            ? event.output : {}) as Record<string, unknown>;
           if (output.error) return { error: String(output.error) };
           return { data: output.data ?? event.data };
         }
@@ -371,8 +378,8 @@ async function callSpace(
     signal: AbortSignal.timeout(60_000),
   }).catch((error: unknown) => { throw timedOut(error); });
   if (join.ok) {
-    const body = await join.json().catch(() => ({})) as { event_id?: string };
-    if (!body.event_id) throw spaceError(space, "queue join returned no event id");
+    const body = await join.json().catch(() => ({})) as { event_id?: string } | null;
+    if (!body?.event_id) throw spaceError(space, "queue join returned no event id");
     const stream = await fetchImpl(
       `${base}/gradio_api/call/${apiName}/${encodeURIComponent(body.event_id)}`,
       { headers: { ...headers, accept: "text/event-stream" }, signal: deadline },
