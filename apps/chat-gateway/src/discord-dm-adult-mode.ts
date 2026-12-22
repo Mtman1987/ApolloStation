@@ -13,7 +13,7 @@ import { resolveProviderIdentity } from "@spmt/sdk/provider-identity";
 import {
   applyGifToEmbed, archiveDmGalleryItem, attachControls, buildPersonaEmbed, buildControlField, chunkEmbedText,
   dmGalleryUrl, generateDmImage, generateWanMimic, generateWanVideo,
-  parseImgCommand, parseMimicCommand, parseVidCommand, wanQuotaNote, WanVideoError,
+  parseImgCommand, parseMimicCommand, parseVidCommand, privateWanSpace, wanQuotaNote, WanVideoError,
   synthesizeDmVoice, deleteDiscordMessage, patchEmbedMessage,
   devStoreRotationPersistence, discordRest, dmFooterLabel, DmLaneRotation,
   DmLaneUnavailableError, fetchGifAttachmentUrl, loadPrivateDmDevStore,
@@ -1202,9 +1202,10 @@ export class DiscordDmAdultModeAssistant {
 
   /**
    * !vid / !mimic (MT 2026-12-21): real Wan 2.2 video on HF ZeroGPU
-   * community Spaces (dm-wan-video.ts), replacing Ken Burns. Standard
-   * lane only — Adult Mode is gated here AND in the Wan module, so an
-   * adult prompt/image never reaches a community Space. Private jobs
+   * Spaces (dm-wan-video.ts), replacing Ken Burns. Adult Mode runs
+   * ONLY on MT's own private Spaces (WAN_PRIVATE_*_SPACE) — gated here
+   * AND in the Wan module, so an adult prompt/image never reaches a
+   * community Space; adult stills come from the Horde lane. Private jobs
    * jump ahead of queued public jobs in the shared priority queue.
    * Public stays self-cleaning: ack + voice note self-delete, the
    * trigger message is deleted, the clip itself archives to the
@@ -1217,9 +1218,10 @@ export class DiscordDmAdultModeAssistant {
     const attachments = message.rich?.attachments ?? [];
     const imageAtt = attachments.find((item) => isImageAttachment(item));
     const videoAtt = attachments.find((item) => isVideoAttachment(item) && !isGifAttachment(item));
-    if (adultMode) {
+    const wanEnv = this.options.wanEnv ?? process.env;
+    if (adultMode && !privateWanSpace(command.kind === "vid" ? "i2v" : "animate", wanEnv)) {
       await this.reply(message,
-        "🎬 Adult Mode video can't go to a community Hugging Face Space 🔞 — !vid/!mimic are standard-lane only. "
+        "🎬 Adult Mode video needs your own private Hugging Face Space 🔞 — community Spaces must never see adult prompts, and yours isn't wired yet. "
         + "Turn Adult Mode off for video; adult !img still runs on AI Horde.");
       return;
     }
@@ -1235,7 +1237,7 @@ export class DiscordDmAdultModeAssistant {
         + `I got ${imageAtt ? "the image but no video" : videoAtt ? "the video but no image" : "neither"} — resend with both attached.`);
       return;
     }
-    if (!((this.options.wanEnv ?? process.env).HF_TOKEN ?? "").trim()) {
+    if (!((wanEnv).HF_TOKEN ?? "").trim()) {
       await this.reply(message,
         "🎬 The Wan video lane isn't sealed yet — HF_TOKEN is missing on this node, so no clip was generated and no quota spent. "
         + "Once MT seals the free Hugging Face token, !vid/!mimic light up.");
@@ -1267,7 +1269,7 @@ export class DiscordDmAdultModeAssistant {
       .catch((error) => {
         console.error("[discord-dm] wan ack reply failed:", error instanceof Error ? error.message : "unknown error");
       });
-    const task = this.finishWanCommand(message, command, image, drivingVideo).catch(async (error) => {
+    const task = this.finishWanCommand(message, command, image, drivingVideo, adultMode).catch(async (error) => {
       console.error("[discord-dm] wan generation failed:", error instanceof Error ? error.message : "unknown error");
       if (error instanceof WanVideoError) {
         // Honest quota/gate/space note — no "send it again" retry push
@@ -1285,10 +1287,11 @@ export class DiscordDmAdultModeAssistant {
   private async finishWanCommand(
     message: DmMessage, command: { kind: "vid" | "mimic"; prompt: string },
     image: WanMediaInput | undefined, drivingVideo: WanMediaInput | undefined,
+    adultMode = false,
   ): Promise<void> {
     const galleryLink = this.galleryLinkFor(message);
     const wanOptions = {
-      adultMode: false, // hard standard-only; adult gated in handleWanCommand
+      adultMode, // adult only reaches MT private Spaces; gated in handleWanCommand + Wan module
       priority: this.isPublic() ? "public" as const : "private" as const,
       env: this.options.wanEnv ?? process.env,
       fetchImpl: this.fetchImpl(),
@@ -1300,7 +1303,7 @@ export class DiscordDmAdultModeAssistant {
     if (command.kind === "vid") {
       const prompt = command.prompt || "natural, smooth motion, cinematic";
       const still: WanMediaInput = image ?? await generateDmImage(prompt, {
-        adultMode: false, fetchImpl: this.fetchImpl(),
+        adultMode, fetchImpl: this.fetchImpl(),
       }).then((img) => ({
         bytes: img.bytes, contentType: img.contentType,
         filename: `still.${img.contentType.split("/")[1] ?? "png"}`,

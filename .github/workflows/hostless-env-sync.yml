@@ -151,6 +151,9 @@ jobs:
           # Wan !vid/!mimic (HF ZeroGPU Spaces, free tier): MT seals
           # HF_TOKEN in Actions secrets; empty = skipped, lane reports unsealed.
           APOLLO_RUNTIME_NODE2_HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          # MT own private ZeroGPU Spaces: adult !vid/!mimic route ONLY here.
+          APOLLO_RUNTIME_NODE2_WAN_PRIVATE_I2V_SPACE: "mtman1212/spacemountain-wan-i2v"
+          APOLLO_RUNTIME_NODE2_WAN_PRIVATE_ANIMATE_SPACE: "mtman1212/spacemountain-wan-animate"
           # Stellar worker chain (Node 2): env-sync must be able to restore
           # the whole chain on its own, not only via fast-deploy. Same names
           # as hostless-node2-fast-deploy.yml; empty secrets are skipped.
