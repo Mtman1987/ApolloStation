@@ -1,0 +1,63 @@
+name: Discord orphan sweep (one-off, dry-run first)
+
+# MT 2026-12-22: full-server sweep for redeploy-orphaned Athena/Stella
+# embeds + voice notes, months deep. Dry-run counts first and deletes
+# nothing. Delete mode removes ONLY the safe categories (persona
+# embeds with no attachment, voice notes; never pinned, never gallery
+# media, never humans/other bots/other webhooks) and requires typing
+# the confirmation phrase. Report lands in the run summary + artifact.
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "dry-run counts only; delete removes safe orphans"
+        type: choice
+        options: [dry-run, delete]
+        default: dry-run
+      months:
+        description: "Lookback in months"
+        type: string
+        default: "6"
+      guild_id:
+        description: "Guild ID (blank = the bot's only guild)"
+        type: string
+        default: "1240832965865635881"
+      max_deletes:
+        description: "Delete-mode cap"
+        type: string
+        default: "100000"
+      confirm:
+        description: 'Delete mode only: type DELETE SAFE ORPHANS'
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: discord-orphan-sweep
+  cancel-in-progress: false
+
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sweep (dry-run unless delete + confirm)
+        env:
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          SWEEP_MODE: ${{ inputs.mode }}
+          SWEEP_MONTHS: ${{ inputs.months }}
+          SWEEP_GUILD_ID: ${{ inputs.guild_id }}
+          SWEEP_MAX_DELETES: ${{ inputs.max_deletes }}
+          SWEEP_CONFIRM: ${{ inputs.confirm }}
+        run: node scripts/discord-orphan-sweep.mjs
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: orphan-sweep-report
+          path: orphan-sweep-report.json
+          if-no-files-found: ignore
