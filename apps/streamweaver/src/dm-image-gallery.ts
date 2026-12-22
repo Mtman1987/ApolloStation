@@ -17,8 +17,9 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
-  deleteDiscordMessage, discordRest, fetchGifAttachmentUrl, loadPrivateDmDevStore, loadPrivateDmState,
-  resolvePrivateDmControlSecret, savePrivateDmState,
+  cdnUrlFresh, deleteDiscordMessage, discordRest, fetchAttachmentUrlResult,
+  loadPrivateDmDevStore, loadPrivateDmState,
+  resolvePrivateDmControlSecret, savePrivateDmState, savePrivateDmStatePatch,
   type DevStoreLike, type DiscordEmbedScope, type PrivateDmState,
 } from "./private-dm-controls.js";
 import { generatePrivateSpaceImage } from "./dm-wan-video.js";
@@ -645,6 +646,7 @@ export function purgePrivateLeaksFromPublic(
 export async function recoverGalleryFromChannel(
   state: PrivateDmState, botToken: string, channelId: string,
   fetchImpl: typeof fetch = fetch,
+  maxPages = 5,
 ): Promise<{ state: PrivateDmState; recovered: number }> {
   if (!botToken || !/^\d{5,30}$/.test(channelId)) return { state, recovered: 0 };
   let next = state;
@@ -664,7 +666,7 @@ export async function recoverGalleryFromChannel(
   // generated.* uploads past the first 100 quickly.
   const history: unknown[] = [];
   let before = "";
-  for (let page = 0; page < 5; page++) {
+  for (let page = 0; page < maxPages; page++) {
     const result = await discordRest(botToken, "GET",
       `/channels/${channelId}/messages?limit=100${before ? `&before=${before}` : ""}`,
       undefined, fetchImpl).catch(() => undefined);
@@ -796,25 +798,32 @@ export class DmImageGalleryWeb {
         }
         const form = new URLSearchParams(body);
         const itemId = form.get("item") ?? "";
+        // Stable identity is the Discord messageId: gallery entry ids
+        // are re-minted when recovery re-archives an item, so a form
+        // rendered before that carried a dead id and Set-GIF 404'd —
+        // selection silently didn't stick (MT 2026-12-22).
+        const itemMsg = form.get("msg") ?? "";
+        const findItem = (entries: NonNullable<PrivateDmState["gallery"]>) =>
+          entries.find((entry) => entry.messageId === itemMsg)
+          ?? entries.find((entry) => entry.id === itemId);
         if (form.get("action") === "delete") {
-          const target = (state.gallery ?? []).find((entry) => entry.id === itemId);
+          const target = findItem(state.gallery ?? []);
           if (!target) {
             return sendHtml(response, 404, this.page("Not found", "<p>That item is no longer in the gallery.</p>"));
           }
-          const next: PrivateDmState = {
-            ...state,
-            gallery: (state.gallery ?? []).filter((entry) => entry.id !== itemId),
+          const patch: Partial<PrivateDmState> = {
+            gallery: (state.gallery ?? []).filter((entry) => entry.messageId !== target.messageId),
             // Tombstone so union merges + the recovery scan can never
             // resurrect a deleted item.
             galleryDeleted: [...new Set([...(state.galleryDeleted ?? []), target.messageId])].slice(-200),
           };
           // Deleting the shown GIF clears the slot so replies stop
           // pointing at a deleted attachment.
-          if (next.gifMessageId === target.messageId) {
-            delete next.gifMessageId; delete next.gifUrl; delete next.gifChannelId;
-            next.gifEnabled = false;
+          if (state.gifMessageId === target.messageId) {
+            patch.gifMessageId = undefined; patch.gifUrl = undefined;
+            patch.gifChannelId = undefined; patch.gifEnabled = false;
           }
-          await savePrivateDmState(store, next, scope);
+          await savePrivateDmStatePatch(store, patch, scope);
           // Best-effort Discord cleanup (bot or persona-webhook delete);
           // the index entry is already gone either way.
           if (botToken) {
@@ -824,20 +833,46 @@ export class DmImageGalleryWeb {
           return sendHtml(response, 200, this.page("Deleted 🗑️",
             `<p>That ${target.kind} is out of the ${scope === "public" ? "public" : "private"} gallery.</p><p><a href="${galleryPath}?k=${encodeURIComponent(token)}">Back to gallery</a></p>`));
         }
-        const item = (state.gallery ?? []).find((entry) => entry.id === itemId && entry.kind === "gif");
+        const item = findItem((state.gallery ?? []).filter((entry) => entry.kind === "gif"));
         if (!item) {
           return sendHtml(response, 404, this.page("GIF not found", "<p>That GIF is no longer in your gallery.</p>"));
         }
-        const freshUrl = botToken
-          ? await fetchGifAttachmentUrl(botToken, item.channelId ?? payload.c, item.messageId, fetchImpl).catch(() => undefined)
-          : undefined;
-        await savePrivateDmState(store, {
-          ...state,
+        // Stored fresh URL first (no Discord call); fetch only when
+        // missing/expired, and never point the slot at a dead message.
+        let gifUrl = cdnUrlFresh(item.url) ? item.url : undefined;
+        if (!gifUrl && botToken) {
+          const result = await fetchAttachmentUrlResult(
+            botToken, item.channelId ?? payload.c, item.messageId, fetchImpl)
+            .catch(() => ({ status: 0 }));
+          if (result.status === 404) {
+            return sendHtml(response, 200, this.page("That GIF is gone",
+              `<p>Its Discord message was deleted, so it can't be the shown GIF. Delete the card to clear it, or send Athena a new video/GIF.</p><p><a href="${galleryPath}?k=${encodeURIComponent(token)}">Back to gallery</a></p>`));
+          }
+          gifUrl = result.url ?? item.url;
+        }
+        const patch: Partial<PrivateDmState> = {
           gifMessageId: item.messageId,
-          ...((item.channelId ?? (payload.c === PUBLIC_GALLERY_SENTINEL_CHANNEL ? undefined : payload.c)) ? { gifChannelId: item.channelId ?? payload.c } : {}),
           gifEnabled: true,
-          ...(freshUrl ?? item.url ? { gifUrl: freshUrl ?? item.url } : {}),
-        }, scope);
+          ...((item.channelId ?? (payload.c === PUBLIC_GALLERY_SENTINEL_CHANNEL ? undefined : payload.c))
+            ? { gifChannelId: item.channelId ?? payload.c } : {}),
+          ...(gifUrl ? { gifUrl } : {}),
+          // Backfill the item's CDN URL in the index too, so the card
+          // itself stops rendering as couldn't-load.
+          ...(gifUrl && gifUrl !== item.url
+            ? { gallery: (state.gallery ?? []).map((entry) =>
+                entry.messageId === item.messageId ? { ...entry, url: gifUrl } : entry) }
+            : {}),
+        };
+        // Patch-save + read-back verify, retry once: the selection is
+        // only reported set when the persisted record actually says so.
+        let saved = await savePrivateDmStatePatch(store, patch, scope);
+        if (saved.gifMessageId !== item.messageId || !saved.gifEnabled) {
+          saved = await savePrivateDmStatePatch(store, patch, scope);
+        }
+        if (saved.gifMessageId !== item.messageId) {
+          return sendHtml(response, 502, this.page("Selection didn't save",
+            `<p>Discord storage didn't confirm that pick. Tap Set as shown GIF once more.</p><p><a href="${galleryPath}?k=${encodeURIComponent(token)}">Back to gallery</a></p>`));
+        }
         return sendHtml(response, 200, this.page("Special GIF set 🎞️",
           `<p>That GIF is now the shown special GIF — it appears on the next ${scope === "public" ? "public" : "Athena"} reply. Tap 🚫 on a reply to hide it.</p><p><a href="${galleryPath}?k=${encodeURIComponent(token)}">Back to gallery</a></p>`));
       }
@@ -853,17 +888,33 @@ export class DmImageGalleryWeb {
       // page used to carry the DM channel and leak private media in).
       let recoveredState = state;
       let recovered = 0;
-      const recoveryChannels = scope === "private"
-        ? [payload.c]
-        : [...new Set([
-            ...(state.gallery ?? []).map((i) => i.channelId),
-            state.gifChannelId,
-          ].filter((c): c is string => Boolean(c) && c !== expectedChannel && c !== PUBLIC_GALLERY_SENTINEL_CHANNEL))];
+      // Throttle the scan (MT 2026-12-22): paging 500 DM messages +
+      // fetching every item on EVERY gallery load burned Discord
+      // rate-limit buckets until cards 429'd into couldn't-load
+      // placeholders and recovery only fired "randomly" when the
+      // bucket refilled. Live captures archive immediately, so the
+      // scan is only a safety net: at most every 2 minutes, first
+      // page (newest 100) normally, deep 5-page scan hourly.
+      const nowMs = Date.now();
+      const lastScanAt = state.galleryScanAt ?? 0;
+      const scanDue = nowMs - lastScanAt >= 120_000;
+      const recoveryChannels = !scanDue ? []
+        : scope === "private"
+          ? [payload.c]
+          : [...new Set([
+              ...(state.gallery ?? []).map((i) => i.channelId),
+              state.gifChannelId,
+            ].filter((c): c is string => Boolean(c) && c !== expectedChannel && c !== PUBLIC_GALLERY_SENTINEL_CHANNEL))];
+      const maxPages = nowMs - lastScanAt >= 3_600_000 ? 5 : 1;
       for (const channelId of recoveryChannels) {
         const result = await recoverGalleryFromChannel(
-          recoveredState, botToken, channelId, fetchImpl).catch(() => ({ state: recoveredState, recovered: 0 }));
+          recoveredState, botToken, channelId, fetchImpl, maxPages)
+          .catch(() => ({ state: recoveredState, recovered: 0 }));
         recoveredState = result.state;
         recovered += result.recovered;
+      }
+      if (scanDue && recoveryChannels.length) {
+        recoveredState = { ...recoveredState, galleryScanAt: nowMs };
       }
       // Belt-and-braces: re-purge after recovery before render/save.
       if (scope === "public") {
@@ -873,38 +924,65 @@ export class DmImageGalleryWeb {
         }
       }
       let viewState = recoveredState;
-      const items = viewState.gallery ?? [];
+      // Newest first on the page regardless of index order in storage.
+      const items = [...(viewState.gallery ?? [])].sort((a, b) =>
+        (Date.parse(b.createdAt) - Date.parse(a.createdAt))
+        || (BigInt(b.messageId) > BigInt(a.messageId) ? 1 : -1));
       const cards: string[] = [];
       let urlsRefreshed = false;
+      // Stored fresh CDN URL renders with ZERO Discord calls. Only
+      // missing/expired URLs fetch, bounded to 4 at a time — the old
+      // sequential fetch-every-item load was the rate-limit storm.
+      const resolved = new Map<string, { src?: string; status: number }>();
+      const needsFetch = items.filter((item) => !cdnUrlFresh(item.url));
+      for (let at = 0; at < needsFetch.length; at += 4) {
+        await Promise.all(needsFetch.slice(at, at + 4).map(async (item) => {
+          if (!botToken) { resolved.set(item.messageId, { src: item.url, status: 0 }); return; }
+          const result = await fetchAttachmentUrlResult(
+            botToken, item.channelId ?? payload.c, item.messageId, fetchImpl)
+            .catch(() => ({ status: 0 }));
+          if (result.url && result.url !== item.url) {
+            item.url = result.url; // persist refreshed signed CDN URL below
+            urlsRefreshed = true;
+          }
+          resolved.set(item.messageId, {
+            src: result.url ?? (result.status === 404 ? undefined : item.url),
+            status: result.status,
+          });
+        }));
+      }
       for (const item of items) {
-        const fresh = botToken
-          ? await fetchGifAttachmentUrl(botToken, item.channelId ?? payload.c, item.messageId, fetchImpl).catch(() => undefined)
-          : undefined;
-        const src = fresh ?? item.url;
-        if (fresh && fresh !== item.url) {
-          item.url = fresh; // persist refreshed signed CDN URL below
-          urlsRefreshed = true;
-        }
+        const { src, status: fetchStatus } = cdnUrlFresh(item.url) && !resolved.has(item.messageId)
+          ? { src: item.url, status: 200 }
+          : resolved.get(item.messageId) ?? { src: item.url, status: 0 };
         const isShown = item.kind === "gif" && viewState.gifMessageId === item.messageId && viewState.gifEnabled;
         const caption = item.kind === "gif"
           ? (isShown ? "🎞️ Shown special GIF" : "Archived GIF")
           : esc(item.prompt ?? (item.kind === "video" ? "Generated video" : "Generated image"));
         const setForm = item.kind === "gif" && !isShown
-          ? `<form method="post" action="${galleryPath}?k=${encodeURIComponent(token)}"><input type="hidden" name="item" value="${esc(item.id)}"><button type="submit">Set as shown GIF</button></form>`
+          ? `<form method="post" action="${galleryPath}?k=${encodeURIComponent(token)}"><input type="hidden" name="item" value="${esc(item.id)}"><input type="hidden" name="msg" value="${esc(item.messageId)}"><button type="submit">Set as shown GIF</button></form>`
           : "";
-        const deleteForm = `<form method="post" action="${galleryPath}?k=${encodeURIComponent(token)}" onsubmit="return confirm('Delete this ${item.kind} from the gallery?')"><input type="hidden" name="item" value="${esc(item.id)}"><input type="hidden" name="action" value="delete"><button type="submit">🗑️ Delete</button></form>`;
-        // No silent skips: an unresolvable item renders a placeholder
-        // card with delete instead of vanishing from the page.
+        const deleteForm = `<form method="post" action="${galleryPath}?k=${encodeURIComponent(token)}" onsubmit="return confirm('Delete this ${item.kind} from the gallery?')"><input type="hidden" name="item" value="${esc(item.id)}"><input type="hidden" name="msg" value="${esc(item.messageId)}"><input type="hidden" name="action" value="delete"><button type="submit">🗑️ Delete</button></form>`;
+        // No silent skips, and honest about WHY: 404 = deleted in
+        // Discord (delete the card); anything else = Discord busy /
+        // rate-limited (refresh in a bit, the item is still saved).
         const media = !src
-          ? `<div class="missing">⚠️ Couldn't load this ${item.kind} from Discord right now — it may have been deleted there.</div>`
+          ? fetchStatus === 404
+            ? `<div class="missing">⚠️ This ${item.kind} was deleted from Discord — delete this card to clear it.</div>`
+            : `<div class="missing">⏳ Discord is rate-limiting right now — this ${item.kind} is saved, refresh in a minute.</div>`
           : item.kind === "video"
             ? `<video src="${esc(src)}" controls preload="metadata" playsinline></video>`
             : `<img src="${esc(src)}" alt="${caption}" loading="lazy">`;
         cards.push(`<figure>${media}<figcaption>${caption}${item.provider ? ` · ${esc(item.provider)}` : ""}</figcaption>${setForm}${deleteForm}</figure>`);
       }
-      if (recovered > 0 || urlsRefreshed) {
-        viewState = { ...viewState, gallery: items };
-        await savePrivateDmState(store, viewState, scope).catch(() => undefined);
+      if (recovered > 0 || urlsRefreshed || (scanDue && recoveryChannels.length > 0)) {
+        // Patch-save only what this load changed (gallery index +
+        // scan stamp): a whole-record save here could overwrite a
+        // Set-GIF selection made while the page was rendering.
+        await savePrivateDmStatePatch(store, {
+          gallery: items,
+          ...(viewState.galleryScanAt ? { galleryScanAt: viewState.galleryScanAt } : {}),
+        }, scope).catch(() => undefined);
       }
       const body = cards.length
         ? `<div class="slideshow"><img id="slide" alt="Gallery slideshow"><div><button type="button" id="prev">‹ Prev</button><span id="pos"></span><button type="button" id="next">Next ›</button></div></div><div class="grid">${cards.join("")}</div><script>const imgs=[...document.querySelectorAll('.grid img')].map(i=>i.src);let at=0,timer;const slide=document.getElementById('slide'),pos=document.getElementById('pos');function show(n){if(!imgs.length)return;at=(n+imgs.length)%imgs.length;slide.src=imgs[at];pos.textContent=(at+1)+' / '+imgs.length}function auto(){clearInterval(timer);timer=setInterval(()=>show(at+1),60000)}document.getElementById('prev').onclick=()=>{show(at-1);auto()};document.getElementById('next').onclick=()=>{show(at+1);auto()};show(0);auto();</script>`
