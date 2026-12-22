@@ -41,12 +41,14 @@ export function localWorkerOnline(
 /**
  * !vid routing (MT 2026-12-22): private prompt-only !vid goes to MT's
  * PC browser worker FIRST while its heartbeat is fresh (no ZeroGPU
- * quota, adult prompts never leave his machine); otherwise HF Space,
- * with local queue as the fallback when HF quota/Space fails. The
- * local lane is text-to-video only, so an attached image (!vid image)
- * and !mimic stay HF, and public never touches MT's PC queue.
+ * quota, adult prompts never leave his machine). Worker offline no
+ * longer burns HF ZeroGPU — MT got one nightmare clip then ~24h of
+ * cooldown and called it unworkable — it falls to the server GIF
+ * lane on Node 2 (dm-gif-lane.ts), which phone users can actually
+ * use. HF stays for !mimic (real motion transfer, explicit quota)
+ * and public never touches MT's PC queue.
  */
-export type VidRoute = "local-first" | "hf" | "local-queue";
+export type VidRoute = "local-first" | "hf" | "local-queue" | "server-gif";
 export function decideVidRoute(input: {
   scope: "private" | "public";
   kind: "vid" | "mimic";
@@ -59,8 +61,7 @@ export function decideVidRoute(input: {
     && !input.hasImage && input.hasPrompt;
   if (!localEligible) return "hf";
   if (input.workerOnline) return "local-first";
-  if (!input.hfConfigured) return "local-queue";
-  return "hf";
+  return "server-gif";
 }
 
 /** `!local <prompt>` queues browser-GPU video; `!local` alone = link. */

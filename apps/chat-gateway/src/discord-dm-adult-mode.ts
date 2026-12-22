@@ -13,7 +13,9 @@ import { resolveProviderIdentity } from "@spmt/sdk/provider-identity";
 import {
   applyGifToEmbed, archiveDmGalleryItem, attachControls, buildPersonaEmbed, buildControlField, chunkEmbedText,
   decideVidRoute, dmGalleryUrl, enqueueLocalGpuJob, generateDmImage, generateWanMimic, generateWanVideo,
-  localGpuWorkerUrl, localWorkerOnline, parseImgCommand, parseLocalCommand, parseMimicCommand, parseVidCommand,
+  localGpuWorkerUrl, localWorkerOnline, parseGifCommand, parseImgCommand, parseLocalCommand, parseMimicCommand, parseVidCommand,
+  serverGifDimensions, serverGifEffectForPrompt, serverGifFilter, serverGifMapInputs, serverGifProviderLabel,
+  SERVER_GIF_SECONDS,
   privateWanSpace, wanQuotaNote, WanVideoError,
   synthesizeDmVoice, deleteDiscordMessage, patchEmbedMessage,
   devStoreRotationPersistence, discordRest, dmFooterLabel, DmLaneRotation,
@@ -1046,19 +1048,25 @@ export class DiscordDmAdultModeAssistant {
       await this.reply(message, "🤖 **How to use me here (private DM)**\n"
         + "• Just talk — Athena answers; address Stella by name and Stella answers here too.\n"
         + "• `!img <description>` — generate an image (saved to your private gallery). `!img` alone — gallery link (browse / set shown GIF / delete).\n"
-        + "• `!vid <description>` — real Wan video. Your PC worker renders it first while its tab is open (no quota); otherwise HF ZeroGPU, falling back to your local queue if quota is out. Attach an image + `!vid <motion>` to animate your image on HF.\n"
+        + "• `!vid <description>` — motion clip. Your PC worker renders real Wan video first while its tab is open; otherwise I make a server GIF right here (no quota, no cooldown — works from your phone). Attach an image + `!vid <motion>` to animate your image the same way.\n"
+        + "• `!gif <description>` — server GIF on purpose: a generated still animated on this node (ripple/ember/sparkle/sway by your words), saved to your gallery.\n"
         + "• `!mimic` + attach BOTH an image (who) and a video (the motion) in one message — the image performs that motion.\n"
         + "• `!local <description>` — queue video for YOUR PC GPU (browser worker, no quota). Open the signed link I reply with, one click auto-starts it, clip posts back here + gallery.\n"
         + "• Send any video/GIF alone — I convert + save it as your shown GIF (no looking, just saving).\n"
         + "• `adult on` / `adult off` (or 🔞/🔒 on a reply) — adult lane with isolated memory; adult images/video stay private-only.\n"
         + "• `voice on` / `voice off` (or 🔊/🔇) — every reply also spoken as a voice note.\n"
         + "• 🎞️/🚫 show/hide the GIF · 🗑️ deletes that reply.\n"
-        + "Video runs on free ZeroGPU (~5 GPU-min/day shared), so only a few clips a day — private jobs go first.");
+        + "!mimic is the only lane still on free HF ZeroGPU (~5 GPU-min/day shared); !vid/!gif never burn that quota.");
       return;
     }
     const imgCommand = parseImgCommand(message.text);
     if (imgCommand) {
       await this.handleImgCommand(message, imgCommand.prompt, enabled);
+      return;
+    }
+    const gifCommand = parseGifCommand(message.text);
+    if (gifCommand) {
+      await this.handleServerGifCommand(message, gifCommand.prompt, enabled, "gif");
       return;
     }
     const vidCommand = parseVidCommand(message.text);
@@ -1442,22 +1450,25 @@ export class DiscordDmAdultModeAssistant {
     // !vid routing (MT 2026-12-22): private prompt-only !vid renders
     // on MT's PC browser worker FIRST while its heartbeat is fresh —
     // no ZeroGPU quota burned, adult prompts never leave his machine.
-    // Worker offline -> HF Space, and an HF quota/Space failure falls
-    // back into the local queue (below) instead of a dead end. The
-    // local lane is text-to-video only: attached-image !vid and
-    // !mimic stay HF, and public never touches MT's PC queue.
+    // Worker offline -> server GIF lane on this node (dm-gif-lane.ts):
+    // MT's one HF clip + ~24h cooldown was unworkable and phone users
+    // cannot run the local worker, so !vid never burns HF quota now.
+    // Attached-image !vid animates that image server-side too (the
+    // image never leaves the node). !mimic alone stays HF — real
+    // motion transfer is the one job worth explicit ZeroGPU minutes.
+    // Public never touches MT's PC queue.
     const localEligible = command.kind === "vid" && Boolean(command.prompt)
       && !imageAtt && !this.isPublic();
-    if (adultMode && !localEligible
-        && !privateWanSpace(command.kind === "vid" ? "i2v" : "animate", wanEnv)) {
+    if (adultMode && command.kind === "mimic"
+        && !privateWanSpace("animate", wanEnv)) {
       await this.reply(message,
-        "🎬 Adult Mode video needs your own private Hugging Face Space 🔞 — community Spaces must never see adult prompts, and yours isn't wired yet. "
-        + "Turn Adult Mode off for video; adult !img still runs on AI Horde.");
+        "🎭 Adult Mode !mimic needs your own private Hugging Face Space 🔞 — community Spaces must never see adult prompts, and yours isn't wired yet. "
+        + "Adult !vid/!gif still work: the still comes from AI Horde and the animation never leaves this node.");
       return;
     }
     if (command.kind === "vid" && !command.prompt && !imageAtt) {
       await this.reply(message,
-        "🎬 Usage: `!vid <description>` generates a still then animates it (~4s Wan video), or attach an image + `!vid <motion>` to animate your image. "
+        "🎬 Usage: `!vid <description>` makes a motion clip (PC Wan video while your worker tab is open, otherwise a server GIF), or attach an image + `!vid <motion>` to animate your image. "
         + "`!mimic` needs BOTH an image (who) and a video (motion) attached in one message. `!help` lists everything.");
       return;
     }
@@ -1468,34 +1479,37 @@ export class DiscordDmAdultModeAssistant {
       return;
     }
     const hfConfigured = Boolean(((wanEnv).HF_TOKEN ?? "").trim());
-    if (localEligible) {
-      const state = await this.loadState().catch(() => undefined);
-      const route = decideVidRoute({
-        scope: "private", kind: "vid", hasImage: false, hasPrompt: true,
-        workerOnline: localWorkerOnline(state), hfConfigured,
-      });
-      if (route !== "hf") {
-        const queuedJob = await this.queueLocalJob(
-          message, command.prompt, adultMode, "vid-local-first");
-        if (queuedJob?.persisted) {
-          await this.reply(message, route === "local-first"
-            ? `🎬 Rendering on your PC GPU (${queuedJob.ahead === 0 ? "next up" : `${queuedJob.ahead} ahead of it`}): ${command.prompt.slice(0, 300)}\n`
-              + "Your browser worker is online, so !vid went local first — no ZeroGPU quota spent. "
-              + "The clip posts back here + your gallery when it renders; the worker window closes itself when done."
-            : `🎬 Queued for your PC GPU (${queuedJob.ahead === 0 ? "next up" : `${queuedJob.ahead} ahead of it`}): ${command.prompt.slice(0, 300)}\n`
-              + "The HF lane isn't configured on this node, so this is waiting on your browser worker instead of failing. "
-              + `One click on your PC starts it:\n[▶ Open worker — auto-starts](${queuedJob.workerLink})`);
-          console.info(`[local-gpu] !vid routed ${route} id=${queuedJob.jobId} adult=${adultMode}`);
-          return;
-        }
-        if (!hfConfigured) {
-          await this.reply(message,
-            "🎬 Neither lane could take that: HF_TOKEN is missing on this node and the local queue store didn't save. "
-            + "Send `!local` for the worker link, then try again.");
-          return;
-        }
-        // Local queue unavailable but HF is: fall through honestly.
+    if (command.kind === "vid") {
+      // Server GIF lane: attached image always animates on-node;
+      // prompt-only goes local-first while MT's worker heartbeat is
+      // fresh, otherwise server GIF (private AND public — phone
+      // followers get motion with no quota and no PC).
+      if (imageAtt) {
+        await this.handleServerGifCommand(message, command.prompt, adultMode, "vid");
+        return;
       }
+      if (localEligible) {
+        const state = await this.loadState().catch(() => undefined);
+        const route = decideVidRoute({
+          scope: "private", kind: "vid", hasImage: false, hasPrompt: true,
+          workerOnline: localWorkerOnline(state), hfConfigured,
+        });
+        if (route === "local-first") {
+          const queuedJob = await this.queueLocalJob(
+            message, command.prompt, adultMode, "vid-local-first");
+          if (queuedJob?.persisted) {
+            await this.reply(message,
+              `🎬 Rendering on your PC GPU (${queuedJob.ahead === 0 ? "next up" : `${queuedJob.ahead} ahead of it`}): ${command.prompt.slice(0, 300)}\n`
+              + "Your browser worker is online, so !vid went local first — no quota spent. "
+              + "The clip posts back here + your gallery when it renders; the worker window closes itself when done.");
+            console.info(`[local-gpu] !vid routed local-first id=${queuedJob.jobId} adult=${adultMode}`);
+            return;
+          }
+          // Local queue store unavailable: server GIF still works.
+        }
+      }
+      await this.handleServerGifCommand(message, command.prompt, adultMode, "vid");
+      return;
     }
     if (!hfConfigured) {
       await this.reply(message,
@@ -1524,11 +1538,9 @@ export class DiscordDmAdultModeAssistant {
           + `${command.prompt ? ` (${command.prompt.slice(0, 160)})` : ""}. `
         : "🎭 On it — Wan 2.2 Animate is putting your image through that motion. ")
       + "This runs on a free Hugging Face ZeroGPU Space and takes a few minutes; I'll post the clip + gallery link here when it lands. "
-      + (localEligible
-        ? "Your PC worker page hasn't checked in recently, so this went to HF — if quota is out, it falls back into your local queue automatically. "
-        : command.kind === "vid" && image && !this.isPublic()
-          ? "Attached-image animation stays on HF (your PC lane is text-to-video). "
-          : "")
+      + (command.kind === "mimic"
+        ? "This is the one lane that spends HF ZeroGPU minutes, on purpose. "
+        : "")
       + wanQuotaNote(priority),
       command.kind === "vid" ? "wan2.2-i2v · hf-zerogpu" : "wan2.2-animate · hf-zerogpu")
       .catch((error) => {
@@ -1565,6 +1577,152 @@ export class DiscordDmAdultModeAssistant {
       }
     });
     this.trackBackground(task);
+  }
+
+  /**
+   * Server GIF lane (MT 2026-12-22): !gif always, and !vid whenever
+   * the PC worker is offline / an image is attached / public. One
+   * still from the strict-free image chain (adult: AI Horde only —
+   * ADULT_IMG_HF_SPACE=0 so the private Space burns zero ZeroGPU),
+   * animated on this node with ffmpeg displacement. No HF quota, no
+   * cooldown, phone-friendly. Serialized on gifQueue: one ffmpeg at
+   * a time on the tiny node.
+   */
+  private async handleServerGifCommand(
+    message: DmMessage, prompt: string, adultMode: boolean,
+    source: "gif" | "vid",
+  ): Promise<void> {
+    const attachments = message.rich?.attachments ?? [];
+    const imageAtt = attachments.find((item) => isImageAttachment(item));
+    if (!prompt && !imageAtt) {
+      await this.reply(message,
+        "🎞️ Usage: `!gif <description>` generates a still and animates it into a looping GIF right here on the server — no quota, no cooldown. "
+        + "Or attach an image + `!gif <motion words>` to animate your image (water/fire/stars pick the motion).");
+      return;
+    }
+    const effect = serverGifEffectForPrompt(prompt);
+    await this.reply(message,
+      `🎞️ On it — making a server GIF (${effect} motion${prompt ? `: ${prompt.slice(0, 160)}` : ""}). `
+      + (imageAtt
+        ? "Animating your image on this node; it never leaves the server. "
+        : "Generating the still on the free image chain, then animating it on this node. ")
+      + "No Hugging Face quota spent. It posts here + your gallery when it lands.",
+      serverGifProviderLabel(effect))
+      .catch((error) => {
+        console.error("[discord-dm] server-gif ack failed:", error instanceof Error ? error.message : "unknown error");
+      });
+    const run = this.gifQueue.then(async () => {
+      let still: { bytes: Buffer; contentType: string };
+      if (imageAtt) {
+        const downloaded = await this.downloadAttachment(imageAtt, 8 * 1024 * 1024, "image");
+        still = { bytes: downloaded.bytes, contentType: downloaded.contentType };
+      } else {
+        const env = adultMode
+          ? { ...process.env, ADULT_IMG_HF_SPACE: "0" }
+          : process.env;
+        const generated = await generateDmImage(prompt, {
+          adultMode, env, fetchImpl: this.fetchImpl(),
+        });
+        still = { bytes: generated.bytes, contentType: generated.contentType };
+      }
+      const gif = await this.animateStillToGif(still.bytes, effect);
+      if (!gif) {
+        throw new Error("ffmpeg isn't available on this node right now, so the GIF couldn't be animated");
+      }
+      const label = prompt || "animated image";
+      const galleryLink = this.galleryLinkFor(message);
+      const state = await this.loadState().catch(() => undefined);
+      const embedText = [
+        `🎞️ ${label.slice(0, 500)}`,
+        galleryLink ? `Gallery: ${galleryLink}` : undefined,
+        state ? undefined : "(Gallery archive is unavailable on this node, so this GIF isn't saved to !img.)",
+      ].filter(Boolean).join("\n\n");
+      const provider = serverGifProviderLabel(effect);
+      const posted = await this.postAttachment(
+        message, gif, "image/gif", "generated.gif", embedText, provider);
+      if (!posted) throw new Error("Discord refused the GIF upload");
+      if (state) {
+        this.state = archiveDmGalleryItem(state, {
+          kind: "gif", messageId: posted.id, channelId: message.channelId,
+          prompt: label.slice(0, 500), provider,
+          ...(posted.url ? { url: posted.url } : {}),
+          ...(posted.attachmentId ? { attachmentId: posted.attachmentId } : {}),
+        });
+        await this.persistState();
+      }
+      await this.patchControls(message, posted.id,
+        this.personaEmbed(message, embedText, provider));
+      console.info(`[server-gif] done source=${source} effect=${effect} bytes=${gif.length} message=${posted.id}`);
+      const voiceId = await this.speakReply(message,
+        `Here's your GIF: ${label.slice(0, 300)}`);
+      if (this.isPublic()) {
+        await this.deleteUserMessage(message);
+        if (voiceId) await this.scheduleSelfDelete(message, [voiceId]);
+      }
+    });
+    this.gifQueue = run.catch(() => undefined);
+    this.trackBackground(run.catch(async (error) => {
+      console.error("[discord-dm] server-gif failed:", error instanceof Error ? error.message : "unknown error");
+      // Private prompt-only !vid keeps the PC queue as last resort.
+      if (source === "vid" && !imageAtt && !this.isPublic() && prompt) {
+        const queuedJob = await this.queueLocalJob(
+          message, prompt, adultMode, "vid-hf-fallback").catch(() => undefined);
+        if (queuedJob?.persisted) {
+          await this.reply(message,
+            `🎞️ Server GIF lane: ${sanitizeHordeReason(error instanceof Error ? error.message : "") || "it failed"}.\n`
+            + `Fell back to your PC GPU queue (${queuedJob.ahead === 0 ? "next up" : `${queuedJob.ahead} ahead of it`}): ${prompt.slice(0, 300)}\n`
+            + `One click on your PC starts the worker:\n[▶ Open worker — auto-starts](${queuedJob.workerLink})`)
+            .catch(() => undefined);
+          return;
+        }
+      }
+      await this.failureReply(message, undefined,
+        sanitizeHordeReason(error instanceof Error ? error.message : "")
+        || "the server GIF lane failed").catch(() => undefined);
+    }));
+  }
+
+  /** Animate one still into a looping GIF with displacement maps. */
+  private async animateStillToGif(
+    stillBytes: Buffer, effect: ReturnType<typeof serverGifEffectForPrompt>,
+  ): Promise<Buffer | undefined> {
+    const binary = await this.resolveFfmpeg();
+    if (!binary) return undefined;
+    const directory = await mkdtemp(join(tmpdir(), "apollo-server-gif-"));
+    try {
+      const { writeFile } = await import("node:fs/promises");
+      const inputPath = join(directory, "still");
+      const outputPath = join(directory, "out.gif");
+      await writeFile(inputPath, stillBytes);
+      // Probe dimensions from ffmpeg's own banner (no ffprobe here).
+      const probe = await new Promise<string>((resolve) => {
+        execFile(binary, ["-hide_banner", "-i", inputPath],
+          { timeout: 30_000, maxBuffer: 1024 * 1024 },
+          (_error, _stdout, stderr) => resolve(stderr ?? ""));
+      });
+      const match = /Video:[^\n]*?\b(\d{2,5})x(\d{2,5})\b/.exec(probe);
+      const { width, height } = serverGifDimensions(
+        match ? Number(match[1]) : 480, match ? Number(match[2]) : 480);
+      const ok = await new Promise<boolean>((resolve) => {
+        execFile(binary, [
+          "-hide_banner", "-loglevel", "error", "-threads", "1", "-y",
+          "-loop", "1", "-t", String(SERVER_GIF_SECONDS), "-i", inputPath,
+          ...serverGifMapInputs(width, height, effect),
+          "-filter_complex", serverGifFilter(width, height, effect),
+          "-loop", "0", outputPath,
+        ], { timeout: 180_000, maxBuffer: 1024 * 1024 }, (error) => {
+          if (error) console.error(`[server-gif] ffmpeg failed effect=${effect} ${width}x${height}:`, error.message);
+          resolve(!error);
+        });
+      });
+      if (!ok) return undefined;
+      const gif = await readFile(outputPath).catch(() => undefined);
+      if (!gif || gif.length < 1000) return undefined;
+      if (gif.length <= MAX_GIF_BYTES) return gif;
+      return this.shrinkGifBytes(gif);
+    } finally {
+      await rm(directory, { recursive: true, force: true }).catch(() => undefined);
+    }
   }
 
   private async finishWanCommand(
