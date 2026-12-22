@@ -362,6 +362,7 @@ export function normalizePrivateDmState(value: unknown): PrivateDmState {
       if (typeof item.messageId !== "string" || !/^\d{5,30}$/.test(item.messageId)) continue;
       gallery.push({
         id: item.id, kind: item.kind, messageId: item.messageId,
+        ...(typeof item.attachmentId === "string" && /^\d{5,30}$/.test(item.attachmentId) ? { attachmentId: item.attachmentId } : {}),
         ...(typeof item.channelId === "string" && /^\d{5,30}$/.test(item.channelId) ? { channelId: item.channelId } : {}),
         ...(typeof item.url === "string" && item.url.startsWith("https://") ? { url: item.url.slice(0, 2048) } : {}),
         ...(typeof item.prompt === "string" && item.prompt ? { prompt: item.prompt.slice(0, 500) } : {}),
@@ -393,7 +394,8 @@ export function mergeGalleryInto(primary: PrivateDmState, other: PrivateDmState)
   const gallery: NonNullable<PrivateDmState["gallery"]> = [];
   for (const item of [...(primary.gallery ?? []), ...(other.gallery ?? [])]) {
     if (deleted.includes(item.messageId)) continue;
-    const at = gallery.findIndex((entry) => entry.messageId === item.messageId);
+    const at = gallery.findIndex((entry) => entry.messageId === item.messageId
+      || (item.attachmentId && entry.attachmentId === item.attachmentId));
     if (at >= 0) {
       // Same item both sides: keep whichever carries the CDN url /
       // channel / prompt — a stale urlless copy must never shadow
@@ -405,6 +407,10 @@ export function mergeGalleryInto(primary: PrivateDmState, other: PrivateDmState)
         ...(kept.channelId ?? item.channelId ? { channelId: kept.channelId ?? item.channelId } : {}),
         ...(kept.prompt ?? item.prompt ? { prompt: kept.prompt ?? item.prompt } : {}),
         ...(kept.provider ?? item.provider ? { provider: kept.provider ?? item.provider } : {}),
+        ...(kept.attachmentId ?? item.attachmentId ? { attachmentId: kept.attachmentId ?? item.attachmentId } : {}),
+        // A healed real message id beats a paste-restore placeholder
+        // (placeholder messageId === attachmentId).
+        messageId: kept.messageId !== kept.attachmentId ? kept.messageId : item.messageId,
       };
       continue;
     }
