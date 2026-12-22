@@ -2,8 +2,8 @@ name: Gallery link mint (encrypted output)
 # Mints fresh signed private + public Discord gallery URLs for MT and
 # posts them RSA-encrypted to the diagnostics issue. The repo is public,
 # so signed capability links must never appear in logs/comments in
-# plaintext. Secret family matches resolvePrivateDmControlSecret on
-# Node 2, where only DISCORD_BOT_TOKEN of that family is synced.
+# plaintext. Tries the resolvePrivateDmControlSecret family in order and
+# keeps whichever secret the live Node 2 gallery actually accepts.
 on:
   workflow_dispatch:
 permissions:
@@ -16,6 +16,9 @@ jobs:
     steps:
       - name: Mint gallery URLs (encrypted)
         env:
+          PRIVATE_DM_CONTROL_SECRET: ${{ secrets.PRIVATE_DM_CONTROL_SECRET }}
+          BOT_SECRET_KEY: ${{ secrets.BOT_SECRET_KEY }}
+          STREAMWEAVER_API_KEY: ${{ secrets.STREAMWEAVER_API_KEY }}
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
@@ -33,30 +36,38 @@ jobs:
           -----END PUBLIC KEY-----
           PEM
           python3 - <<'PY'
-          import base64, hashlib, hmac, json, os, subprocess, time, urllib.request
-          secret = os.environ["DISCORD_BOT_TOKEN"].strip()
-          assert secret, "DISCORD_BOT_TOKEN absent"
+          import base64, hashlib, hmac, json, os, subprocess, time, urllib.request, urllib.error
           channel = "1416041303707353119"
-          def mint(path, scope):
+          def mint(path, scope, secret):
               payload = {"v": 1, "c": channel, "e": int(time.time() * 1000) + 30 * 24 * 3600 * 1000, "s": scope}
               body = base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":")).encode()).decode().rstrip("=")
               sig = base64.urlsafe_b64encode(hmac.new(secret.encode(), body.encode(), hashlib.sha256).digest()).decode().rstrip("=")
               return f"https://apollo-node-2.hostless.app{path}?k={body}.{sig}"
-          urls = {"PRIVATE": mint("/api/private-chat/gallery", "gallery"),
-                  "PUBLIC": mint("/api/public-chat/gallery", "public-gallery")}
-          lines = ["gallery-link-mint v1"]
-          for name, url in urls.items():
+          def status(url):
               req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
               try:
-                  with urllib.request.urlopen(req, timeout=30) as resp:
-                      status = resp.status
-              except urllib.error.HTTPError as e:
-                  status = e.code
-              lines.append(f"STATUS {name}={status}")
-              enc = subprocess.run(["openssl", "pkeyutl", "-encrypt", "-pubin", "-inkey", "/tmp/pub.pem",
-                                    "-pkeyopt", "rsa_padding_mode:oaep", "-pkeyopt", "rsa_oaep_md:sha256"],
-                                   input=url.encode(), capture_output=True, check=True).stdout
-              lines.append(f"{name} {base64.b64encode(enc).decode()}")
+                  with urllib.request.urlopen(req, timeout=30) as resp: return resp.status
+              except urllib.error.HTTPError as e: return e.code
+          candidates = [n for n in ("PRIVATE_DM_CONTROL_SECRET", "BOT_SECRET_KEY", "STREAMWEAVER_API_KEY", "DISCORD_BOT_TOKEN")
+                        if os.environ.get(n, "").strip()]
+          lines = ["gallery-link-mint v1", "CANDIDATES " + ",".join(candidates)]
+          chosen = None
+          for name in candidates:
+              secret = os.environ[name].strip()
+              priv = mint("/api/private-chat/gallery", "gallery", secret)
+              st = status(priv)
+              lines.append(f"TRY {name}={st}")
+              if st == 200:
+                  chosen = (name, priv, mint("/api/public-chat/gallery", "public-gallery", secret))
+                  break
+          if chosen:
+              name, priv, pub_url = chosen
+              lines.append(f"STATUS PRIVATE=200 PUBLIC={status(pub_url)} SECRET_NAME={name}")
+              for label, url in (("PRIVATE", priv), ("PUBLIC", pub_url)):
+                  enc = subprocess.run(["openssl", "pkeyutl", "-encrypt", "-pubin", "-inkey", "/tmp/pub.pem",
+                                        "-pkeyopt", "rsa_padding_mode:oaep", "-pkeyopt", "rsa_oaep_md:sha256"],
+                                       input=url.encode(), capture_output=True, check=True).stdout
+                  lines.append(f"{label} {base64.b64encode(enc).decode()}")
           data = json.dumps({"body": "\n".join(lines)}).encode()
           req = urllib.request.Request(
               "https://api.github.com/repos/Mtman1987/ApolloStation/issues/775/comments",
