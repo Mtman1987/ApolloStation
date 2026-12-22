@@ -317,6 +317,13 @@ test("signed gallery lists items and Set GIF updates private-dm state", async ()
   assert.match(get.res.body, /a cat/);
   assert.match(get.res.body, /Set as shown GIF/);
   assert.match(get.res.body, /slideshow/);
+  // Slideshow fullscreen + settable interval, 5-minute default (MT 2026-12-22)
+  assert.match(get.res.body, /id="fullscreen"/);
+  assert.match(get.res.body, /requestFullscreen/);
+  assert.match(get.res.body, /<option value="300" selected>5 minutes<\/option>/);
+  assert.match(get.res.body, /spmt-gallery-slideshow-seconds/);
+  assert.match(get.res.body, /id="playpause"/);
+  assert.doesNotMatch(get.res.body, /setInterval\(\(\)=>show\(at\+1\),60000\)/);
 
   const post = mockExchange("POST", "item=gif-1");
   await web.handle(post.req, post.res,
