@@ -8,6 +8,9 @@ export interface StreamWeaverPersonaConfigV1 {
   personaId: string;
   displayName: string;
   aliases: string[];
+  /** Full provider account names (e.g. Twitch @athenabot87): the only
+   *  mention form that may summon this bot into another stream. */
+  botAccountNames?: string[];
   ownerCanonicalUserId: string;
   homeChannelIds: string[];
   summonWindowMs: number;
@@ -190,22 +193,45 @@ export function planStreamWeaverPersonaRoute(delivery: NormalizedChatDeliveryV1,
   assertConfig(config);
   const message = delivery.message;
   if (message.actor.isBot) return { kind: "ignored", reason: "bot" };
+  // Trigger rules (MT 2026-12-22). aliases[0] is the bot NAME; the rest
+  // are extra aliases, capped at 3, owner/admin only outside the home
+  // stream. Cross-stream (Twitch especially): casual name/alias NEVER
+  // summons — only the full @botaccount mention or a reply to the bot,
+  // and only from the bot owner or that stream's streamer. Once called
+  // in, the bot may interact normally for 10 minutes; each interaction
+  // refreshes the window, then it leaves. Home stream: no restriction.
+  // (!ignore @botname is a later command suppressing name/alias for
+  // that user; full @account and reply always still work.)
+  const name = (config.displayName || config.aliases[0] || "").toLowerCase();
+  const aliases = config.aliases.slice(1, 4).map((a) => a.toLowerCase());
+  const accountNames = [...(config.botAccountNames ?? []),
+    ...config.aliases.filter((a) => /[0-9_]/.test(a))].map((a) => a.toLowerCase().replace(/^@/, ""));
   const owner = message.actor.canonicalUserId === config.ownerCanonicalUserId;
-  const explicit = mentioned(message.text, config.aliases);
-  const casual = addressed(message.text, config.aliases);
+  const streamer = message.actor.roles.includes("broadcaster");
+  const admin = owner || message.actor.roles.includes("moderator");
   const home = config.homeChannelIds.includes(message.channelId);
   const now = Date.parse(message.occurredAt);
   const active = Boolean(activeSummonExpiresAt && Number.isFinite(Date.parse(activeSummonExpiresAt)) && Date.parse(activeSummonExpiresAt) > now);
-  if (!owner && !explicit) return { kind: "ignored", reason: "not-addressed" };
-  if (!owner && !home && !active) return { kind: "ignored", reason: "outside-summon-window" };
-  if (owner && !casual) return { kind: "ignored", reason: "not-addressed" };
+  const fullMention = accountNames.some((a) => mentioned(message.text, [a]));
+  const replyToBot = Boolean(message.replyTo?.authorUsername
+    && [...accountNames, name, ...aliases].includes(message.replyTo.authorUsername.toLowerCase().replace(/^@/, "")));
+  const nameAddressed = addressed(message.text, [name, ...config.aliases.slice(0, 1)]);
+  const aliasAddressed = aliases.length > 0 && addressed(message.text, aliases);
+  const summon = fullMention || replyToBot;
+  let invoke = false;
+  if (home) invoke = summon || nameAddressed || aliasAddressed;
+  else if (active) invoke = summon || nameAddressed || (aliasAddressed && admin);
+  else if (summon && (owner || streamer)) invoke = true;
+  if (!invoke) {
+    return { kind: "ignored", reason: !home && !active && (nameAddressed || aliasAddressed || summon)
+      ? "outside-summon-window" : "not-addressed" };
+  }
   const userId = message.actor.canonicalUserId ?? "provider:" + message.provider + ":" + message.actor.providerUserId;
   const presentation:CommunityAssistantPresentationInputV1={personaId:config.personaId,displayName:config.displayName,instructions:config.instructions,memoryPolicy:config.memoryPolicy};
-  const invocation: StreamWeaverPersonaInvocationV1 = { schemaVersion: 1, tenantId: config.tenantId, personaId: config.personaId, userId, message: stripAddress(message.text, config.aliases), surface: "stream", provider: message.provider, channelId: message.channelId, conversationId: "streamweaver:" + config.personaId + ":chat:" + message.provider + ":" + message.channelId, idempotencyKey: "streamweaver-persona:" + delivery.deliveryId, occurredAt: message.occurredAt, presentation };
-  const openSummonUntil = owner && !home ? new Date(now + config.summonWindowMs).toISOString() : undefined;
+  const invocation: StreamWeaverPersonaInvocationV1 = { schemaVersion: 1, tenantId: config.tenantId, personaId: config.personaId, userId, message: stripAddress(message.text, [...accountNames, ...config.aliases]), surface: "stream", provider: message.provider, channelId: message.channelId, conversationId: "streamweaver:" + config.personaId + ":chat:" + message.provider + ":" + message.channelId, idempotencyKey: "streamweaver-persona:" + delivery.deliveryId, occurredAt: message.occurredAt, presentation };
+  const openSummonUntil = !home ? new Date(now + 10 * 60 * 1000).toISOString() : undefined;
   return { kind: "invoke", invocation, ...(openSummonUntil ? { openSummonUntil } : {}) };
 }
-
 function mentioned(text: string, aliases: string[]): boolean { return aliases.some((alias) => new RegExp("(^|\\s)@" + escapeRegex(alias) + "(?:\\b|$)", "i").test(text)); }
 function addressed(text: string, aliases: string[]): boolean { return aliases.some((alias) => new RegExp("(^|[^a-z0-9_])(?:@|!|hey\\s+)?" + escapeRegex(alias) + "(?:[^a-z0-9_]|$)", "i").test(text)); }
 function stripAddress(text: string, aliases: string[]): string { let value = text.trim(); for (const alias of aliases) value = value.replace(new RegExp("^(?:hey\\s+)?[!@]?" + escapeRegex(alias) + "[,!:;\\s-]*", "i"), ""); return value.trim() || text.trim(); }
