@@ -506,15 +506,24 @@ export async function loadPrivateDmState(store: DevStoreLike, scope: DiscordEmbe
   return normalizePrivateDmState(await store.load(discordEmbedStateKey(scope)));
 }
 
-export async function savePrivateDmState(store: DevStoreLike, state: PrivateDmState, scope: DiscordEmbedScope = "private"): Promise<void> {
+export async function savePrivateDmState(
+  store: DevStoreLike, state: PrivateDmState, scope: DiscordEmbedScope = "private",
+  options: { freshAlreadyMerged?: boolean } = {},
+): Promise<void> {
   // Merge gallery/tombstones/pending-deletes over the fresh record so
   // a web-process toggle save can never clobber a gallery item the
-  // gateway archived a moment earlier (and vice versa).
+  // gateway archived a moment earlier (and vice versa). Callers that
+  // JUST merged over a fresh load (gateway persistState) skip the
+  // second load: every dev-store load is a Discord REST call in MT's
+  // DM channel, and redundant loads are what kept the channel's
+  // rate-limit bucket drained (MT 2026-12-22).
   let merged = state;
-  try {
-    const fresh = await loadPrivateDmState(store, scope);
-    merged = mergeGalleryInto(state, fresh);
-  } catch { /* fresh read failed: save what we have */ }
+  if (!options.freshAlreadyMerged) {
+    try {
+      const fresh = await loadPrivateDmState(store, scope);
+      merged = mergeGalleryInto(state, fresh);
+    } catch { /* fresh read failed: save what we have */ }
+  }
   const value = { ...merged, updatedAt: new Date().toISOString() };
   const key = discordEmbedStateKey(scope);
   if (store.saveNow) await store.saveNow(key, value);
@@ -568,9 +577,32 @@ export function cdnUrlFresh(url: string | undefined, nowMs: number = Date.now())
   } catch { return false; }
 }
 
-export interface DiscordRestResult { status: number; body: unknown }
+export interface DiscordRestResult {
+  status: number; body: unknown;
+  /** On 429: Discord's retry_after in ms + bucket/scope headers, so
+   *  callers and logs can say WHICH bucket and HOW LONG instead of a
+   *  bare "rate-limiting, refresh in a minute" (MT 2026-12-22). */
+  retryAfterMs?: number; bucket?: string; scope?: string;
+}
 
-/** Bounded Discord REST call: honors 429 retry_after, never logs tokens. */
+/** Route template with snowflakes masked, for rate-limit logs. */
+function discordRouteTemplate(method: string, path: string): string {
+  return `${method} ${path.split("?")[0]!.replace(/\/\d{5,30}/g, "/:id")}`;
+}
+
+/** Bucket pacing state learned from X-RateLimit-* headers, keyed by
+ *  bucket + channel (Discord's major parameter). When a bucket reports
+ *  remaining=0 we wait for its reset BEFORE sending instead of
+ *  spending a request to earn a 429. */
+const discordBucketPacing = new Map<string, { remaining: number; resetAtMs: number }>();
+
+/**
+ * Bounded Discord REST call. 429 handling honors Discord's full
+ * retry_after (the old 10s cap retried EARLY whenever retry_after was
+ * longer, re-draining the bucket and making the limit feel permanent),
+ * logs bucket/scope/retry_after, and paces pre-emptively off the
+ * X-RateLimit-Remaining/Reset-After headers. Never logs tokens.
+ */
 export async function discordRest(
   token: string,
   method: string,
@@ -578,7 +610,17 @@ export async function discordRest(
   body?: unknown,
   fetchImpl: typeof fetch = fetch,
 ): Promise<DiscordRestResult> {
+  const channelId = /\/channels\/(\d{5,30})/.exec(path)?.[1] ?? "";
   for (let attempt = 0; ; attempt += 1) {
+    // Pre-emptive pacing: a known-exhausted bucket for this channel
+    // waits out its reset (bounded) rather than firing into a 429.
+    for (const [key, pacing] of discordBucketPacing) {
+      if (!key.endsWith(`:${channelId}`) || pacing.remaining > 0) continue;
+      const waitMs = pacing.resetAtMs - Date.now();
+      if (waitMs > 0 && waitMs <= 15_000) {
+        await new Promise((resolve) => setTimeout(resolve, waitMs + 50));
+      }
+    }
     const response = await fetchImpl(`${DISCORD_API}${path}`, {
       method,
       headers: {
@@ -589,14 +631,33 @@ export async function discordRest(
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       signal: AbortSignal.timeout(15_000),
     });
-    if (response.status === 429 && attempt < 2) {
+    const bucket = response.headers.get("x-ratelimit-bucket") ?? undefined;
+    const remaining = Number(response.headers.get("x-ratelimit-remaining"));
+    const resetAfterSec = Number(response.headers.get("x-ratelimit-reset-after"));
+    if (bucket && Number.isFinite(remaining)) {
+      discordBucketPacing.set(`${bucket}:${channelId}`, {
+        remaining,
+        resetAtMs: Date.now() + (Number.isFinite(resetAfterSec) ? resetAfterSec * 1000 : 1000),
+      });
+    }
+    if (response.status === 429) {
       let retryAfterMs = 1000;
+      let parsed: unknown = null;
       try {
-        const parsed = await response.json() as { retry_after?: unknown };
-        if (Number(parsed?.retry_after) > 0) retryAfterMs = Number(parsed.retry_after) * 1000;
+        parsed = await response.json();
+        const retryAfter = Number((parsed as { retry_after?: unknown })?.retry_after);
+        if (retryAfter > 0) retryAfterMs = retryAfter * 1000;
       } catch { /* keep default */ }
-      await new Promise((resolve) => setTimeout(resolve, Math.min(retryAfterMs, 10_000)));
-      continue;
+      const scope = response.headers.get("x-ratelimit-scope")
+        ?? ((parsed as { global?: unknown })?.global === true ? "global" : undefined);
+      console.warn(`[discord-rest] 429 bucket=${bucket ?? "?"} scope=${scope ?? "?"}`
+        + ` retry_after=${(retryAfterMs / 1000).toFixed(2)}s route=${discordRouteTemplate(method, path)} attempt=${attempt + 1}`);
+      if (attempt < 2 && retryAfterMs <= 60_000) {
+        await new Promise((resolve) => setTimeout(resolve, retryAfterMs + 100));
+        continue;
+      }
+      return { status: 429, body: parsed, retryAfterMs,
+        ...(bucket ? { bucket } : {}), ...(scope ? { scope } : {}) };
     }
     if (response.status === 204) return { status: 204, body: null };
     let parsed: unknown = null;
@@ -619,14 +680,21 @@ export async function fetchAttachmentUrlResult(
   channelId: string,
   messageId: string,
   fetchImpl: typeof fetch = fetch,
-): Promise<{ url?: string; status: number }> {
+): Promise<{ url?: string; status: number; retryAfterMs?: number; attachmentId?: string }> {
   const result = await discordRest(token, "GET", `/channels/${channelId}/messages/${messageId}`, undefined, fetchImpl);
-  if (result.status !== 200) return { status: result.status };
+  if (result.status !== 200) {
+    return { status: result.status,
+      ...(result.retryAfterMs ? { retryAfterMs: result.retryAfterMs } : {}) };
+  }
   const attachments = recordOf(result.body)?.attachments;
   if (!Array.isArray(attachments)) return { status: 200 };
   for (const item of attachments) {
     const url = recordOf(item)?.url;
-    if (typeof url === "string" && url.startsWith("https://")) return { url, status: 200 };
+    const attachmentId = recordOf(item)?.id;
+    if (typeof url === "string" && url.startsWith("https://")) {
+      return { url, status: 200,
+        ...(typeof attachmentId === "string" ? { attachmentId } : {}) };
+    }
   }
   return { status: 200 };
 }
