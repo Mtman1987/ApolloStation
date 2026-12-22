@@ -34,7 +34,7 @@ const DISCORD_API = "https://discord.com/api/v10";
 const TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const CONTROL_FIELD_NAME = "\u200B";
 
-export type PrivateDmControlAction = "g" | "d" | "a";
+export type PrivateDmControlAction = "g" | "d" | "a" | "v";
 
 export interface PrivateDmControlPayload {
   v: 1;
@@ -53,6 +53,14 @@ export interface PrivateDmState {
   gallery?: import("./dm-image-gallery.js").DmGalleryItem[];
   gifEnabled: boolean;
   adultMode?: boolean;
+  /** Speaker toggle (MT 2026-12-21): every bot reply also spoken as a
+   *  voice note until toggled off. Separate per scope record. */
+  voiceEnabled?: boolean;
+  /** Public self-cleaning queue: chat embeds + voice notes delete
+   *  themselves ~10min after posting; persisted so a redeploy/restart
+   *  inside the window still cleans up. Archived gallery media is
+   *  never queued (deleting it would break the gallery). */
+  pendingDeletes?: Array<{ channelId: string; messageId: string; deleteAt: number }>;
   gifMessageId?: string;
   /** Channel holding the GIF message (public GIFs may live in another channel). */
   gifChannelId?: string;
@@ -137,7 +145,7 @@ export function verifyPrivateDmControlToken(
   } catch { return undefined; }
   if (payload.v !== 1) return undefined;
   if (!/^\d{5,30}$/.test(payload.c ?? "") || !/^\d{5,30}$/.test(payload.m ?? "")) return undefined;
-  if (payload.a !== "g" && payload.a !== "d" && payload.a !== "a") return undefined;
+  if (payload.a !== "g" && payload.a !== "d" && payload.a !== "a" && payload.a !== "v") return undefined;
   if (payload.a !== expectedAction) return undefined; // action-bound
   if (payload.s !== undefined && payload.s !== "private" && payload.s !== "public") return undefined;
   // Adult Mode does not exist on the public surface: a public-scoped
@@ -155,6 +163,14 @@ export function buildControlField(input: {
   messageId: string;
   gifEnabled: boolean;
   adultMode?: boolean;
+  /** Speaker toggle (MT 2026-12-21): every bot reply also spoken as a
+   *  voice note until toggled off. Separate per scope record. */
+  voiceEnabled?: boolean;
+  /** Public self-cleaning queue: chat embeds + voice notes delete
+   *  themselves ~10min after posting; persisted so a redeploy/restart
+   *  inside the window still cleans up. Archived gallery media is
+   *  never queued (deleting it would break the gallery). */
+  pendingDeletes?: Array<{ channelId: string; messageId: string; deleteAt: number }>;
   gifMessageId?: string;
   secret: string;
   nowMs?: number;
@@ -170,16 +186,18 @@ export function buildControlField(input: {
     return `${base}${PRIVATE_DM_CONTROL_PATH}?k=${encodeURIComponent(token)}&a=${action}`;
   };
   const gifIcon = input.gifEnabled ? "🚫" : "🎞️";
+  const voiceIcon = input.voiceEnabled ? "🔊" : "🔇";
   if (input.scope === "public") {
+    // Public strip: GIF + voice + trash — never the adult toggle.
     return {
       name: CONTROL_FIELD_NAME,
-      value: `[${gifIcon}](${link("g")}) [🗑️](${link("d")})`,
+      value: `[${gifIcon}](${link("g")}) [${voiceIcon}](${link("v")}) [🗑️](${link("d")})`,
     };
   }
   const adultIcon = input.adultMode ? "🔞" : "🔒";
   return {
     name: CONTROL_FIELD_NAME,
-    value: `[${gifIcon}](${link("g")}) [${adultIcon}](${link("a")}) [🗑️](${link("d")})`,
+    value: `[${gifIcon}](${link("g")}) [${adultIcon}](${link("a")}) [${voiceIcon}](${link("v")}) [🗑️](${link("d")})`,
   };
 }
 
@@ -259,13 +277,23 @@ export function normalizePrivateDmState(value: unknown): PrivateDmState {
   const record = value && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown> : {};
   const id = (item: unknown) => typeof item === "string" && /^\d{5,30}$/.test(item) ? item : undefined;
-  const state: PrivateDmState = { gifEnabled: record.gifEnabled === true, adultMode: record.adultMode === true };
+  const state: PrivateDmState = { gifEnabled: record.gifEnabled === true, adultMode: record.adultMode === true, voiceEnabled: record.voiceEnabled === true };
   const lastKnownId = id(record.lastKnownId); if (lastKnownId) state.lastKnownId = lastKnownId;
   const gifMessageId = id(record.gifMessageId); if (gifMessageId) state.gifMessageId = gifMessageId;
   const gifChannelId = id(record.gifChannelId); if (gifChannelId) state.gifChannelId = gifChannelId;
   if (typeof record.gifUrl === "string" && record.gifUrl.startsWith("https://")) state.gifUrl = record.gifUrl.slice(0, 2048);
   const gifSourceMessageId = id(record.gifSourceMessageId); if (gifSourceMessageId) state.gifSourceMessageId = gifSourceMessageId;
   if (typeof record.updatedAt === "string") state.updatedAt = record.updatedAt;
+  if (Array.isArray(record.pendingDeletes)) {
+    const pending = record.pendingDeletes.filter((item): item is { channelId: string; messageId: string; deleteAt: number } => {
+      const entry = item as Record<string, unknown> | null;
+      return Boolean(entry && typeof entry === "object"
+        && typeof entry.channelId === "string" && /^\d{5,30}$/.test(entry.channelId)
+        && typeof entry.messageId === "string" && /^\d{5,30}$/.test(entry.messageId)
+        && typeof entry.deleteAt === "number" && Number.isFinite(entry.deleteAt));
+    }).slice(-100);
+    if (pending.length) state.pendingDeletes = pending;
+  }
   // Gallery index is normalized inline (no import cycle with dm-image-gallery).
   if (Array.isArray(record.gallery)) {
     const gallery: NonNullable<PrivateDmState["gallery"]> = [];
@@ -273,7 +301,7 @@ export function normalizePrivateDmState(value: unknown): PrivateDmState {
       if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
       const item = raw as Record<string, unknown>;
       if (typeof item.id !== "string" || !/^[\w-]{1,80}$/.test(item.id)) continue;
-      if (item.kind !== "image" && item.kind !== "gif") continue;
+      if (item.kind !== "image" && item.kind !== "gif" && item.kind !== "video") continue;
       if (typeof item.messageId !== "string" || !/^\d{5,30}$/.test(item.messageId)) continue;
       gallery.push({
         id: item.id, kind: item.kind, messageId: item.messageId,
@@ -423,6 +451,59 @@ export interface PrivateDmControlWebOptions {
  * REST with the bot token. The token's channel is the only channel ever
  * touched, and it must be MT's DM channel when that is configured.
  */
+/**
+ * Delete a message that may have been posted by our persona webhook
+ * (public surface): bot DELETE first (works with Manage Messages),
+ * then the webhook's own delete endpoint using the channel webhook
+ * list (token used transiently, never stored or logged).
+ */
+export async function deleteDiscordMessage(
+  botToken: string, channelId: string, messageId: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<boolean> {
+  const direct = await discordRest(botToken, "DELETE",
+    `/channels/${channelId}/messages/${messageId}`, undefined, fetchImpl).catch(() => undefined);
+  if (direct && (direct.status === 204 || direct.status === 404)) return true;
+  const hooks = await discordRest(botToken, "GET",
+    `/channels/${channelId}/webhooks`, undefined, fetchImpl).catch(() => undefined);
+  if (hooks?.status === 200 && Array.isArray(hooks.body)) {
+    for (const raw of hooks.body as Array<Record<string, unknown>>) {
+      if (typeof raw.id !== "string" || typeof raw.token !== "string") continue;
+      const viaHook = await fetchImpl(
+        `${DISCORD_API}/webhooks/${raw.id}/${raw.token}/messages/${messageId}`,
+        { method: "DELETE", signal: AbortSignal.timeout(15_000) }).catch(() => undefined);
+      if (viaHook && (viaHook.status === 204 || viaHook.status === 404)) return true;
+    }
+  }
+  return false;
+}
+
+/** Edit an embed message that may be webhook-posted (public): bot PATCH
+ *  only edits the bot's own messages, so fall back to the webhook edit
+ *  endpoint. Returns true when Discord accepted either path. */
+export async function patchEmbedMessage(
+  botToken: string, channelId: string, messageId: string,
+  embed: DiscordEmbed, fetchImpl: typeof fetch = fetch,
+): Promise<boolean> {
+  const body = { embeds: [embed], allowed_mentions: { parse: [] } };
+  const direct = await discordRest(botToken, "PATCH",
+    `/channels/${channelId}/messages/${messageId}`, body, fetchImpl).catch(() => undefined);
+  if (direct?.status === 200) return true;
+  const hooks = await discordRest(botToken, "GET",
+    `/channels/${channelId}/webhooks`, undefined, fetchImpl).catch(() => undefined);
+  if (hooks?.status === 200 && Array.isArray(hooks.body)) {
+    for (const raw of hooks.body as Array<Record<string, unknown>>) {
+      if (typeof raw.id !== "string" || typeof raw.token !== "string") continue;
+      const viaHook = await fetchImpl(
+        `${DISCORD_API}/webhooks/${raw.id}/${raw.token}/messages/${messageId}`,
+        { method: "PATCH", headers: { "content-type": "application/json" },
+          body: JSON.stringify(body), signal: AbortSignal.timeout(15_000) }).catch(() => undefined);
+      if (viaHook?.status === 200) return true;
+    }
+  }
+  return false;
+}
+
 export class PrivateDmControlWeb {
   constructor(private readonly options: PrivateDmControlWebOptions = {}) {}
 
@@ -443,13 +524,13 @@ export class PrivateDmControlWeb {
       return sendHtml(response, 403, controlPage("Wrong channel", "That control link does not belong to this DM."));
     }
     if (request.method === "GET") {
-      const label = action === "d" ? "🗑️ Delete this reply" : action === "a" ? "🔞 Toggle Adult Mode" : "🎞️ Toggle special GIF";
+      const label = action === "d" ? "🗑️ Delete this reply" : action === "a" ? "🔞 Toggle Adult Mode" : action === "v" ? "🔊 Toggle voice replies" : "🎞️ Toggle special GIF";
       const form = `<form method="post" action="${PRIVATE_DM_CONTROL_PATH}?k=${encodeURIComponent(token)}&amp;a=${esc(action)}"><button type="submit">${label}</button></form>`;
       if (action === "d") {
         return sendHtml(response, 200, controlPage("Delete this reply?", "One more tap and Athena's reply is gone.", form));
       }
       const auto = `<script>document.querySelector('form').submit();</script>`;
-      return sendHtml(response, 200, controlPage(action === "a" ? "Adult Mode" : "Special GIF", "Toggling… if nothing happens, tap the button.", form + auto));
+      return sendHtml(response, 200, controlPage(action === "a" ? "Adult Mode" : action === "v" ? "Voice replies" : "Special GIF", "Toggling… if nothing happens, tap the button.", form + auto));
     }
     if (request.method !== "POST") {
       return sendHtml(response, 405, controlPage("Method not allowed", "Open the link normally from Discord."));
@@ -463,12 +544,27 @@ export class PrivateDmControlWeb {
     const fetchImpl = this.options.fetchImpl ?? fetch;
     try {
       if (action === "d") {
-        const result = await discordRest(botToken, "DELETE",
-          `/channels/${payload.c}/messages/${payload.m}`, undefined, fetchImpl);
-        if (result.status === 204 || result.status === 404) {
+        if (await deleteDiscordMessage(botToken, payload.c, payload.m, fetchImpl)) {
           return sendHtml(response, 200, controlPage("Deleted 🗑️", "That reply is gone. You can close this tab."));
         }
-        return sendHtml(response, 502, controlPage("Delete failed", `Discord answered HTTP ${result.status}. Try again in a moment.`));
+        return sendHtml(response, 502, controlPage("Delete failed", "Discord would not delete that reply. Try again in a moment."));
+      }
+      if (action === "v") {
+        const store = this.options.devStore ?? await loadPrivateDmDevStore();
+        if (!store) return sendHtml(response, 503, controlPage("Voice store unavailable", "The dev-store is not reachable right now; nothing was changed."));
+        const state = await loadPrivateDmState(store, scope);
+        const nextVoice = !state.voiceEnabled;
+        await savePrivateDmState(store, { ...state, voiceEnabled: nextVoice }, scope);
+        const current = await discordRest(botToken, "GET", `/channels/${payload.c}/messages/${payload.m}`, undefined, fetchImpl);
+        if (current.status === 200) {
+          const embeds = recordOf(current.body)?.embeds;
+          const embed = (Array.isArray(embeds) ? recordOf(embeds[0]) : undefined) as DiscordEmbed | undefined;
+          if (embed) {
+            const field = buildControlField({ baseUrl: privateDmControlBaseUrl(env), channelId: payload.c, messageId: payload.m, gifEnabled: state.gifEnabled, adultMode: Boolean(state.adultMode), voiceEnabled: nextVoice, ...(state.gifMessageId ? { gifMessageId: state.gifMessageId } : {}), secret, scope });
+            await patchEmbedMessage(botToken, payload.c, payload.m, attachControls(embed, field), fetchImpl);
+          }
+        }
+        return sendHtml(response, 200, controlPage(nextVoice ? "Voice replies ON 🔊" : "Voice replies OFF 🔇", nextVoice ? "Every reply now also arrives as a spoken voice note, until you tap 🔊 again." : "Replies are text-only again."));
       }
       if (action === "a") {
         const store = this.options.devStore ?? await loadPrivateDmDevStore();
@@ -484,8 +580,8 @@ export class PrivateDmControlWeb {
           const embeds = recordOf(current.body)?.embeds;
           const embed = (Array.isArray(embeds) ? recordOf(embeds[0]) : undefined) as DiscordEmbed | undefined;
           if (embed) {
-            const field = buildControlField({ baseUrl: privateDmControlBaseUrl(env), channelId: payload.c, messageId: payload.m, gifEnabled: state.gifEnabled, adultMode: nextAdult, ...(state.gifMessageId ? { gifMessageId: state.gifMessageId } : {}), secret, scope });
-            await discordRest(botToken, "PATCH", `/channels/${payload.c}/messages/${payload.m}`, { embeds: [attachControls(embed, field)], allowed_mentions: { parse: [] } }, fetchImpl);
+            const field = buildControlField({ baseUrl: privateDmControlBaseUrl(env), channelId: payload.c, messageId: payload.m, gifEnabled: state.gifEnabled, adultMode: nextAdult, voiceEnabled: Boolean(state.voiceEnabled), ...(state.gifMessageId ? { gifMessageId: state.gifMessageId } : {}), secret, scope });
+            await patchEmbedMessage(botToken, payload.c, payload.m, attachControls(embed, field), fetchImpl);
           }
         }
         return sendHtml(response, 200, controlPage(nextAdult ? "Adult Mode ON 🔞" : "Adult Mode OFF 🔒", nextAdult ? "Adult messages now go only to the adult-capable lane with its own memory — never the standard providers." : "Back to the standard lane and standard memory. Adult context stays isolated."));
@@ -525,7 +621,7 @@ export class PrivateDmControlWeb {
         { ...(gifMessageId ? { gifMessageId } : {}), ...(state.gifUrl ? { previousGifUrl: state.gifUrl } : {}) });
       const field = buildControlField({
         baseUrl: privateDmControlBaseUrl(env), channelId: payload.c, messageId: payload.m,
-        gifEnabled: nextEnabled, adultMode: Boolean(state.adultMode), ...(gifMessageId ? { gifMessageId } : {}), secret, scope,
+        gifEnabled: nextEnabled, adultMode: Boolean(state.adultMode), voiceEnabled: Boolean(state.voiceEnabled), ...(gifMessageId ? { gifMessageId } : {}), secret, scope,
       });
       // Persist before patching the embed (same race as Adult Mode): a
       // DM arriving while we patch must read the new gifEnabled, or its
@@ -536,11 +632,9 @@ export class PrivateDmControlWeb {
         ...(gifMessageId ? { gifMessageId } : {}),
         ...(gifUrl ? { gifUrl } : {}),
       }, scope);
-      const patched = await discordRest(botToken, "PATCH",
-        `/channels/${payload.c}/messages/${payload.m}`,
-        { embeds: [attachControls(withGif, field)], allowed_mentions: { parse: [] } }, fetchImpl);
-      if (patched.status !== 200) {
-        return sendHtml(response, 502, controlPage("Toggle saved, embed not updated", `The GIF setting was saved, but Discord answered HTTP ${patched.status} updating this reply. Your next message will use the new setting.`));
+      const patchedOk = await patchEmbedMessage(botToken, payload.c, payload.m, attachControls(withGif, field), fetchImpl);
+      if (!patchedOk) {
+        return sendHtml(response, 502, controlPage("Toggle saved, embed not updated", "The GIF setting was saved, but Discord would not update this reply. Your next message will use the new setting."));
       }
       return sendHtml(response, 200, controlPage(
         nextEnabled ? "Special GIF on 🎞️" : "Special GIF off 🚫",

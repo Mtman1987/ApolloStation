@@ -60,7 +60,7 @@ test("gallery archive is newest-first, deduped, capped; state round-trips", () =
   const round = normalizePrivateDmState(JSON.parse(JSON.stringify(state)));
   assert.equal(round.gallery.length, 2);
   assert.equal(round.gallery[1].prompt, "cat");
-  assert.deepEqual(normalizeDmGallery([{ id: "x", kind: "video", messageId: "123456" }, null, "junk"]), []);
+  assert.equal(normalizeDmGallery([{ id: "x", kind: "video", messageId: "123456" }, null, "junk"]).length, 1); // video is a gallery kind now (!vid)
 });
 
 test("strict-free chain: cloudflare first, pollinations fallback, adult horde-only", async () => {
