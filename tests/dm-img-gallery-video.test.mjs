@@ -630,3 +630,71 @@ fs.writeFileSync(args.at(-1), out);
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test("gallery recovery scan re-archives missing items, nav toggle, tombstones stick", async () => {
+  const store = fakeStore({ gifEnabled: true, gifMessageId: "999999999999999999",
+    gifUrl: "https://cdn.example/shown.gif",
+    galleryDeleted: ["777777777777777777"],
+    gallery: [{ id: "img-0", kind: "image", messageId: "888888888888888888",
+      url: "https://cdn.example/kept.png", prompt: "kept", createdAt: "2026-12-21T00:00:00Z" },
+    { id: "img-gone", kind: "image", messageId: "666666666666666666",
+      createdAt: "2026-12-21T00:00:00Z" }] });
+  const history = [
+    { id: "333333333333333333", timestamp: "2026-12-21T03:00:00Z",
+      attachments: [{ filename: "generated.png", url: "https://cdn.example/gen2.png", content_type: "image/png" }],
+      embeds: [{ description: "🖼️ a lighthouse\n\nGallery: x", footer: { text: "Athena · cloudflare/flux-1-schnell" } }] },
+    { id: "222222222222222222", timestamp: "2026-12-21T02:00:00Z",
+      attachments: [{ filename: "generated.jpg", url: "https://cdn.example/gen1.jpg", content_type: "image/jpeg" }],
+      embeds: [{ description: "🖼️ a heeler", footer: { text: "Athena · pollinations/flux" } }] },
+    { id: "111111111111111111", timestamp: "2026-12-21T01:00:00Z",
+      attachments: [{ filename: "special.gif", url: "https://cdn.example/special.gif", content_type: "image/gif" }],
+      embeds: [{ description: "🎞️ Saved as your special GIF" }] },
+    { id: "777777777777777777", timestamp: "2026-12-21T00:30:00Z",
+      attachments: [{ filename: "generated.png", url: "https://cdn.example/deleted.png", content_type: "image/png" }],
+      embeds: [{ description: "🖼️ deleted one" }] },
+    { id: "555555555555555555", timestamp: "2026-12-21T00:15:00Z",
+      attachments: [{ filename: "random.png", url: "https://cdn.example/random.png", content_type: "image/png" }] },
+  ];
+  const web = new DmImageGalleryWeb({
+    env: { DISCORD_BOT_TOKEN: SECRET, DEV_STORE_CHANNEL_ID: CHANNEL },
+    devStore: store,
+    fetchImpl: async (url) => {
+      const href = String(url);
+      if (href.includes("/messages?limit=100")) return Response.json(history);
+      if (href.includes("/messages/666666666666666666")) return new Response("gone", { status: 404 });
+      return Response.json({ attachments: [{ url: "https://cdn.example/fresh.png" }] });
+    },
+  });
+  const token = signDmGalleryToken(CHANNEL, SECRET);
+  const get = mockExchange("GET");
+  await web.handle(get.req, get.res, new URL(`https://x/api/private-chat/gallery?k=${encodeURIComponent(token)}`));
+  assert.equal(get.res.statusCode, 200);
+  // 2 images + 1 gif from history + shown-gif seed recovered; deleted stays deleted.
+  assert.match(get.res.body, /Recovered 4 items/);
+  assert.match(get.res.body, /a lighthouse/);
+  assert.match(get.res.body, /a heeler/);
+  assert.doesNotMatch(get.res.body, /deleted one/);
+  assert.doesNotMatch(get.res.body, /random\.png/);
+  // Unresolvable item = placeholder card, not silently skipped.
+  assert.match(get.res.body, /Couldn't load this image/);
+  // Toggle nav: private active, public linked.
+  assert.match(get.res.body, /🔒 Private gallery/);
+  assert.match(get.res.body, /\/api\/public-chat\/gallery\?k=/);
+  const saved = store.read();
+  assert.equal(saved.gallery.length, 6); // kept + gone-placeholder + 4 recovered
+  assert.ok(saved.gallery.some((i) => i.messageId === "999999999999999999" && i.kind === "gif"));
+
+  // Public page: private button locked, no private token minted.
+  const pubToken = signDmGalleryToken(CHANNEL, SECRET, Date.now(), "public");
+  const pubStore = fakeStore({ gifEnabled: false });
+  const pubWeb = new DmImageGalleryWeb({
+    env: { DISCORD_BOT_TOKEN: SECRET }, devStore: pubStore,
+    fetchImpl: async () => Response.json([]),
+  });
+  const pubGet = mockExchange("GET");
+  await pubWeb.handle(pubGet.req, pubGet.res,
+    new URL(`https://x/api/public-chat/gallery?k=${encodeURIComponent(pubToken)}`));
+  assert.equal(pubGet.res.statusCode, 200);
+  assert.match(pubGet.res.body, /Private gallery \(locked/);
+  assert.doesNotMatch(pubGet.res.body, /\/api\/private-chat\/gallery\?k=/);
+});

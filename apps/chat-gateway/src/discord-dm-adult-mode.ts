@@ -16,7 +16,7 @@ import {
   synthesizeDmVoice, deleteDiscordMessage, patchEmbedMessage,
   devStoreRotationPersistence, discordRest, dmFooterLabel, DmLaneRotation,
   DmLaneUnavailableError, fetchGifAttachmentUrl, loadPrivateDmDevStore,
-  discordEmbedStateKey, normalizePrivateDmState, parseDmChainConfigJson,
+  discordEmbedStateKey, mergeGalleryInto, normalizePrivateDmState, parseDmChainConfigJson,
   privateDmControlBaseUrl, resolveDmLaneConfig,
   resolvePrivateDmControlSecret, routeDmIntentWithClassifier, sanitizeHordeReason, savePrivateDmState,
   type DevStoreLike, type DiscordEmbedScope, type DmChainConfig, type DmHordeQueueInfo, type DmIntentClassifier, type DmIntentRoute,
@@ -697,7 +697,12 @@ export class DiscordDmAdultModeAssistant {
           .filter((id): id is string => typeof id === "string")
           .sort((a, b) => (BigInt(a) < BigInt(b) ? -1 : 1)).at(-1);
         if (cursor) merged.lastKnownId = cursor;
-        this.state = merged as unknown as PrivateDmState;
+        // Gallery is union-merged, never whole-array overwritten: a
+        // concurrent web toggle/delete or another archive must not
+        // lose items (MT 2026-12-21 missing gallery images/GIF).
+        this.state = mergeGalleryInto(
+          merged as unknown as PrivateDmState,
+          fresh as unknown as PrivateDmState);
       }
       await savePrivateDmState(store, this.state, this.scope());
       this.stateSnapshot = JSON.stringify(this.state);
@@ -1150,7 +1155,12 @@ export class DiscordDmAdultModeAssistant {
       allowed_mentions: { parse: [] },
     }, { bytes, contentType, filename }).catch(() => undefined);
     if (!posted?.id) return undefined;
-    return { id: posted.id, ...(posted.url ? { url: posted.url } : {}) };
+    // Discord CDN URL is the gallery storage pointer: if the post
+    // response lacked the attachment URL, fetch the message for it
+    // before archiving (missing URL = invisible gallery item).
+    const url = posted.url ?? await fetchGifAttachmentUrl(
+      this.botToken() ?? "", message.channelId, posted.id, this.fetchImpl()).catch(() => undefined);
+    return { id: posted.id, ...(url ? { url } : {}) };
   }
 
   /**
@@ -1848,9 +1858,13 @@ export class DiscordDmAdultModeAssistant {
       allowed_mentions: { parse: [] },
     }, { bytes, contentType: "image/gif", filename: "special.gif" })
       .catch(() => ({ id: "", status: 0 }));
+    const url = ("url" in posted && posted.url) ? posted.url
+      : posted.id ? await fetchGifAttachmentUrl(
+        this.botToken() ?? "", message.channelId, posted.id, this.fetchImpl()).catch(() => undefined)
+      : undefined;
     return { ok: Boolean(posted.id), status: posted.status,
       ...(posted.id ? { id: posted.id } : {}),
-      ...("url" in posted && posted.url ? { url: posted.url } : {}) };
+      ...(url ? { url } : {}) };
   }
 
   /** One ladder rung: fps + scale + single-pass palette/dither + cap. */

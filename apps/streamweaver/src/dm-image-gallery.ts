@@ -17,7 +17,7 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
-  deleteDiscordMessage, fetchGifAttachmentUrl, loadPrivateDmDevStore, loadPrivateDmState,
+  deleteDiscordMessage, discordRest, fetchGifAttachmentUrl, loadPrivateDmDevStore, loadPrivateDmState,
   resolvePrivateDmControlSecret, savePrivateDmState,
   type DevStoreLike, type DiscordEmbedScope, type PrivateDmState,
 } from "./private-dm-controls.js";
@@ -92,7 +92,10 @@ export function archiveDmGalleryItem(state: PrivateDmState, item: Omit<DmGallery
   };
   const gallery = [entry, ...(state.gallery ?? []).filter((existing) => existing.messageId !== entry.messageId)]
     .slice(0, DM_GALLERY_MAX_ITEMS);
-  return { ...state, gallery };
+  return {
+    ...state, gallery,
+    galleryDeleted: (state.galleryDeleted ?? []).filter((id) => id !== entry.messageId),
+  };
 }
 
 // --- signed gallery link (same secret family as the control strip) ---
@@ -488,6 +491,77 @@ function sendHtml(response: ServerResponse, status: number, body: string): boole
   return true;
 }
 
+/**
+ * Recovery scan (MT 2026-12-21: 1 GIF + 2 images never showed in the
+ * gallery). Discord itself is the media storage — every generated
+ * image/video and captured GIF was posted as an attachment message
+ * (`generated.*` / `special.gif`) in the channel, so scan recent
+ * channel history and re-archive anything the index lost. Tombstoned
+ * (deleted) items are never resurrected. Returns recovered count.
+ */
+export async function recoverGalleryFromChannel(
+  state: PrivateDmState, botToken: string, channelId: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ state: PrivateDmState; recovered: number }> {
+  if (!botToken || !/^\d{5,30}$/.test(channelId)) return { state, recovered: 0 };
+  let next = state;
+  let recovered = 0;
+  const known = () => new Set((next.gallery ?? []).map((item) => item.messageId));
+  // Seed from the shown-GIF slot even if it fell out of the index.
+  if (next.gifMessageId && !known().has(next.gifMessageId)
+      && !(next.galleryDeleted ?? []).includes(next.gifMessageId)) {
+    next = archiveDmGalleryItem(next, {
+      kind: "gif", messageId: next.gifMessageId,
+      channelId: next.gifChannelId ?? channelId,
+      ...(next.gifUrl ? { url: next.gifUrl } : {}),
+    });
+    recovered += 1;
+  }
+  const result = await discordRest(botToken, "GET",
+    `/channels/${channelId}/messages?limit=100`, undefined, fetchImpl).catch(() => undefined);
+  if (result?.status === 200 && Array.isArray(result.body)) {
+    // Oldest first so archive order ends newest-first like live posts.
+    for (const raw of [...result.body].reverse()) {
+      const message = raw as Record<string, unknown>;
+      const messageId = typeof message.id === "string" ? message.id : "";
+      if (!/^\d{5,30}$/.test(messageId) || known().has(messageId)) continue;
+      if ((next.galleryDeleted ?? []).includes(messageId)) continue;
+      const attachments = Array.isArray(message.attachments) ? message.attachments : [];
+      for (const rawAtt of attachments) {
+        const att = rawAtt as Record<string, unknown>;
+        const filename = typeof att.filename === "string" ? att.filename.toLowerCase() : "";
+        const url = typeof att.url === "string" && att.url.startsWith("https://") ? att.url : undefined;
+        if (!url) continue;
+        const isSpecialGif = filename === "special.gif";
+        const isGenerated = /^generated\.(png|jpe?g|webp|gif|mp4|webm)$/.test(filename);
+        if (!isSpecialGif && !isGenerated) continue;
+        const contentType = typeof att.content_type === "string" ? att.content_type : "";
+        const kind: DmGalleryItem["kind"] = isSpecialGif || filename.endsWith(".gif")
+          ? "gif"
+          : contentType.startsWith("video/") || /\.(mp4|webm)$/.test(filename) ? "video" : "image";
+        // Prompt/provider ride in the embed the upload carried.
+        const embeds = Array.isArray(message.embeds) ? message.embeds : [];
+        const embed = (embeds[0] ?? {}) as Record<string, unknown>;
+        const description = typeof embed.description === "string" ? embed.description : "";
+        const prompt = description.split("\n")[0]?.replace(/^[🖼️🎬🎞️\s]+/u, "").trim();
+        const footer = (embed.footer ?? {}) as Record<string, unknown>;
+        const provider = typeof footer.text === "string"
+          ? footer.text.split("·").slice(1).join("·").trim() : "";
+        next = archiveDmGalleryItem(next, {
+          kind, messageId, channelId, url,
+          ...(kind !== "gif" && prompt && !prompt.startsWith("Saved as") ? { prompt: prompt.slice(0, 500) } : {}),
+          ...(provider ? { provider: provider.slice(0, 60) } : {}),
+          ...(typeof message.timestamp === "string" ? { createdAt: message.timestamp } : {}),
+        });
+        recovered += 1;
+        break; // one gallery item per message
+      }
+    }
+  }
+  if (recovered) console.info(`[dm-gallery] recovered ${recovered} item(s) from channel history`);
+  return { state: next, recovered };
+}
+
 export interface DmImageGalleryWebOptions {
   env?: NodeJS.ProcessEnv;
   fetchImpl?: typeof fetch;
@@ -552,6 +626,9 @@ export class DmImageGalleryWeb {
           const next: PrivateDmState = {
             ...state,
             gallery: (state.gallery ?? []).filter((entry) => entry.id !== itemId),
+            // Tombstone so union merges + the recovery scan can never
+            // resurrect a deleted item.
+            galleryDeleted: [...new Set([...(state.galleryDeleted ?? []), target.messageId])].slice(-200),
           };
           // Deleting the shown GIF clears the slot so replies stop
           // pointing at a deleted attachment.
@@ -589,15 +666,25 @@ export class DmImageGalleryWeb {
       if (request.method !== "GET") {
         return sendHtml(response, 405, this.page("Method not allowed", "<p>Open the link normally from Discord.</p>"));
       }
-      const items = state.gallery ?? [];
+      // Recovery: Discord CDN is the storage; re-archive any
+      // generated.*/special.gif attachment the index lost, then
+      // persist so it stays recovered.
+      const { state: recoveredState, recovered } = await recoverGalleryFromChannel(
+        state, botToken, payload.c, fetchImpl).catch(() => ({ state, recovered: 0 }));
+      let viewState = recoveredState;
+      const items = viewState.gallery ?? [];
       const cards: string[] = [];
+      let urlsRefreshed = false;
       for (const item of items) {
         const fresh = botToken
           ? await fetchGifAttachmentUrl(botToken, item.channelId ?? payload.c, item.messageId, fetchImpl).catch(() => undefined)
           : undefined;
         const src = fresh ?? item.url;
-        if (!src) continue;
-        const isShown = item.kind === "gif" && state.gifMessageId === item.messageId && state.gifEnabled;
+        if (fresh && fresh !== item.url) {
+          item.url = fresh; // persist refreshed signed CDN URL below
+          urlsRefreshed = true;
+        }
+        const isShown = item.kind === "gif" && viewState.gifMessageId === item.messageId && viewState.gifEnabled;
         const caption = item.kind === "gif"
           ? (isShown ? "🎞️ Shown special GIF" : "Archived GIF")
           : esc(item.prompt ?? (item.kind === "video" ? "Generated video" : "Generated image"));
@@ -605,22 +692,51 @@ export class DmImageGalleryWeb {
           ? `<form method="post" action="${galleryPath}?k=${encodeURIComponent(token)}"><input type="hidden" name="item" value="${esc(item.id)}"><button type="submit">Set as shown GIF</button></form>`
           : "";
         const deleteForm = `<form method="post" action="${galleryPath}?k=${encodeURIComponent(token)}" onsubmit="return confirm('Delete this ${item.kind} from the gallery?')"><input type="hidden" name="item" value="${esc(item.id)}"><input type="hidden" name="action" value="delete"><button type="submit">🗑️ Delete</button></form>`;
-        const media = item.kind === "video"
-          ? `<video src="${esc(src)}" controls preload="metadata" playsinline></video>`
-          : `<img src="${esc(src)}" alt="${caption}" loading="lazy">`;
+        // No silent skips: an unresolvable item renders a placeholder
+        // card with delete instead of vanishing from the page.
+        const media = !src
+          ? `<div class="missing">⚠️ Couldn't load this ${item.kind} from Discord right now — it may have been deleted there.</div>`
+          : item.kind === "video"
+            ? `<video src="${esc(src)}" controls preload="metadata" playsinline></video>`
+            : `<img src="${esc(src)}" alt="${caption}" loading="lazy">`;
         cards.push(`<figure>${media}<figcaption>${caption}${item.provider ? ` · ${esc(item.provider)}` : ""}</figcaption>${setForm}${deleteForm}</figure>`);
       }
+      if (recovered > 0 || urlsRefreshed) {
+        viewState = { ...viewState, gallery: items };
+        await savePrivateDmState(store, viewState, scope).catch(() => undefined);
+      }
       const body = cards.length
-        ? `<div class="slideshow"><img id="slide" alt="Gallery slideshow"><div><button type="button" id="prev">‹ Prev</button><span id="pos"></span><button type="button" id="next">Next ›</button></div></div><div class="grid">${cards.join("")}</div><script>const imgs=[...document.querySelectorAll('.grid img')].map(i=>i.src);let at=0,timer;const slide=document.getElementById('slide'),pos=document.getElementById('pos');function show(n){at=(n+imgs.length)%imgs.length;slide.src=imgs[at];pos.textContent=(at+1)+' / '+imgs.length}function auto(){clearInterval(timer);timer=setInterval(()=>show(at+1),60000)}document.getElementById('prev').onclick=()=>{show(at-1);auto()};document.getElementById('next').onclick=()=>{show(at+1);auto()};show(0);auto();</script>`
+        ? `<div class="slideshow"><img id="slide" alt="Gallery slideshow"><div><button type="button" id="prev">‹ Prev</button><span id="pos"></span><button type="button" id="next">Next ›</button></div></div><div class="grid">${cards.join("")}</div><script>const imgs=[...document.querySelectorAll('.grid img')].map(i=>i.src);let at=0,timer;const slide=document.getElementById('slide'),pos=document.getElementById('pos');function show(n){if(!imgs.length)return;at=(n+imgs.length)%imgs.length;slide.src=imgs[at];pos.textContent=(at+1)+' / '+imgs.length}function auto(){clearInterval(timer);timer=setInterval(()=>show(at+1),60000)}document.getElementById('prev').onclick=()=>{show(at-1);auto()};document.getElementById('next').onclick=()=>{show(at+1);auto()};show(0);auto();</script>`
         : `<p>Nothing here yet. Send <code>!img a red heeler chasing a frisbee</code>${scope === "public" ? " in a public channel" : " in your DMs"} to generate the first image${scope === "public" ? "" : ", or send Athena a video/GIF and it will be archived here"}.</p>`;
-      return sendHtml(response, 200, this.page(scope === "public" ? "Public !img gallery" : "Your !img gallery", body));
+      const recoveredNote = recovered > 0
+        ? `<p>♻️ Recovered ${recovered} item${recovered === 1 ? "" : "s"} from Discord history that ${recovered === 1 ? "was" : "were"} missing from the gallery index.</p>`
+        : "";
+      return sendHtml(response, 200, this.page(
+        scope === "public" ? "Public !img gallery" : "Your !img gallery",
+        recoveredNote + body,
+        this.galleryNav(scope, payload.c, secret, token)));
     } catch (error) {
       console.error("[dm-gallery] request failed:", error instanceof Error ? error.message : "unknown error");
       return sendHtml(response, 502, this.page("Something went wrong", "<p>Nothing was changed. Try again in a moment.</p>"));
     }
   }
 
-  private page(title: string, inner: string): string {
-    return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer"><title>${esc(title)}</title><style>body{margin:0;background:#070b16;color:#eef2ff;font-family:system-ui,sans-serif}main{width:min(960px,94vw);margin:0 auto;padding:24px 0 48px}h1{font-size:28px}p{color:#cbd5e1;line-height:1.5}code{background:#1e293b;padding:2px 6px;border-radius:6px}a{color:#a5b4fc}.slideshow{text-align:center;margin-bottom:20px}.slideshow img{max-width:100%;max-height:60vh;object-fit:contain;border-radius:16px}.slideshow div{display:flex;gap:12px;justify-content:center;align-items:center;margin-top:8px}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:14px}figure{margin:0;padding:10px;border:1px solid #334155;border-radius:16px;background:#111827}figure img,figure video{width:100%;height:180px;object-fit:contain;border-radius:10px;background:#000}figure form{display:inline-block;margin:4px 6px 0 0}figcaption{color:#cbd5e1;font-size:13px;margin:8px 0;overflow-wrap:anywhere}button{min-height:44px;padding:8px 16px;border:1px solid #64748b;border-radius:12px;background:#1e293b;color:#fff;font:inherit;font-weight:700;cursor:pointer}</style></head><body><main><h1>${esc(title)}</h1>${inner}</main></body></html>`;
+  /** Public/private toggle at the top (MT 2026-12-21). Private ->
+   *  public is safe to mint; public -> private is LOCKED, because the
+   *  public link is posted in-channel and anyone seeing it could open
+   *  the private gallery. */
+  private galleryNav(scope: DiscordEmbedScope, channelId: string, secret: string, token: string): string {
+    const privateBtn = scope === "private"
+      ? `<span class="nav-on">🔒 Private gallery</span>`
+      : `<span class="nav-locked" title="Send !img in your DMs for your private link">🔒 Private gallery (locked — send <code>!img</code> in DM)</span>`;
+    const publicBtn = scope === "public"
+      ? `<span class="nav-on">🌐 Public gallery</span>`
+      : `<a class="nav-btn" href="${PUBLIC_DISCORD_GALLERY_PATH}?k=${encodeURIComponent(signDmGalleryToken(channelId, secret, Date.now(), "public"))}">🌐 Public gallery</a>`;
+    void token;
+    return `<nav class="gallery-nav">${privateBtn}${publicBtn}</nav>`;
+  }
+
+  private page(title: string, inner: string, nav = ""): string {
+    return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer"><title>${esc(title)}</title><style>body{margin:0;background:#070b16;color:#eef2ff;font-family:system-ui,sans-serif}main{width:min(960px,94vw);margin:0 auto;padding:24px 0 48px}h1{font-size:28px}p{color:#cbd5e1;line-height:1.5}code{background:#1e293b;padding:2px 6px;border-radius:6px}a{color:#a5b4fc}.gallery-nav{display:flex;gap:10px;flex-wrap:wrap;margin:0 0 20px}.gallery-nav .nav-btn,.gallery-nav .nav-on,.gallery-nav .nav-locked{display:inline-flex;align-items:center;min-height:44px;padding:8px 16px;border:1px solid #64748b;border-radius:12px;font-weight:700;text-decoration:none}.gallery-nav .nav-on{background:#312e81;color:#fff}.gallery-nav .nav-locked{color:#94a3b8;border-style:dashed}.slideshow{text-align:center;margin-bottom:20px}.slideshow img{max-width:100%;max-height:60vh;object-fit:contain;border-radius:16px}.slideshow div{display:flex;gap:12px;justify-content:center;align-items:center;margin-top:8px}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:14px}figure{margin:0;padding:10px;border:1px solid #334155;border-radius:16px;background:#111827}figure img,figure video{width:100%;height:180px;object-fit:contain;border-radius:10px;background:#000}figure .missing{display:grid;place-items:center;height:180px;border-radius:10px;background:#000;color:#94a3b8;text-align:center;padding:12px;box-sizing:border-box}figure form{display:inline-block;margin:4px 6px 0 0}figcaption{color:#cbd5e1;font-size:13px;margin:8px 0;overflow-wrap:anywhere}button{min-height:44px;padding:8px 16px;border:1px solid #64748b;border-radius:12px;background:#1e293b;color:#fff;font:inherit;font-weight:700;cursor:pointer}</style></head><body><main><h1>${esc(title)}</h1>${nav}${inner}</main></body></html>`;
   }
 }
