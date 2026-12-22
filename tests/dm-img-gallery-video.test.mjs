@@ -78,6 +78,34 @@ test("strict-free chain: cloudflare first, pollinations fallback, adult horde-on
   assert.ok(adultSeen.every((url) => url.includes("aihorde.net")), "adult never downgrades to SFW providers");
 });
 
+// Adult !img retry ladder (MT 2026-12-21): first rung impossible in the
+// NSFW queue -> cheaper rung with adult models, check-poll, then status.
+test("adult horde image retries smaller rung when first is impossible", async () => {
+  const submits = [];
+  let job = 0;
+  const adult = await generateDmImage("adult scene", { adultMode: true, env: {}, fetchImpl: async (url, init = {}) => {
+    const u = String(url);
+    if (u.endsWith("/generate/async")) {
+      const body = JSON.parse(init.body);
+      submits.push(body);
+      assert.equal(body.nsfw, true);
+      assert.equal(body.censor_nsfw, false);
+      assert.equal(body.allow_downgrade, true);
+      return Response.json({ id: `job-${++job}` });
+    }
+    if (u.includes("/generate/check/job-1")) return Response.json({ done: false, is_possible: false });
+    if (u.includes("/generate/check/job-2")) return Response.json({ done: true, is_possible: true });
+    if (u.includes("/generate/status/job-2")) {
+      return Response.json({ generations: [{ img: PNG.toString("base64"), model: "WAI-NSFW-illustrious-SDXL" }] });
+    }
+    return Response.json({}); // DELETE cancel of job-1
+  } });
+  assert.match(adult.provider, /WAI-NSFW/);
+  assert.equal(submits.length, 2);
+  assert.ok(submits[0].params.width > submits[1].params.width, "retry rung is smaller/cheaper");
+  assert.ok(submits[0].models.includes("WAI-NSFW-illustrious-SDXL"));
+});
+
 function fakeStore(initial) {
   let value = initial;
   return { enabled: true, load: async () => value, save: (k, v) => { value = v; },
