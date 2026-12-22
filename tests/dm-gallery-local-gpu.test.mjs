@@ -132,14 +132,78 @@ test("local GPU claim -> complete posts DM clip and archives gallery", async () 
   assert.equal(posts.length, 1);
 });
 
-import { parseGalleryPaste } from "../apps/streamweaver/dist/dm-image-gallery.js";
-test("paste fallback parses CDN URL and message ID, rejects other hosts", () => {
+import {
+  DmImageGalleryWeb, parseGalleryPaste, signDmGalleryToken,
+} from "../apps/streamweaver/dist/dm-image-gallery.js";
+test("paste fallback: CDN segment is attachment id, not message id", () => {
   const url = "https://cdn.discordapp.com/attachments/1416041303707353119/1584854703693627535/special.gif?ex=abc";
   assert.deepEqual(parseGalleryPaste(url), {
-    channelId: "1416041303707353119", messageId: "1584854703693627535",
+    channelId: "1416041303707353119", attachmentId: "1584854703693627535",
     url, filename: "special.gif",
   });
   assert.deepEqual(parseGalleryPaste("1584854703693627535"), { messageId: "1584854703693627535" });
+  assert.deepEqual(
+    parseGalleryPaste("https://discord.com/channels/@me/1416041303707353119/1584854703693627500"),
+    { channelId: "1416041303707353119", messageId: "1584854703693627500" });
   assert.equal(parseGalleryPaste("https://evil.example/attachments/1/2/x.gif"), undefined);
   assert.equal(parseGalleryPaste("hello"), undefined);
+});
+
+test("paste restore of CDN URL finds real message via attachment scan (no false gone)", async () => {
+  const ATTACHMENT = "1584854703693627535";
+  const MESSAGE = "1584854703693627500";
+  const cdn = `https://cdn.discordapp.com/attachments/${CHANNEL}/${ATTACHMENT}/special.gif?ex=${Math.floor(Date.now() / 1000 + 86400).toString(16)}&is=1&hm=x`;
+  const values = new Map();
+  const store = {
+    enabled: true,
+    load: async (key) => values.get(key),
+    save: (key, next) => { values.set(key, next); },
+    saveNow: async (key, next) => { values.set(key, next); },
+  };
+  const fetchImpl = async (url) => {
+    const path = String(url);
+    // Fetching the attachment id AS a message id 404s (the old bug).
+    if (path.includes(`/messages/${ATTACHMENT}`)) {
+      return new Response(JSON.stringify({ message: "Unknown Message" }), { status: 404 });
+    }
+    if (path.includes(`/channels/${CHANNEL}/messages?limit=100`)) {
+      return new Response(JSON.stringify([{
+        id: MESSAGE,
+        attachments: [{ id: ATTACHMENT, filename: "special.gif", url: cdn }],
+      }]), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    return new Response("{}", { status: 404 });
+  };
+  const web = new DmImageGalleryWeb({
+    env: { DISCORD_BOT_TOKEN: "bot", BOT_SECRET_KEY: SECRET, DEV_STORE_CHANNEL_ID: CHANNEL },
+    fetchImpl, devStore: store,
+  });
+  const token = signDmGalleryToken(CHANNEL, SECRET);
+  const post = async (paste) => {
+    let status = 0; let text = "";
+    const body = new URLSearchParams({ action: "restore", paste, set: "1" }).toString();
+    const request = (async function* () { yield body; })();
+    request.method = "POST"; request.headers = {};
+    const response = {
+      setHeader() {}, end(chunk) { text = String(chunk ?? ""); },
+      set statusCode(value) { status = value; }, get statusCode() { return status; },
+    };
+    await web.handle(request, response,
+      new URL(`https://x/api/private-chat/gallery?k=${encodeURIComponent(token)}`));
+    return { status, text };
+  };
+  const byUrl = await post(cdn);
+  assert.equal(byUrl.status, 200, byUrl.text);
+  assert.match(byUrl.text, /Restored/);
+  let saved = normalizePrivateDmState(values.get("discord-dm-assistant:spacemountainlive"));
+  assert.equal(saved.gallery[0].messageId, MESSAGE);
+  assert.equal(saved.gallery[0].attachmentId, ATTACHMENT);
+  assert.equal(saved.gifMessageId, MESSAGE);
+  // Bare attachment ID restores too (message fetch 404 -> scan).
+  values.clear();
+  const byBareId = await post(ATTACHMENT);
+  assert.equal(byBareId.status, 200, byBareId.text);
+  assert.match(byBareId.text, /Restored/);
+  saved = normalizePrivateDmState(values.get("discord-dm-assistant:spacemountainlive"));
+  assert.equal(saved.gallery[0].messageId, MESSAGE);
 });

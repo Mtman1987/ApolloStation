@@ -37,6 +37,10 @@ export interface DmGalleryItem {
   kind: "image" | "gif" | "video";
   /** Discord message holding the attachment. */
   messageId: string;
+  /** Discord attachment id (the CDN URL path segment — NOT the
+   *  message id). Kept so a paste-restored item whose message was
+   *  not found in the history scan can re-find its message later. */
+  attachmentId?: string;
   /** Channel holding that message (public items span guild channels). */
   channelId?: string;
   /** Last known attachment URL; refreshed from Discord when serving. */
@@ -74,6 +78,7 @@ export function normalizeDmGallery(value: unknown): DmGalleryItem[] {
       id: record.id,
       kind: record.kind,
       messageId: record.messageId,
+      ...(typeof record.attachmentId === "string" && /^\d{5,30}$/.test(record.attachmentId) ? { attachmentId: record.attachmentId } : {}),
       ...(typeof record.channelId === "string" && /^\d{5,30}$/.test(record.channelId) ? { channelId: record.channelId } : {}),
       ...(typeof record.url === "string" && record.url.startsWith("https://") ? { url: record.url.slice(0, 2048) } : {}),
       ...(typeof record.prompt === "string" && record.prompt ? { prompt: record.prompt.slice(0, 500) } : {}),
@@ -92,7 +97,9 @@ export function archiveDmGalleryItem(state: PrivateDmState, item: Omit<DmGallery
     id: item.id ?? randomUUID(),
     createdAt: item.createdAt ?? new Date().toISOString(),
   };
-  const gallery = [entry, ...(state.gallery ?? []).filter((existing) => existing.messageId !== entry.messageId)]
+  const gallery = [entry, ...(state.gallery ?? []).filter((existing) =>
+    existing.messageId !== entry.messageId
+    && !(entry.attachmentId && existing.attachmentId === entry.attachmentId))]
     .slice(0, DM_GALLERY_MAX_ITEMS);
   return {
     ...state, gallery,
@@ -704,19 +711,27 @@ export async function recoverGalleryFromChannel(
         const footer = (embed.footer ?? {}) as Record<string, unknown>;
         const provider = typeof footer.text === "string"
           ? footer.text.split("·").slice(1).join("·").trim() : "";
-        const existing = (next.gallery ?? []).find((item) => item.messageId === messageId);
+        const attachmentId = typeof att.id === "string" && /^\d{5,30}$/.test(att.id) ? att.id : undefined;
+        const existing = (next.gallery ?? []).find((item) => item.messageId === messageId
+          || (attachmentId && item.attachmentId === attachmentId));
         if (existing) {
           // Known index entry whose CDN URL was lost (invisible item):
           // backfill url/channel from history instead of skipping it.
-          if (!existing.url || existing.channelId !== channelId) {
+          // A paste-restore placeholder (messageId = attachment id)
+          // heals to the real message id here.
+          if (!existing.url || existing.channelId !== channelId
+              || existing.messageId !== messageId || !existing.attachmentId) {
             existing.url = url;
             existing.channelId = channelId;
+            existing.messageId = messageId;
+            if (attachmentId) existing.attachmentId = attachmentId;
             recovered += 1;
           }
           break;
         }
         next = archiveDmGalleryItem(next, {
           kind, messageId, channelId, url,
+          ...(attachmentId ? { attachmentId } : {}),
           ...(kind !== "gif" && prompt && !prompt.startsWith("Saved as") ? { prompt: prompt.slice(0, 500) } : {}),
           ...(provider ? { provider: provider.slice(0, 60) } : {}),
           ...(typeof message.timestamp === "string" ? { createdAt: message.timestamp } : {}),
@@ -745,28 +760,100 @@ export interface DmImageGalleryWebOptions {
  * (legacy carousel) cycles the grid images in-page.
  */
 /**
- * Paste fallback (MT 2026-12-22): accept a Discord CDN attachment URL
- * or a bare message ID and restore that item into the gallery. CDN
- * URLs carry channel+message in the path
- * (/attachments/{channelId}/{messageId}/{filename}); only Discord CDN
- * hosts are accepted, and the caller validates channel/scope so a
- * private DM attachment can never be pasted into the public gallery.
+ * Paste fallback (MT 2026-12-22): accept a Discord CDN attachment URL,
+ * a Discord message link, or a bare ID and restore that item into the
+ * gallery. CRITICAL Discord fact the first version got wrong: the CDN
+ * path is /attachments/{channelId}/{attachmentId}/{filename} — the
+ * second segment is the ATTACHMENT id, not the message id, so fetching
+ * /channels/{c}/messages/{that} 404s and a live GIF read as "deleted"
+ * (MT right-click-copied it and it existed). Only Discord hosts are
+ * accepted, and the caller validates channel/scope so a private DM
+ * attachment can never be pasted into the public gallery.
  */
-export function parseGalleryPaste(raw: string):
-  | { channelId?: string; messageId: string; url?: string; filename?: string }
-  | undefined {
+export interface GalleryPaste {
+  channelId?: string;
+  /** Real message id: from a message link, or a bare ID (ambiguous —
+   *  a bare ID may be a message id or an attachment id; the caller
+   *  tries message fetch first, then attachment scan). */
+  messageId?: string;
+  attachmentId?: string;
+  url?: string;
+  filename?: string;
+}
+
+export function parseGalleryPaste(raw: string): GalleryPaste | undefined {
   const text = raw.trim().slice(0, 2048);
   if (/^\d{5,30}$/.test(text)) return { messageId: text };
   let parsed: URL;
   try { parsed = new URL(text); } catch { return undefined; }
   if (parsed.protocol !== "https:") return undefined;
-  if (!["cdn.discordapp.com", "media.discordapp.net"].includes(parsed.hostname)) return undefined;
-  const match = /^\/attachments\/(\d{5,30})\/(\d{5,30})\/([^/]+)$/.exec(parsed.pathname);
+  const host = parsed.hostname.toLowerCase();
+  // Message link: discord.com/channels/@me/{channel}/{message} (DM)
+  // or /channels/{guild}/{channel}/{message}.
+  if (["discord.com", "canary.discord.com", "ptb.discord.com", "discordapp.com"].includes(host)) {
+    const link = /^\/channels\/(?:@me|\d{5,30})\/(\d{5,30})\/(\d{5,30})\/?$/.exec(parsed.pathname);
+    if (link) return { channelId: link[1]!, messageId: link[2]! };
+    return undefined;
+  }
+  // Embed-image proxy: images-ext-N.discordapp.net/external/{hash}/
+  // https/cdn.discordapp.com/attachments/{channel}/{attachment}/{file}
+  let pathname = parsed.pathname;
+  if (/^images-ext-\d+\.discordapp\.net$/.test(host)) {
+    const embedded = /\/https\/(?:cdn\.discordapp\.com|media\.discordapp\.net)(\/attachments\/\d{5,30}\/\d{5,30}\/[^/]+)$/.exec(pathname);
+    if (!embedded) return undefined;
+    pathname = embedded[1]!;
+  } else if (!["cdn.discordapp.com", "media.discordapp.net"].includes(host)) {
+    return undefined;
+  }
+  const match = /^\/attachments\/(\d{5,30})\/(\d{5,30})\/([^/]+)$/.exec(pathname);
   if (!match) return undefined;
+  let filename = "";
+  try { filename = decodeURIComponent(match[3] ?? "").toLowerCase(); } catch { filename = (match[3] ?? "").toLowerCase(); }
   return {
-    channelId: match[1]!, messageId: match[2]!,
-    url: text, filename: decodeURIComponent(match[3] ?? "").toLowerCase(),
+    channelId: match[1]!, attachmentId: match[2]!,
+    url: text, filename,
   };
+}
+
+/**
+ * Find the message holding an attachment id by scanning recent channel
+ * history (newest first). This is how a pasted CDN URL — which names
+ * the attachment, never the message — resolves back to a real message
+ * id for future URL refresh / Set-GIF / delete. Bounded pages; a
+ * manual paste-restore is rare, unlike gallery loads.
+ */
+export async function findMessageByAttachmentId(
+  botToken: string, channelId: string, attachmentId: string,
+  fetchImpl: typeof fetch = fetch, maxPages = 10,
+): Promise<{ messageId: string; url?: string; filename?: string } | undefined> {
+  if (!botToken || !/^\d{5,30}$/.test(channelId) || !/^\d{5,30}$/.test(attachmentId)) return undefined;
+  let before = "";
+  for (let page = 0; page < maxPages; page++) {
+    const result = await discordRest(botToken, "GET",
+      `/channels/${channelId}/messages?limit=100${before ? `&before=${before}` : ""}`,
+      undefined, fetchImpl).catch(() => undefined);
+    if (result?.status !== 200 || !Array.isArray(result.body) || !result.body.length) return undefined;
+    for (const raw of result.body) {
+      const message = raw as Record<string, unknown>;
+      const attachments = Array.isArray(message.attachments) ? message.attachments : [];
+      for (const rawAtt of attachments) {
+        const att = rawAtt as Record<string, unknown>;
+        const attUrl = typeof att.url === "string" ? att.url : "";
+        const urlAttachmentId = /\/attachments\/\d{5,30}\/(\d{5,30})\//.exec(attUrl)?.[1];
+        if (att.id === attachmentId || urlAttachmentId === attachmentId) {
+          return {
+            messageId: typeof message.id === "string" ? message.id : "",
+            ...(attUrl.startsWith("https://") ? { url: attUrl } : {}),
+            ...(typeof att.filename === "string" ? { filename: att.filename.toLowerCase() } : {}),
+          };
+        }
+      }
+    }
+    const oldest = result.body.at(-1) as Record<string, unknown> | undefined;
+    if (typeof oldest?.id !== "string" || result.body.length < 100) return undefined;
+    before = oldest.id;
+  }
+  return undefined;
 }
 
 export class DmImageGalleryWeb {
@@ -846,9 +933,12 @@ export class DmImageGalleryWeb {
           // channel and never a known private item (leak guard).
           const privateState = scope === "private" ? state
             : await loadPrivateDmState(store, "private").catch(() => undefined);
+          const pasteIds = [paste.messageId, paste.attachmentId].filter(Boolean);
           const isPrivateItem = Boolean(privateState) && (
-            (privateState!.gallery ?? []).some((entry) => entry.messageId === paste.messageId)
-            || privateState!.gifMessageId === paste.messageId);
+            (privateState!.gallery ?? []).some((entry) =>
+              pasteIds.includes(entry.messageId)
+              || (entry.attachmentId && pasteIds.includes(entry.attachmentId)))
+            || (privateState!.gifMessageId && pasteIds.includes(privateState!.gifMessageId)));
           let channelId = paste.channelId;
           if (scope === "private") {
             if (channelId && channelId !== payload.c) {
@@ -870,11 +960,14 @@ export class DmImageGalleryWeb {
               ].filter((c): c is string => Boolean(c) && c !== expectedChannel
                 && c !== PUBLIC_GALLERY_SENTINEL_CHANNEL))];
               for (const candidate of known) {
-                const probe = botToken
-                  ? await fetchAttachmentUrlResult(botToken, candidate, paste.messageId, fetchImpl)
-                      .catch((): { url?: string; status: number } => ({ status: 0 }))
-                  : { status: 0 };
+                if (!botToken || !paste.messageId) break;
+                const probe = await fetchAttachmentUrlResult(botToken, candidate, paste.messageId, fetchImpl)
+                  .catch((): { url?: string; status: number } => ({ status: 0 }));
                 if (probe.url) { channelId = candidate; break; }
+                // Bare ID may be an attachment id, not a message id.
+                const scanned = await findMessageByAttachmentId(
+                  botToken, candidate, paste.messageId, fetchImpl, 2).catch(() => undefined);
+                if (scanned?.messageId) { channelId = candidate; break; }
               }
               if (!channelId) {
                 return sendHtml(response, 400, this.page("Need the full URL",
@@ -882,33 +975,68 @@ export class DmImageGalleryWeb {
               }
             }
           }
-          // Verify against Discord when possible; a pasted CDN URL is
-          // itself proof of the attachment, so a transient fetch
-          // failure still restores with the pasted URL.
+          // Resolve to a REAL message id. A pasted CDN URL names the
+          // attachment, not the message (fetching it as a message id
+          // 404s — the false "That message is gone" MT hit), so scan
+          // channel history for the attachment. A bare ID is tried as
+          // a message first, then as an attachment. A pasted CDN URL
+          // is itself proof the media exists, so it restores even if
+          // the scan can't reach the message (older than the scan
+          // window): the item keeps its attachmentId and heals to the
+          // real message on a later recovery/render pass.
           let url = paste.url;
           let filename = paste.filename ?? "";
-          if (botToken) {
+          let messageId = paste.messageId;
+          let attachmentId = paste.attachmentId;
+          let resolvedVia = url ? "url-only" : "none";
+          if (botToken && messageId) {
             const result = await discordRest(botToken, "GET",
-              `/channels/${channelId}/messages/${paste.messageId}`, undefined, fetchImpl)
+              `/channels/${channelId}/messages/${messageId}`, undefined, fetchImpl)
               .catch(() => undefined);
-            if (result?.status === 404) {
-              return sendHtml(response, 200, this.page("That message is gone",
-                `<p>Discord says that message was deleted, so there's nothing to restore.</p><p><a href="${galleryPath}?k=${encodeURIComponent(token)}">Back to gallery</a></p>`));
-            }
             const attachments = (result?.body as { attachments?: unknown } | null)?.attachments;
             if (result?.status === 200 && Array.isArray(attachments) && attachments.length) {
-              const att = attachments[0] as Record<string, unknown>;
-              if (typeof att.url === "string" && att.url.startsWith("https://")) url = att.url;
-              if (typeof att.filename === "string") filename = att.filename.toLowerCase();
+              const att = attachments.find((a) =>
+                !attachmentId || (a as Record<string, unknown>).id === attachmentId)
+                ?? attachments[0];
+              const record = att as Record<string, unknown>;
+              if (typeof record.url === "string" && record.url.startsWith("https://")) url = record.url;
+              if (typeof record.filename === "string") filename = record.filename.toLowerCase();
+              if (typeof record.id === "string") attachmentId = record.id;
+              resolvedVia = "message-fetch";
             } else if (result?.status === 200 && !url) {
               return sendHtml(response, 200, this.page("No attachment there",
-                `<p>That message has no attachment to restore.</p><p><a href="${galleryPath}?k=${encodeURIComponent(token)}">Back to gallery</a></p>`));
+                `<p>That message has no attachment to restore. If you copied the image, paste its CDN URL instead.</p><p><a href="${galleryPath}?k=${encodeURIComponent(token)}">Back to gallery</a></p>`));
+            } else if (result?.status === 404 && !attachmentId) {
+              // Bare ID wasn't a message — maybe it's an attachment id.
+              attachmentId = messageId;
+              messageId = undefined;
             }
           }
+          if (botToken && !messageId && attachmentId) {
+            const found = await findMessageByAttachmentId(
+              botToken, channelId!, attachmentId, fetchImpl).catch(() => undefined);
+            if (found?.messageId) {
+              messageId = found.messageId;
+              if (found.url) url = found.url;
+              if (found.filename) filename = found.filename;
+              resolvedVia = "attachment-scan";
+            }
+          }
+          if (!messageId) {
+            if (!url || !attachmentId) {
+              return sendHtml(response, 200, this.page("Couldn't find that one",
+                `<p>Discord has no message or attachment with that ID in this ${scope === "public" ? "channel" : "DM"}'s recent history. If the media is still visible, right-click / long-press it and paste the full CDN image URL — that always restores.</p><p><a href="${galleryPath}?k=${encodeURIComponent(token)}">Back to gallery</a></p>`));
+            }
+            // URL-only restore: placeholder key = attachment id until
+            // a recovery/render pass heals it to the real message id.
+            messageId = attachmentId;
+          }
+          console.info(`[dm-gallery] paste-restore scope=${scope} via=${resolvedVia} message=${messageId} attachment=${attachmentId ?? "-"}`);
           const kind: DmGalleryItem["kind"] = filename.endsWith(".gif") || filename === "special.gif"
             ? "gif" : /\.(mp4|webm|mov)$/.test(filename) ? "video" : "image";
           const archived = archiveDmGalleryItem(state, {
-            kind, messageId: paste.messageId, channelId,
+            kind, messageId, channelId,
+            ...(attachmentId ? { attachmentId } : {}),
             ...(url ? { url } : {}),
             provider: "paste-restore",
           });
@@ -917,16 +1045,16 @@ export class DmImageGalleryWeb {
             gallery: archived.gallery,
             galleryDeleted: archived.galleryDeleted,
             ...(setShown ? {
-              gifMessageId: paste.messageId, gifChannelId: channelId,
+              gifMessageId: messageId, gifChannelId: channelId,
               gifEnabled: true, ...(url ? { gifUrl: url } : {}),
             } : {}),
           };
           let saved = await savePrivateDmStatePatch(store, patch, scope);
-          if (!(saved.gallery ?? []).some((entry) => entry.messageId === paste.messageId)
-            || (setShown && saved.gifMessageId !== paste.messageId)) {
+          if (!(saved.gallery ?? []).some((entry) => entry.messageId === messageId)
+            || (setShown && saved.gifMessageId !== messageId)) {
             saved = await savePrivateDmStatePatch(store, patch, scope);
           }
-          const restored = (saved.gallery ?? []).some((entry) => entry.messageId === paste.messageId);
+          const restored = (saved.gallery ?? []).some((entry) => entry.messageId === messageId);
           return sendHtml(response, restored ? 200 : 502, this.page(
             restored ? "Restored 📋" : "Restore didn't save",
             restored
@@ -968,9 +1096,24 @@ export class DmImageGalleryWeb {
         // missing/expired, and never point the slot at a dead message.
         let gifUrl = cdnUrlFresh(item.url) ? item.url : undefined;
         if (!gifUrl && botToken) {
-          const result = await fetchAttachmentUrlResult(
+          let result = await fetchAttachmentUrlResult(
             botToken, item.channelId ?? payload.c, item.messageId, fetchImpl)
             .catch((): { url?: string; status: number } => ({ status: 0 }));
+          if (!result.url && result.status === 404 && item.attachmentId) {
+            // Paste-restore placeholder (messageId was the attachment
+            // id): re-find the real message and heal the index entry
+            // instead of rendering a false "deleted" card forever.
+            const found = await findMessageByAttachmentId(
+              botToken, item.channelId ?? payload.c, item.attachmentId, fetchImpl, 5)
+              .catch(() => undefined);
+            if (found?.messageId && found.url) {
+              item.messageId = found.messageId;
+              item.url = found.url;
+              result = { url: found.url, status: 200 };
+            } else {
+              this.fetchFailures.set(item.messageId, Date.now());
+            }
+          }
           if (result.status === 404) {
             return sendHtml(response, 200, this.page("That GIF is gone",
               `<p>Its Discord message was deleted, so it can't be the shown GIF. Delete the card to clear it, or send Athena a new video/GIF.</p><p><a href="${galleryPath}?k=${encodeURIComponent(token)}">Back to gallery</a></p>`));
@@ -985,9 +1128,11 @@ export class DmImageGalleryWeb {
           ...(gifUrl ? { gifUrl } : {}),
           // Backfill the item's CDN URL in the index too, so the card
           // itself stops rendering as couldn't-load.
-          ...(gifUrl && gifUrl !== item.url
+          ...(gifUrl
             ? { gallery: (state.gallery ?? []).map((entry) =>
-                entry.messageId === item.messageId ? { ...entry, url: gifUrl } : entry) }
+                entry.id === item.id
+                  ? { ...entry, messageId: item.messageId, url: gifUrl }
+                  : entry) }
             : {}),
         };
         // Patch-save + read-back verify, retry once: the selection is
@@ -1071,9 +1216,22 @@ export class DmImageGalleryWeb {
       for (let at = 0; at < needsFetch.length; at += 4) {
         await Promise.all(needsFetch.slice(at, at + 4).map(async (item) => {
           if (!botToken) { resolved.set(item.messageId, { src: item.url, status: 0 }); return; }
-          const result = await fetchAttachmentUrlResult(
+          let result = await fetchAttachmentUrlResult(
             botToken, item.channelId ?? payload.c, item.messageId, fetchImpl)
             .catch((): { url?: string; status: number } => ({ status: 0 }));
+          if (!result.url && result.status === 404 && item.attachmentId) {
+            const found = await findMessageByAttachmentId(
+              botToken, item.channelId ?? payload.c, item.attachmentId, fetchImpl, 5)
+              .catch(() => undefined);
+            if (found?.messageId && found.url) {
+              item.messageId = found.messageId;
+              item.url = found.url;
+              urlsRefreshed = true;
+              result = { url: found.url, status: 200 };
+            } else {
+              this.fetchFailures.set(item.messageId, Date.now());
+            }
+          }
           if (!result.url && result.status !== 404) this.fetchFailures.set(item.messageId, Date.now());
           else this.fetchFailures.delete(item.messageId);
           if (result.url && result.url !== item.url) {
@@ -1112,7 +1270,7 @@ export class DmImageGalleryWeb {
         // Discord CDN URL or message ID to restore this item (and,
         // for GIFs, optionally re-select it as shown).
         const pasteForm = !src
-          ? `<form method="post" action="${galleryPath}?k=${encodeURIComponent(token)}"><input type="hidden" name="action" value="restore"><input type="hidden" name="msg" value="${esc(item.messageId)}"><input type="text" name="paste" placeholder="📋 Paste CDN URL or message ID" style="width:100%;box-sizing:border-box;margin:6px 0;padding:10px;border-radius:10px;border:1px solid #475569;background:#0f172a;color:#fff">${item.kind === "gif" ? `<label style="display:block;margin:4px 0"><input type="checkbox" name="set" value="1" checked> Set as shown GIF</label>` : ""}<button type="submit">📋 Restore</button></form>`
+          ? `<form method="post" action="${galleryPath}?k=${encodeURIComponent(token)}"><input type="hidden" name="action" value="restore"><input type="hidden" name="msg" value="${esc(item.messageId)}"><input type="text" name="paste" placeholder="📋 Paste CDN URL / message link / ID" style="width:100%;box-sizing:border-box;margin:6px 0;padding:10px;border-radius:10px;border:1px solid #475569;background:#0f172a;color:#fff">${item.kind === "gif" ? `<label style="display:block;margin:4px 0"><input type="checkbox" name="set" value="1" checked> Set as shown GIF</label>` : ""}<button type="submit">📋 Restore</button></form>`
           : "";
         cards.push(`<figure>${media}<figcaption>${caption}${item.provider ? ` · ${esc(item.provider)}` : ""}</figcaption>${setForm}${deleteForm}${pasteForm}</figure>`);
       }
@@ -1131,7 +1289,7 @@ export class DmImageGalleryWeb {
       const recoveredNote = recovered > 0
         ? `<p>♻️ Recovered ${recovered} item${recovered === 1 ? "" : "s"} from Discord history that ${recovered === 1 ? "was" : "were"} missing from the gallery index.</p>`
         : "";
-      const pasteRestore = `<form method="post" action="${galleryPath}?k=${encodeURIComponent(token)}" style="margin:0 0 20px;padding:14px;border:1px dashed #475569;border-radius:16px"><input type="hidden" name="action" value="restore"><label style="display:block;margin-bottom:8px">📋 Restore a lost item — paste its Discord CDN URL or message ID</label><input type="text" name="paste" placeholder="https://cdn.discordapp.com/attachments/… or message ID" style="width:100%;box-sizing:border-box;margin-bottom:8px;padding:12px;border-radius:10px;border:1px solid #475569;background:#0f172a;color:#fff"><label style="display:block;margin-bottom:8px"><input type="checkbox" name="set" value="1" checked> If it's a GIF, set as shown GIF</label><button type="submit">📋 Restore item</button></form>`;
+      const pasteRestore = `<form method="post" action="${galleryPath}?k=${encodeURIComponent(token)}" style="margin:0 0 20px;padding:14px;border:1px dashed #475569;border-radius:16px"><input type="hidden" name="action" value="restore"><label style="display:block;margin-bottom:8px">📋 Restore a lost item — paste its Discord CDN URL, message link, or message ID</label><input type="text" name="paste" placeholder="https://cdn.discordapp.com/attachments/… or message ID" style="width:100%;box-sizing:border-box;margin-bottom:8px;padding:12px;border-radius:10px;border:1px solid #475569;background:#0f172a;color:#fff"><label style="display:block;margin-bottom:8px"><input type="checkbox" name="set" value="1" checked> If it's a GIF, set as shown GIF</label><button type="submit">📋 Restore item</button></form>`;
       return sendHtml(response, 200, this.page(
         scope === "public" ? "Public !img gallery" : "Your !img gallery",
         recoveredNote + pasteRestore + body,
