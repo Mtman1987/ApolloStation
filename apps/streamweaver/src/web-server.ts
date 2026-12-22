@@ -27,6 +27,7 @@ import { PrivateDmControlWeb } from "./private-dm-controls.js";
 import { DmImageGalleryWeb } from "./dm-image-gallery.js";
 import { LocalGpuQueueWeb } from "./local-gpu-queue.js";
 import { LOCAL_GPU_TEST_HTML, LOCAL_GPU_TEST_JS } from "./local-gpu-test-page.js";
+import { XBOX_AUDIO_TEST_HTML, XBOX_AUDIO_TEST_TRACK_BASE64 } from "./xbox-audio-test-page.js";
 import { randomBytes } from "node:crypto";
 
 const COMMAND_UI: Array<{ trigger: string; family: string; aliases: readonly string[]; cooldownSeconds: number }> = [];
@@ -90,6 +91,17 @@ export function createStreamWeaverWebServer(options: StreamWeaverWebServerOption
     if (request.method === "GET" && ["/local-gpu", "/apps/streamweaver/local-gpu"].includes(url.pathname)) {
       response.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-content-type-options": "nosniff" });
       response.end(LOCAL_GPU_TEST_HTML);
+      return true;
+    }
+    if (request.method === "GET" && url.pathname === "/xbox-audio-test/track.mp3") {
+      const track = Buffer.from(XBOX_AUDIO_TEST_TRACK_BASE64, "base64");
+      response.writeHead(200, { "content-type": "audio/mpeg", "content-length": String(track.length), "cache-control": "public, max-age=86400", "accept-ranges": "bytes" });
+      response.end(track);
+      return true;
+    }
+    if (request.method === "GET" && ["/xbox-audio-test", "/apps/streamweaver/xbox-audio-test"].includes(url.pathname)) {
+      response.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-content-type-options": "nosniff" });
+      response.end(XBOX_AUDIO_TEST_HTML);
       return true;
     }
     if (request.method === "GET" && ["/avatar-studio", "/apps/streamweaver/avatar-studio"].includes(url.pathname)) {
