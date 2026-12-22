@@ -129,7 +129,7 @@ test("local GPU claim -> complete posts DM clip and archives gallery", async () 
   assert.equal(saved.localJobs[0].status, "done");
   assert.equal(saved.gallery[0].kind, "video");
   assert.equal(saved.gallery[0].provider, "local-gpu/wan2.1-browser");
-  assert.equal(posts.length, 1);
+  assert.equal(posts.length, 2); // started-status DM + clip DM
 });
 
 import {
@@ -284,4 +284,15 @@ test("TTS failure surfaces Cloudflare detail, success returns ogg clip", async (
   const clip = await synthesizeDmVoice("hello there", { env, fetchImpl: ok });
   assert.equal(clip.contentType, "audio/ogg");
   assert.match(clip.provider, /aura-2-en\/athena/);
+});
+
+import { localGpuWorkerUrl } from "../apps/streamweaver/dist/local-gpu-queue.js";
+import { LOCAL_GPU_TEST_HTML } from "../apps/streamweaver/dist/local-gpu-test-page.js";
+test("painless worker: auto link, auto-start compact page, progress, auto-close", () => {
+  assert.match(localGpuWorkerUrl("https://x", CHANNEL, SECRET), /\/local-gpu\?auto=1&k=/);
+  assert.match(LOCAL_GPU_TEST_HTML, /Auto-starting worker/);
+  assert.match(LOCAL_GPU_TEST_HTML, /id="progress"/);
+  assert.match(LOCAL_GPU_TEST_HTML, /window\.close\(\)/);
+  assert.match(LOCAL_GPU_TEST_HTML, /Keep window open/);
+  assert.doesNotMatch(LOCAL_GPU_TEST_HTML, /press Start DM worker/);
 });
