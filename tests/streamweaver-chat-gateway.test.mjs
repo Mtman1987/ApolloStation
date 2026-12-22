@@ -11,24 +11,41 @@ function delivery(id, minute, text, extra = {}) {
   return { schemaVersion: 1, deliveryId: id, consumerId: "streamweaver.persona", attempts: 0, message: { schemaVersion: 1, tenantId: "tenant-a", provider: "twitch", connectionId: "twitch-main", channelId: "guest-channel", messageId: id, text, occurredAt: at(minute), actor: { providerUserId: "provider-user", canonicalUserId: "viewer-1", username: "viewer", isBot: false, roles: ["member"] }, mentions: [], ...extra } };
 }
 
-test("owner summons a configured persona into an external channel for exactly ten minutes", () => {
-  const owner = delivery("owner-summon", 0, "Hey Athena, help this chat", { actor: { providerUserId: "94371378", canonicalUserId: "owner-mt", username: "mtman1987", isBot: false, roles: ["broadcaster"] } });
-  const summon = planStreamWeaverPersonaRoute(owner, config);
+test("cross-stream: only full @botaccount or reply, only owner/streamer, then 10-minute window", () => {
+  const ownerActor = { providerUserId: "94371378", canonicalUserId: "owner-mt", username: "mtman1987", isBot: false, roles: ["member"] };
+  // Casual name/alias cross-stream summons nobody, not even the owner.
+  assert.equal(planStreamWeaverPersonaRoute(delivery("owner-casual", 0, "Hey Athena, help this chat", { actor: ownerActor }), config).kind, "ignored");
+  assert.equal(planStreamWeaverPersonaRoute(delivery("owner-alias", 0, "annie help", { actor: ownerActor }), config).kind, "ignored");
+  // Viewer full-mention cannot summon; owner full-mention can.
+  assert.equal(planStreamWeaverPersonaRoute(delivery("viewer-full", 0, "@athenabot87 help"), config).kind, "ignored");
+  const summon = planStreamWeaverPersonaRoute(delivery("owner-summon", 0, "@athenabot87 help this chat", { actor: ownerActor }), config);
   assert.equal(summon.kind, "invoke");
   assert.equal(summon.invocation.personaId, "persona-athena");
   assert.equal(summon.invocation.message, "help this chat");
   assert.equal(summon.openSummonUntil, at(10));
-  const allowed = planStreamWeaverPersonaRoute(delivery("viewer-allowed", 5, "@athenabot87 explain this"), config, summon.openSummonUntil);
-  assert.equal(allowed.kind, "invoke");
+  // Inside the window the bot interacts normally and refreshes it.
   const casual = planStreamWeaverPersonaRoute(delivery("viewer-casual", 5, "athena explain this"), config, summon.openSummonUntil);
-  assert.deepEqual(casual, { kind: "ignored", reason: "not-addressed" });
+  assert.equal(casual.kind, "invoke");
+  assert.equal(casual.openSummonUntil, at(15));
+  // Alias inside window is still owner/admin only.
+  assert.equal(planStreamWeaverPersonaRoute(delivery("viewer-alias", 5, "annie explain"), config, summon.openSummonUntil).kind, "ignored");
+  // Window expired: bot has left.
   const expired = planStreamWeaverPersonaRoute(delivery("viewer-expired", 10, "@athena are you there"), config, summon.openSummonUntil);
   assert.deepEqual(expired, { kind: "ignored", reason: "outside-summon-window" });
+  // The streamer of that channel may also summon by full mention or reply.
+  const streamer = delivery("streamer-summon", 0, "@athenabot87 welcome in", { actor: { providerUserId: "s1", canonicalUserId: "streamer-1", username: "streamer1", isBot: false, roles: ["broadcaster", "member"] } });
+  assert.equal(planStreamWeaverPersonaRoute(streamer, config).kind, "invoke");
+  const reply = delivery("owner-reply", 0, "where you at", { actor: ownerActor, replyTo: { messageId: "m1", authorUsername: "athenabot87" } });
+  assert.equal(planStreamWeaverPersonaRoute(reply, config).kind, "invoke");
+  const viewerReply = delivery("viewer-reply", 0, "where you at", { replyTo: { messageId: "m1", authorUsername: "athenabot87" } });
+  assert.equal(planStreamWeaverPersonaRoute(viewerReply, config).kind, "ignored");
 });
 
 test("home-channel mentions work without a summon while bot messages never dispatch", () => {
   const home = delivery("home-1", 0, "@annie hello", { channelId: "home-channel" });
   assert.equal(planStreamWeaverPersonaRoute(home, config).kind, "invoke");
+  const homeCasual = delivery("home-2", 0, "athena hello", { channelId: "home-channel" });
+  assert.equal(planStreamWeaverPersonaRoute(homeCasual, config).kind, "invoke");
   const bot = delivery("bot-1", 0, "@athena loop", { channelId: "home-channel", actor: { providerUserId: "bot", username: "anotherbot", isBot: true, roles: ["member"] } });
   assert.deepEqual(planStreamWeaverPersonaRoute(bot, config), { kind: "ignored", reason: "bot" });
 });
@@ -40,8 +57,8 @@ test("gateway consumer persists summon scope and invokes the configured persona 
   const sent = [];
   const consumer = new StreamWeaverChatGatewayConsumer(store, { get: () => config }, { invoke: async (input) => { invoked.push(input); return { status: "accepted", jobId: "job-1" }; } }, { send: async (message) => { sent.push(message); return { providerMessageId: "out-1" }; } });
   try {
-    await consumer.deliver(delivery("owner-1", 0, "!athena visit", { actor: { providerUserId: "94371378", canonicalUserId: "owner-mt", username: "mtman1987", isBot: false, roles: ["broadcaster"] } }));
-    await consumer.deliver(delivery("viewer-1", 5, "@athena hello"));
+    await consumer.deliver(delivery("owner-1", 0, "@athenabot87 visit", { actor: { providerUserId: "94371378", canonicalUserId: "owner-mt", username: "mtman1987", isBot: false, roles: ["broadcaster"] } }));
+    await consumer.deliver(delivery("viewer-1", 5, "athena hello"));
     assert.equal(invoked.length, 2);
     assert.equal(invoked[1].idempotencyKey, "streamweaver-persona:viewer-1");
     assert.equal(invoked[1].conversationId, "streamweaver:persona-athena:chat:twitch:guest-channel");
