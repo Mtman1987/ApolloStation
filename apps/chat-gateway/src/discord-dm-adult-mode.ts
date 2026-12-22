@@ -391,7 +391,9 @@ export class DiscordDmAdultModeAssistant {
   private botAvatarPromise: Promise<string | undefined> | undefined;
   private readonly userMessageDeleted = new Set<string>();
   private readonly deleteTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  private pendingDeletesRestored = false;
+  private lastPendingRestoreAt = 0;
+  private lastPublicStateRefreshAt = Date.now();
+  private readonly deleteAttempts = new Map<string, number>();
   private chainConfig: DmChainConfig | undefined;
   /** Sister decision per message (stable across embed/webhook/reply
    *  persona lookups for the same message). */
@@ -443,6 +445,11 @@ export class DiscordDmAdultModeAssistant {
     // Prime the alias cache so the sync gateway gate can see configured
     // aliases (max 3, owner/admin only) without an async state load.
     void this.loadState().catch(() => undefined);
+    // Self-cleaning must survive deploys: re-arm persisted public
+    // deletes at boot, not only when the next triggering public
+    // message happens to arrive (overdue embeds sat past 10 min
+    // across restarts — MT 2026-12-22).
+    if (this.isPublic()) void this.restorePendingDeletes().catch(() => undefined);
   }
   /** Configured extra aliases from cached state (sync gateway gate). */
   cachedAliases(): string[] { return (this.state?.embedSettings?.aliases ?? []).slice(0, 3); }
@@ -705,7 +712,23 @@ export class DiscordDmAdultModeAssistant {
       this.deleteTimers.delete(messageId);
       void (async () => {
         const token = this.botToken();
-        if (token) await deleteDiscordMessage(token, channelId, messageId, this.fetchImpl()).catch(() => false);
+        const gone = token
+          ? await deleteDiscordMessage(token, channelId, messageId, this.fetchImpl()).catch(() => false)
+          : false;
+        if (!gone) {
+          // A failed delete used to drop the pending entry anyway, so
+          // one 429/403 left the embed up forever. Keep it queued and
+          // retry with a bounded attempt count.
+          const attempts = (this.deleteAttempts.get(messageId) ?? 0) + 1;
+          this.deleteAttempts.set(messageId, attempts);
+          if (attempts <= 12) {
+            console.error(`[discord-public] self-delete failed message=${messageId} attempt=${attempts}; retrying in 30s`);
+            this.armDeleteTimer(channelId, messageId, Date.now() + 30_000);
+            return;
+          }
+          console.error(`[discord-public] self-delete giving up message=${messageId} after ${attempts} attempts`);
+        }
+        this.deleteAttempts.delete(messageId);
         const state = await this.loadState().catch(() => undefined);
         if (state?.pendingDeletes?.some((item) => item.messageId === messageId)) {
           this.state = { ...state, pendingDeletes: state.pendingDeletes.filter((item) => item.messageId !== messageId) };
@@ -718,9 +741,13 @@ export class DiscordDmAdultModeAssistant {
   }
 
   private async restorePendingDeletes(): Promise<void> {
-    if (!this.isPublic() || this.pendingDeletesRestored) return;
-    this.pendingDeletesRestored = true;
+    if (!this.isPublic()) return;
+    // Throttled, not one-shot: a 429 on the boot load must not disable
+    // cleanup for the life of the process.
+    if (Date.now() - this.lastPendingRestoreAt < 30_000) return;
+    this.lastPendingRestoreAt = Date.now();
     const state = await this.loadState().catch(() => undefined);
+    if (!state) { this.lastPendingRestoreAt = 0; return; }
     for (const item of state?.pendingDeletes ?? []) {
       this.armDeleteTimer(item.channelId, item.messageId, item.deleteAt);
     }
@@ -1772,7 +1799,7 @@ export class DiscordDmAdultModeAssistant {
           `the provider chain failed (${job.state}${detail})`);
         return true;
       }
-      await new Promise(resolve => setTimeout(resolve, this.options.pollMs ?? 1_000));
+      await new Promise(resolve => setTimeout(resolve, this.options.pollMs ?? 250));
     }
     console.info(`[discord-dm] poll deadline passed state=${lastState} job=${jobId} message=${message.messageId}`);
     return false;
@@ -1898,7 +1925,17 @@ export class DiscordDmAdultModeAssistant {
   async handlePublic(message: DmMessage): Promise<boolean> {
     if (!this.isPublic() || message.provider !== "discord" || !message.guildId || message.isBot) return false;
     void this.restorePendingDeletes().catch(() => undefined);
-    const publicState = await this.loadState().catch(() => undefined);
+    // Do NOT load state for every guild message: each load is a
+    // Discord REST read + CDN download in MT's DM channel, and doing
+    // it per message kept that bucket drained (429 storm, slow
+    // replies — MT 2026-12-22). Parse with the cached settings;
+    // refresh the cache at most once a minute in the background so
+    // new aliases/admins are still learned.
+    if (Date.now() - this.lastPublicStateRefreshAt > 60_000) {
+      this.lastPublicStateRefreshAt = Date.now();
+      void this.loadState().catch(() => undefined);
+    }
+    const publicState = this.state;
     const adminNames = (publicState?.embedSettings?.adminUsernames ?? []).map((x) => x.trim().toLowerCase());
     const aliasAllowed = message.providerUserId === this.ownerDiscordUserId()
       || (message.roles ?? []).includes("moderator")
@@ -1910,6 +1947,8 @@ export class DiscordDmAdultModeAssistant {
     const gifCapture = media.length > 0 && message.providerUserId === this.ownerDiscordUserId()
       && (trigger?.kind === "gif" || trigger?.kind === "persona");
     if (!trigger && !gifCapture) return false;
+    // Trigger confirmed: one fresh load so toggles/settings are current.
+    await this.loadState().catch(() => undefined);
     if (!this.settings.claimMessage(message.tenantId, `public:${message.providerUserId}`, message.messageId)) {
       console.info(`[discord-public] already claimed, skipping duplicate message=${message.messageId}`);
       return true;
