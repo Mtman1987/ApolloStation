@@ -34,7 +34,7 @@ const DISCORD_API = "https://discord.com/api/v10";
 const TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const CONTROL_FIELD_NAME = "\u200B";
 
-export type PrivateDmControlAction = "g" | "d" | "a" | "v";
+export type PrivateDmControlAction = "g" | "d" | "a" | "v" | "s";
 
 export interface PrivateDmControlPayload {
   v: 1;
@@ -45,6 +45,9 @@ export interface PrivateDmControlPayload {
   a: PrivateDmControlAction;
   e: number; // expiry, epoch ms
   g?: string; // special-GIF message id, when known
+  /** Trigger user's Discord username (public trash/settings confirm:
+   *  only trigger user / bot owner / server admin may use them). */
+  un?: string;
 }
 
 /** One !local job: DM prompt queued for MT's browser GPU worker page.
@@ -96,6 +99,18 @@ export interface PrivateDmState {
   gifUrl?: string;
   gifSourceMessageId?: string;
   updatedAt?: string;
+  /** Embed branding/settings (MT 2026-12-22 settings cog): owner +
+   *  logo shown in the author line, AI idle avatar thumbnail, embed
+   *  color, extra persona aliases, admin usernames for trash/settings. */
+  embedSettings?: EmbedSettings;
+}
+export interface EmbedSettings {
+  color?: number;
+  ownerName?: string;
+  ownerAvatarUrl?: string;
+  idleAvatarUrl?: string;
+  aliases?: string[];
+  adminUsernames?: string[];
 }
 
 export interface DiscordEmbedField { name: string; value: string; inline?: boolean }
@@ -103,7 +118,9 @@ export interface DiscordEmbed {
   title?: string;
   description?: string;
   color?: number;
-  footer?: { text: string };
+  author?: { name: string; icon_url?: string };
+  thumbnail?: { url: string };
+  footer?: { text: string; icon_url?: string };
   image?: { url: string };
   fields?: DiscordEmbedField[];
   timestamp?: string;
@@ -137,7 +154,7 @@ export function privateDmControlBaseUrl(env: NodeJS.ProcessEnv = process.env): s
 }
 
 export function signPrivateDmControlToken(
-  input: { channelId: string; messageId: string; action: PrivateDmControlAction; gifMessageId?: string; scope?: DiscordEmbedScope },
+  input: { channelId: string; messageId: string; action: PrivateDmControlAction; gifMessageId?: string; scope?: DiscordEmbedScope; triggerUsername?: string },
   secret: string,
   nowMs: number = Date.now(),
 ): string {
@@ -147,6 +164,7 @@ export function signPrivateDmControlToken(
     c: input.channelId, m: input.messageId, a: input.action,
     e: nowMs + TOKEN_TTL_MS,
     ...(input.gifMessageId ? { g: input.gifMessageId } : {}),
+    ...(input.triggerUsername ? { un: input.triggerUsername.slice(0, 40) } : {}),
   };
   const body = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
   const signature = createHmac("sha256", secret).update(body).digest("base64url");
@@ -174,13 +192,14 @@ export function verifyPrivateDmControlToken(
   } catch { return undefined; }
   if (payload.v !== 1) return undefined;
   if (!/^\d{5,30}$/.test(payload.c ?? "") || !/^\d{5,30}$/.test(payload.m ?? "")) return undefined;
-  if (payload.a !== "g" && payload.a !== "d" && payload.a !== "a" && payload.a !== "v") return undefined;
+  if (payload.a !== "g" && payload.a !== "d" && payload.a !== "a" && payload.a !== "v" && payload.a !== "s") return undefined;
   if (payload.a !== expectedAction) return undefined; // action-bound
   if (payload.s !== undefined && payload.s !== "private" && payload.s !== "public") return undefined;
   // Adult Mode does not exist on the public surface: a public-scoped
   // token can never carry the adult toggle, even if forged by hand
   // (the HMAC would fail anyway; this is belt and braces).
   if (payload.s === "public" && payload.a === "a") return undefined;
+  if (payload.un !== undefined && (typeof payload.un !== "string" || payload.un.length > 40)) return undefined;
   if (!Number.isFinite(payload.e) || payload.e <= nowMs) return undefined;
   if (payload.g !== undefined && !/^\d{5,30}$/.test(payload.g)) return undefined;
   return payload;
@@ -201,6 +220,7 @@ export function buildControlField(input: {
    *  never queued (deleting it would break the gallery). */
   pendingDeletes?: Array<{ channelId: string; messageId: string; deleteAt: number }>;
   gifMessageId?: string;
+  triggerUsername?: string;
   secret: string;
   nowMs?: number;
   /** Public strips carry GIF + trash only — never the adult toggle. */
@@ -218,6 +238,7 @@ export function buildControlField(input: {
     const token = signPrivateDmControlToken(
       { channelId: input.channelId, messageId: input.messageId, action,
         ...(action === "g" && input.gifMessageId ? { gifMessageId: input.gifMessageId } : {}),
+        ...((action === "d" || action === "s") && input.triggerUsername ? { triggerUsername: input.triggerUsername } : {}),
         ...(input.scope === "public" ? { scope: input.scope } : {}) },
       input.secret, input.nowMs,
     );
@@ -226,10 +247,12 @@ export function buildControlField(input: {
   const gifIcon = input.gifEnabled ? "🚫" : "🎞️";
   const voiceIcon = input.voiceEnabled ? "🔊" : "🔇";
   if (input.scope === "public") {
-    // Public strip: GIF + voice + trash — never the adult toggle.
+    // Public strip: GIF (anyone, auto-recloses) + voice (anyone) +
+    // settings cog (owner/admin) + trash (owner/admin/trigger) —
+    // never the adult toggle (MT 2026-12-22).
     return {
       name: CONTROL_FIELD_NAME,
-      value: `[${gifIcon}](${link("g")}) [${voiceIcon}](${link("v")}) [🗑️](${link("d")})`,
+      value: `[${gifIcon}](${link("g")}) [${voiceIcon}](${link("v")}) [⚙️](${link("s")}) [🗑️](${link("d")})`,
     };
   }
   const adultIcon = input.adultMode ? "🔞" : "🔒";
@@ -298,12 +321,47 @@ export function chunkEmbedText(text: string, limit = 4000): string[] {
   return chunks.length ? chunks : [""];
 }
 
-export function buildPersonaEmbed(description: string, provider?: string, displayName = "Athena"): DiscordEmbed {
+export interface PersonaEmbedOptions {
+  settings?: EmbedSettings;
+  /** Bot/SPMT avatar: last-resort logo + thumbnail fallback. */
+  fallbackAvatarUrl?: string;
+  prompterName?: string;
+  prompterAvatarUrl?: string;
+  prompt?: string;
+  /** Public self-clean time; footer shows Posted/Deletes in UTC
+   *  (Discord's timestamp field renders viewer-local, MT wants UTC). */
+  deleteAtMs?: number;
+  nowMs?: number;
+}
+export function utcHm(ms: number): string {
+  const d = new Date(ms);
+  return `${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")} UTC`;
+}
+/** Embed shape (MT 2026-12-22): author = PERSONA · bot owner + owner
+ *  logo; thumbnail = AI idle avatar (fallback owner logo, then
+ *  SPMT/bot avatar); footer = original prompt + prompter + their
+ *  logo + Posted/Deletes UTC. No AI/provider name in the footer. */
+export function buildPersonaEmbed(description: string, provider?: string, displayName = "Athena", options: PersonaEmbedOptions = {}): DiscordEmbed {
+  void provider;
+  const settings = options.settings ?? {};
+  const ownerName = settings.ownerName?.trim() || "spacemountainlive";
+  const ownerLogo = settings.ownerAvatarUrl || options.fallbackAvatarUrl;
+  const thumbnail = settings.idleAvatarUrl || ownerLogo;
+  const nowMs = options.nowMs ?? Date.now();
+  const prompt = (options.prompt ?? "").replace(/\s+/g, " ").trim().slice(0, 160);
+  const who = (options.prompterName ?? "").slice(0, 40);
+  const footerParts = [
+    ...(who ? [`💬 ${who}${prompt ? `: ${prompt}` : ""}`] : []),
+    `Posted ${utcHm(nowMs)}`,
+    ...(options.deleteAtMs ? [`Deletes ${utcHm(options.deleteAtMs)}`] : []),
+  ];
   return {
     description: description.slice(0, 4000),
-    color: 0x7c5cff,
-    footer: { text: provider ? `${displayName} · ${provider}` : displayName },
-    timestamp: new Date().toISOString(),
+    color: settings.color ?? 0x7c5cff,
+    author: { name: `${displayName} · ${ownerName}`.slice(0, 256), ...(ownerLogo ? { icon_url: ownerLogo } : {}) },
+    ...(thumbnail ? { thumbnail: { url: thumbnail } } : {}),
+    footer: { text: footerParts.join(" · ").slice(0, 2048),
+      ...(options.prompterAvatarUrl ? { icon_url: options.prompterAvatarUrl } : {}) },
   };
 }
 
@@ -353,6 +411,22 @@ export function normalizePrivateDmState(value: unknown): PrivateDmState {
   if (typeof record.gifUrl === "string" && record.gifUrl.startsWith("https://")) state.gifUrl = record.gifUrl.slice(0, 2048);
   const gifSourceMessageId = id(record.gifSourceMessageId); if (gifSourceMessageId) state.gifSourceMessageId = gifSourceMessageId;
   if (typeof record.updatedAt === "string") state.updatedAt = record.updatedAt;
+  if (record.embedSettings && typeof record.embedSettings === "object" && !Array.isArray(record.embedSettings)) {
+    const raw = record.embedSettings as Record<string, unknown>;
+    const https = (v: unknown) => typeof v === "string" && v.startsWith("https://") && v.length <= 2048 ? v : undefined;
+    const list = (v: unknown, max: number) => Array.isArray(v)
+      ? [...new Set(v.filter((x): x is string => typeof x === "string" && x.trim().length > 0 && x.length <= 40).map((x) => x.trim()))].slice(0, max)
+      : undefined;
+    const settings: EmbedSettings = {
+      ...(typeof raw.color === "number" && Number.isInteger(raw.color) && raw.color >= 0 && raw.color <= 0xffffff ? { color: raw.color } : {}),
+      ...(typeof raw.ownerName === "string" && raw.ownerName.trim() ? { ownerName: raw.ownerName.trim().slice(0, 80) } : {}),
+      ...(https(raw.ownerAvatarUrl) ? { ownerAvatarUrl: https(raw.ownerAvatarUrl) } : {}),
+      ...(https(raw.idleAvatarUrl) ? { idleAvatarUrl: https(raw.idleAvatarUrl) } : {}),
+      ...(list(raw.aliases, 20)?.length ? { aliases: list(raw.aliases, 20) } : {}),
+      ...(list(raw.adminUsernames, 20)?.length ? { adminUsernames: list(raw.adminUsernames, 20) } : {}),
+    };
+    if (Object.keys(settings).length) state.embedSettings = settings;
+  }
   if (Array.isArray(record.pendingDeletes)) {
     const pending = record.pendingDeletes.filter((item): item is { channelId: string; messageId: string; deleteAt: number } => {
       const entry = item as Record<string, unknown> | null;
@@ -879,6 +953,8 @@ export async function patchEmbedMessage(
   return false;
 }
 
+const publicGifRecloseTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
 export class PrivateDmControlWeb {
   constructor(private readonly options: PrivateDmControlWebOptions = {}) {}
 
@@ -899,10 +975,34 @@ export class PrivateDmControlWeb {
       return sendHtml(response, 403, controlPage("Wrong channel", "That control link does not belong to this DM."));
     }
     if (request.method === "GET") {
+      if (action === "s") {
+        const store = this.options.devStore ?? await loadPrivateDmDevStore();
+        const state = store ? await loadPrivateDmState(store, scope).catch(() => undefined) : undefined;
+        const cfg = state?.embedSettings ?? {};
+        const hex = cfg.color !== undefined ? `#${cfg.color.toString(16).padStart(6, "0")}` : "#7c5cff";
+        const field = (name: string, label: string, value: string, type = "text") =>
+          `<label style="display:block;text-align:left;margin:10px 0">${esc(label)}<input name="${name}" type="${type}" value="${esc(value)}" style="width:100%;box-sizing:border-box;margin-top:4px;padding:10px;border-radius:10px;border:1px solid #475569;background:#0f172a;color:#fff"></label>`;
+        const form = `<form method="post" action="${PRIVATE_DM_CONTROL_PATH}?k=${encodeURIComponent(token)}&amp;a=s">`
+          + field("confirm", "Your Discord username (bot owner / server admin only)", "")
+          + field("color", "Embed color", hex, "color")
+          + field("ownerName", "Bot owner name (author line)", cfg.ownerName ?? "spacemountainlive")
+          + field("ownerAvatarUrl", "Owner logo URL (https, blank = SPMT/bot avatar)", cfg.ownerAvatarUrl ?? "")
+          + field("idleAvatarUrl", "AI idle avatar URL (thumbnail, blank = owner logo)", cfg.idleAvatarUrl ?? "")
+          + field("aliases", "Extra persona aliases (comma separated)", (cfg.aliases ?? []).join(", "))
+          + field("adminUsernames", "Admin usernames for trash/settings (comma separated)", (cfg.adminUsernames ?? []).join(", "))
+          + `<label style="display:block;text-align:left;margin:10px 0"><input name="voice" type="checkbox" value="1"${state?.voiceEnabled ? " checked" : ""}> Voice replies on</label>`
+          + `<button type="submit">⚙️ Save settings</button></form>`;
+        return sendHtml(response, 200, controlPage("Embed settings ⚙️",
+          "Owner/admin only. Applies to new replies; public GIF stays default-closed and auto-recloses.", form));
+      }
       const label = action === "d" ? "🗑️ Delete this reply" : action === "a" ? "🔞 Toggle Adult Mode" : action === "v" ? "🔊 Toggle voice replies" : "🎞️ Toggle special GIF";
-      const form = `<form method="post" action="${PRIVATE_DM_CONTROL_PATH}?k=${encodeURIComponent(token)}&amp;a=${esc(action)}"><button type="submit">${label}</button></form>`;
+      const confirmField = action === "d" && scope === "public"
+        ? `<label style="display:block;text-align:left;margin:10px 0">Your Discord username (trigger user / bot owner / server admin only)<input name="confirm" style="width:100%;box-sizing:border-box;margin-top:4px;padding:10px;border-radius:10px;border:1px solid #475569;background:#0f172a;color:#fff"></label>` : "";
+      const form = `<form method="post" action="${PRIVATE_DM_CONTROL_PATH}?k=${encodeURIComponent(token)}&amp;a=${esc(action)}">${confirmField}<button type="submit">${label}</button></form>`;
       if (action === "d") {
-        return sendHtml(response, 200, controlPage("Delete this reply?", "One more tap and Athena's reply is gone.", form));
+        return sendHtml(response, 200, controlPage("Delete this reply?", scope === "public"
+          ? "Only the person who triggered this reply, the bot owner, or a server admin may delete it."
+          : "One more tap and the reply is gone.", form));
       }
       const auto = `<script>document.querySelector('form').submit();</script>`;
       return sendHtml(response, 200, controlPage(action === "a" ? "Adult Mode" : action === "v" ? "Voice replies" : "Special GIF", "Toggling… if nothing happens, tap the button.", form + auto));
@@ -910,15 +1010,55 @@ export class PrivateDmControlWeb {
     if (request.method !== "POST") {
       return sendHtml(response, 405, controlPage("Method not allowed", "Open the link normally from Discord."));
     }
-    // Drain any form body; the signed query carries everything.
-    for await (const chunk of request) { void chunk; }
+    const formBody = await (async () => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(Buffer.from(chunk as Buffer));
+      return new URLSearchParams(Buffer.concat(chunks).toString("utf8").slice(0, 8192));
+    })();
     const botToken = env.DISCORD_BOT_TOKEN?.trim() ?? "";
     if (!botToken) {
       return sendHtml(response, 503, controlPage("Not configured", "The bot token is not provisioned on this node yet."));
     }
     const fetchImpl = this.options.fetchImpl ?? fetch;
     try {
+      const allowedClicker = async (): Promise<boolean> => {
+        if (scope !== "public") return true;
+        const typed = (formBody.get("confirm") ?? "").trim().toLowerCase();
+        if (!typed) return false;
+        const store = this.options.devStore ?? await loadPrivateDmDevStore();
+        const state = store ? await loadPrivateDmState(store, scope).catch(() => undefined) : undefined;
+        const allowed = [payload.un ?? "", state?.embedSettings?.ownerName ?? "spacemountainlive",
+          ...(state?.embedSettings?.adminUsernames ?? [])].map((x) => x.trim().toLowerCase()).filter(Boolean);
+        return allowed.includes(typed);
+      };
+      if (action === "s") {
+        if (!await allowedClicker()) {
+          return sendHtml(response, 403, controlPage("Owner/admin only ⚙️",
+            "Settings need the bot owner or a server admin username. Nothing was changed."));
+        }
+        const store = this.options.devStore ?? await loadPrivateDmDevStore();
+        if (!store) return sendHtml(response, 503, controlPage("Settings store unavailable", "The dev-store is not reachable right now; nothing was changed."));
+        const https = (v: string | null) => { const t = (v ?? "").trim(); return t.startsWith("https://") && t.length <= 2048 ? t : undefined; };
+        const list = (v: string | null) => [...new Set((v ?? "").split(",").map((x) => x.trim()).filter(Boolean))].slice(0, 20);
+        const colorHex = /^#([0-9a-f]{6})$/i.exec((formBody.get("color") ?? "").trim())?.[1];
+        const settings: EmbedSettings = {
+          ...(colorHex ? { color: Number.parseInt(colorHex, 16) } : {}),
+          ...((formBody.get("ownerName") ?? "").trim() ? { ownerName: (formBody.get("ownerName") ?? "").trim().slice(0, 80) } : {}),
+          ...(https(formBody.get("ownerAvatarUrl")) ? { ownerAvatarUrl: https(formBody.get("ownerAvatarUrl")) } : {}),
+          ...(https(formBody.get("idleAvatarUrl")) ? { idleAvatarUrl: https(formBody.get("idleAvatarUrl")) } : {}),
+          ...(list(formBody.get("aliases")).length ? { aliases: list(formBody.get("aliases")) } : {}),
+          ...(list(formBody.get("adminUsernames")).length ? { adminUsernames: list(formBody.get("adminUsernames")) } : {}),
+        };
+        await savePrivateDmStatePatch(store,
+          { embedSettings: settings, voiceEnabled: formBody.get("voice") === "1" }, scope);
+        return sendHtml(response, 200, controlPage("Settings saved ⚙️",
+          "New replies use the new color, branding, aliases, and voice setting. You can close this tab."));
+      }
       if (action === "d") {
+        if (!await allowedClicker()) {
+          return sendHtml(response, 403, controlPage("Not your reply to delete 🗑️",
+            "Only the trigger user, bot owner, or a server admin may delete this. Nothing was changed."));
+        }
         if (await deleteDiscordMessage(botToken, payload.c, payload.m, fetchImpl)) {
           return sendHtml(response, 200, controlPage("Deleted 🗑️", "That reply is gone. You can close this tab."));
         }
@@ -944,7 +1084,7 @@ export class PrivateDmControlWeb {
           const embeds = recordOf(current.body)?.embeds;
           const embed = (Array.isArray(embeds) ? recordOf(embeds[0]) : undefined) as DiscordEmbed | undefined;
           if (embed) {
-            const field = buildControlField({ baseUrl: privateDmControlBaseUrl(env), channelId: payload.c, messageId: payload.m, gifEnabled: state.gifEnabled, adultMode: Boolean(state.adultMode), voiceEnabled: nextVoice, ...(state.gifMessageId ? { gifMessageId: state.gifMessageId } : {}), secret, scope });
+            const field = buildControlField({ baseUrl: privateDmControlBaseUrl(env), channelId: payload.c, messageId: payload.m, gifEnabled: state.gifEnabled, adultMode: Boolean(state.adultMode), voiceEnabled: nextVoice, ...(state.gifMessageId ? { gifMessageId: state.gifMessageId } : {}), secret, scope, ...(payload.un ? { triggerUsername: payload.un } : {}) });
             await patchEmbedMessage(botToken, payload.c, payload.m, attachControls(embed, field), fetchImpl);
           }
         }
@@ -971,11 +1111,64 @@ export class PrivateDmControlWeb {
           const embeds = recordOf(current.body)?.embeds;
           const embed = (Array.isArray(embeds) ? recordOf(embeds[0]) : undefined) as DiscordEmbed | undefined;
           if (embed) {
-            const field = buildControlField({ baseUrl: privateDmControlBaseUrl(env), channelId: payload.c, messageId: payload.m, gifEnabled: state.gifEnabled, adultMode: nextAdult, voiceEnabled: Boolean(state.voiceEnabled), ...(state.gifMessageId ? { gifMessageId: state.gifMessageId } : {}), secret, scope });
+            const field = buildControlField({ baseUrl: privateDmControlBaseUrl(env), channelId: payload.c, messageId: payload.m, gifEnabled: state.gifEnabled, adultMode: nextAdult, voiceEnabled: Boolean(state.voiceEnabled), ...(state.gifMessageId ? { gifMessageId: state.gifMessageId } : {}), secret, scope, ...(payload.un ? { triggerUsername: payload.un } : {}) });
             await patchEmbedMessage(botToken, payload.c, payload.m, attachControls(embed, field), fetchImpl);
           }
         }
         return sendHtml(response, 200, controlPage(nextAdult ? "Adult Mode ON 🔞" : "Adult Mode OFF 🔒", nextAdult ? "Adult messages now go only to the adult-capable lane with its own memory — never the standard providers." : "Back to the standard lane and standard memory. Adult context stays isolated."));
+      }
+      // Public GIF (MT 2026-12-22): anyone may open it to see what
+      // the owner is showing off; it auto-recloses after ~65s and
+      // new public replies always start closed. No persisted toggle.
+      if (scope === "public") {
+        const store = this.options.devStore ?? await loadPrivateDmDevStore();
+        if (!store) return sendHtml(response, 503, controlPage("GIF store unavailable", "The dev-store is not reachable right now; nothing was changed."));
+        const state = await loadPrivateDmState(store, scope);
+        const current = await discordRest(botToken, "GET", `/channels/${payload.c}/messages/${payload.m}`, undefined, fetchImpl);
+        if (current.status === 404) return sendHtml(response, 200, controlPage("Already gone", "That reply no longer exists."));
+        if (current.status !== 200) return sendHtml(response, 502, controlPage("Toggle failed", `Discord answered HTTP ${current.status}. Try again in a moment.`));
+        const embeds = recordOf(current.body)?.embeds;
+        const embed = (Array.isArray(embeds) ? recordOf(embeds[0]) : undefined) as DiscordEmbed | undefined;
+        if (!embed) return sendHtml(response, 200, controlPage("Nothing to toggle", "That message has no embed to update."));
+        const strip = (open: boolean) => buildControlField({
+          baseUrl: privateDmControlBaseUrl(env), channelId: payload.c, messageId: payload.m,
+          gifEnabled: open, voiceEnabled: Boolean(state.voiceEnabled),
+          ...(state.gifMessageId ? { gifMessageId: state.gifMessageId } : {}),
+          ...(payload.un ? { triggerUsername: payload.un } : {}), secret, scope,
+        });
+        const isOpen = Boolean(embed.image?.url) && Boolean(state.gifMessageId)
+          && urlPath(embed.image!.url).includes(`/${state.gifMessageId}/`);
+        if (isOpen) {
+          const closed = applyGifToEmbed(embed, null,
+            { ...(state.gifMessageId ? { gifMessageId: state.gifMessageId } : {}), ...(state.gifUrl ? { previousGifUrl: state.gifUrl } : {}) });
+          await patchEmbedMessage(botToken, payload.c, payload.m, attachControls(closed, strip(false)), fetchImpl);
+          return sendHtml(response, 200, controlPage("Special GIF closed 🚫", "Done — head back to Discord."));
+        }
+        const resolved = await resolveShownGif(botToken, state, payload.c, fetchImpl);
+        if (!resolved) return sendHtml(response, 200, controlPage("No special GIF yet", "No public special GIF is set yet."));
+        const opened = applyGifToEmbed(embed, resolved.url, { gifMessageId: resolved.messageId });
+        if (!await patchEmbedMessage(botToken, payload.c, payload.m, attachControls(opened, strip(true)), fetchImpl)) {
+          return sendHtml(response, 502, controlPage("GIF didn't open", "Discord would not update this reply. Try again in a moment."));
+        }
+        const key = `${payload.c}/${payload.m}`;
+        const prior = publicGifRecloseTimers.get(key);
+        if (prior) clearTimeout(prior);
+        const timer = setTimeout(() => {
+          publicGifRecloseTimers.delete(key);
+          void (async () => {
+            const fresh = await discordRest(botToken, "GET", `/channels/${payload.c}/messages/${payload.m}`, undefined, fetchImpl).catch(() => undefined);
+            const list = recordOf(fresh?.body)?.embeds;
+            const live = (Array.isArray(list) ? recordOf(list[0]) : undefined) as DiscordEmbed | undefined;
+            if (!live?.image?.url) return;
+            const closed = applyGifToEmbed(live, null,
+              { gifMessageId: resolved.messageId, ...(state.gifUrl ? { previousGifUrl: state.gifUrl } : {}) });
+            await patchEmbedMessage(botToken, payload.c, payload.m, attachControls(closed, strip(false)), fetchImpl).catch(() => false);
+          })();
+        }, 65_000);
+        timer.unref?.();
+        publicGifRecloseTimers.set(key, timer);
+        return sendHtml(response, 200, controlPage("Special GIF open 🎞️",
+          "It closes itself in about a minute. Head back to Discord."));
       }
       // GIF toggle: flip the persisted slot, then edit this embed.
       const store = this.options.devStore ?? await loadPrivateDmDevStore();
