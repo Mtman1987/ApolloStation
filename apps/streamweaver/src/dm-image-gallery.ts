@@ -764,7 +764,7 @@ export function parseGalleryPaste(raw: string):
   const match = /^\/attachments\/(\d{5,30})\/(\d{5,30})\/([^/]+)$/.exec(parsed.pathname);
   if (!match) return undefined;
   return {
-    channelId: match[1], messageId: match[2],
+    channelId: match[1]!, messageId: match[2]!,
     url: text, filename: decodeURIComponent(match[3] ?? "").toLowerCase(),
   };
 }
