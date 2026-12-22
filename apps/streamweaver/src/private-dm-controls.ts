@@ -171,6 +171,36 @@ export function privateDmControlBaseUrl(env: NodeJS.ProcessEnv = process.env): s
   return PRIVATE_DM_DEFAULT_BASE_URL;
 }
 
+/** Normalize a typed Discord username for the cog/trash confirm:
+ *  leading @, legacy #discriminator, and stray spaces never reject
+ *  the owner (MT 2026-12-22: cog rejected him). */
+export function normalizeConfirmUsername(value: string): string {
+  return value.trim().toLowerCase().replace(/^@+/, "").replace(/#\d{1,6}$/, "").replace(/\s+/g, "");
+}
+/** Owner identities that may always use the cog/trash confirm. The
+ *  embed ownerName is a display/Twitch name (spacemountainlive), not
+ *  necessarily the Discord username MT types, so both count. This
+ *  confirm is a speed bump behind a signed capability link, not auth. */
+export const OWNER_CONFIRM_USERNAMES = ["spacemountainlive", "mtman1987", "mtman"] as const;
+export function isOwnerAdminConfirm(
+  typedRaw: string,
+  settings: { ownerName?: string | undefined; adminUsernames?: string[] | undefined } | undefined,
+  triggerHashOrName?: string,
+): boolean {
+  const typed = normalizeConfirmUsername(typedRaw);
+  if (!typed) return false;
+  const allowed = [...OWNER_CONFIRM_USERNAMES, settings?.ownerName ?? "spacemountainlive",
+    ...(settings?.adminUsernames ?? [])].map(normalizeConfirmUsername).filter(Boolean);
+  if (allowed.includes(typed)) return true;
+  if (triggerHashOrName !== undefined) {
+    if (normalizeConfirmUsername(triggerHashOrName) === typed) return true;
+    if (triggerHashOrName === triggerUsernameHash(typed)) return true;
+    // Trigger name may carry spaces (display name) while the typed
+    // username does not, and vice versa.
+    if (triggerHashOrName === triggerUsernameHash(typedRaw.trim().toLowerCase())) return true;
+  }
+  return false;
+}
 export function triggerUsernameHash(username: string): string {
   return createHash("sha256").update(username.trim().toLowerCase()).digest("base64url").slice(0, 12);
 }
@@ -1100,14 +1130,9 @@ export class PrivateDmControlWeb {
     try {
       const allowedClicker = async (): Promise<boolean> => {
         if (scope !== "public") return true;
-        const typed = (formBody.get("confirm") ?? "").trim().toLowerCase();
-        if (!typed) return false;
         const store = this.options.devStore ?? await loadPrivateDmDevStore();
         const state = store ? await loadPrivateDmState(store, scope).catch(() => undefined) : undefined;
-        const allowed = [state?.embedSettings?.ownerName ?? "spacemountainlive",
-          ...(state?.embedSettings?.adminUsernames ?? [])].map((x) => x.trim().toLowerCase()).filter(Boolean);
-        return allowed.includes(typed)
-          || (payload.un !== undefined && (payload.un === typed || payload.un === triggerUsernameHash(typed)));
+        return isOwnerAdminConfirm(formBody.get("confirm") ?? "", state?.embedSettings, payload.un);
       };
       if (action === "s") {
         if (!await allowedClicker()) {

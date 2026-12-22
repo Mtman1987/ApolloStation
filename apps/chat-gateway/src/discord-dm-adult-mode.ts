@@ -439,6 +439,8 @@ export class DiscordDmAdultModeAssistant {
     botDiscordUserId?: string;
     /** Injected TTS (tests); defaults to strict-free Cloudflare Aura. */
     synthesizeVoice?: (text: string, scope: DiscordEmbedScope) => Promise<DmVoiceClip>;
+    /** Injected VC speech (tests); defaults to the loopback voice worker. */
+    speakInVoiceChannel?: (input: { guildId: string; channelId: string; clip: DmVoiceClip }) => Promise<boolean>;
     /** Public self-clean delay override (tests); default 10 minutes. */
     selfDeleteMs?: number;
     /** Env for the Wan lane (HF_TOKEN); defaults to process.env. */
@@ -862,11 +864,54 @@ export class DiscordDmAdultModeAssistant {
       const clip = this.options.synthesizeVoice
         ? await this.options.synthesizeVoice(voiceText, this.scope())
         : await synthesizeDmVoice(voiceText, { scope: this.scope(), persona: this.personaFor(message), fetchImpl: this.fetchImpl() });
+      // Voice-channel text chat (MT 2026-12-22): speak live in the
+      // voice channel itself; no voice note to tap play on. Any
+      // failure falls back to the voice note below, never silence.
+      if (await this.trySpeakInVoiceChannel(message, clip)) return undefined;
       return await this.postVoiceNote(message, clip, voiceText);
     } catch (error) {
       console.error("[discord-dm] voice note failed (embed already posted):",
         error instanceof Error ? error.message : "unknown error");
       return undefined;
+    }
+  }
+
+  private channelTypeCache = new Map<string, number>();
+  private async trySpeakInVoiceChannel(message: DmMessage, clip: DmVoiceClip): Promise<boolean> {
+    if (!this.isPublic() || !message.guildId) return false;
+    try {
+      if (this.options.speakInVoiceChannel) {
+        return await this.options.speakInVoiceChannel({ guildId: message.guildId, channelId: message.channelId, clip });
+      }
+      let type = this.channelTypeCache.get(message.channelId);
+      if (type === undefined) {
+        const token = this.botToken();
+        if (!token) return false;
+        const channel = await discordRest(token, "GET", `/channels/${message.channelId}`, undefined, this.fetchImpl()).catch(() => undefined);
+        type = typeof (channel?.body as { type?: unknown } | undefined)?.type === "number"
+          ? (channel!.body as { type: number }).type : -1;
+        this.channelTypeCache.set(message.channelId, type);
+      }
+      if (type !== 2 && type !== 13) return false; // voice / stage channel text chat only
+      const credential = (process.env.HEARMEOUT_WORKER_CREDENTIAL ?? "").trim();
+      if (!credential) { console.error("[discord-public] VC speech skipped: voice worker credential not provisioned"); return false; }
+      const origin = (process.env.HEARMEOUT_VOICE_BRIDGE_ORIGIN ?? `http://127.0.0.1:${process.env.HEARMEOUT_VOICE_PORT ?? "3215"}`).replace(/\/$/, "");
+      const response = await this.fetchImpl()(`${origin}/vc-speak`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${credential}`, "content-type": "application/json" },
+        body: JSON.stringify({ guildId: message.guildId, channelId: message.channelId, contentType: clip.contentType, audioBase64: clip.bytes.toString("base64") }),
+        signal: AbortSignal.timeout(240_000),
+      });
+      if (!response.ok) {
+        console.error(`[discord-public] VC speech failed status=${response.status}; falling back to voice note`);
+        return false;
+      }
+      console.info(`[discord-public] spoke live in voice channel=${message.channelId}`);
+      return true;
+    } catch (error) {
+      console.error("[discord-public] VC speech failed; falling back to voice note:",
+        error instanceof Error ? error.message : "unknown error");
+      return false;
     }
   }
 
