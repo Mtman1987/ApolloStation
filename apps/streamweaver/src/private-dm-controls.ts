@@ -20,6 +20,14 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 export const PRIVATE_DM_STATE_KEY = "discord-dm-assistant:spacemountainlive";
+/** Public guild surface state: a DIFFERENT dev-store record from the
+ *  private DM one, so public/private galleries, GIF slots and toggles
+ *  can never read or overwrite each other (MT 2026-12-21). */
+export const PUBLIC_DISCORD_STATE_KEY = "discord-public-assistant:spacemountainlive";
+export type DiscordEmbedScope = "private" | "public";
+export function discordEmbedStateKey(scope: DiscordEmbedScope): string {
+  return scope === "public" ? PUBLIC_DISCORD_STATE_KEY : PRIVATE_DM_STATE_KEY;
+}
 export const PRIVATE_DM_CONTROL_PATH = "/api/private-chat/control";
 export const PRIVATE_DM_DEFAULT_BASE_URL = "https://apollo-node-2.hostless.app";
 const DISCORD_API = "https://discord.com/api/v10";
@@ -30,6 +38,8 @@ export type PrivateDmControlAction = "g" | "d" | "a";
 
 export interface PrivateDmControlPayload {
   v: 1;
+  /** Surface scope; absent = private (tokens minted before public existed). */
+  s?: DiscordEmbedScope;
   c: string; // channel id
   m: string; // bot message id
   a: PrivateDmControlAction;
@@ -44,6 +54,8 @@ export interface PrivateDmState {
   gifEnabled: boolean;
   adultMode?: boolean;
   gifMessageId?: string;
+  /** Channel holding the GIF message (public GIFs may live in another channel). */
+  gifChannelId?: string;
   gifUrl?: string;
   gifSourceMessageId?: string;
   updatedAt?: string;
@@ -88,13 +100,14 @@ export function privateDmControlBaseUrl(env: NodeJS.ProcessEnv = process.env): s
 }
 
 export function signPrivateDmControlToken(
-  input: { channelId: string; messageId: string; action: PrivateDmControlAction; gifMessageId?: string },
+  input: { channelId: string; messageId: string; action: PrivateDmControlAction; gifMessageId?: string; scope?: DiscordEmbedScope },
   secret: string,
   nowMs: number = Date.now(),
 ): string {
   if (!secret) throw new Error("private DM control secret is not configured");
   const payload: PrivateDmControlPayload = {
-    v: 1, c: input.channelId, m: input.messageId, a: input.action,
+    v: 1, ...(input.scope ? { s: input.scope } : {}),
+    c: input.channelId, m: input.messageId, a: input.action,
     e: nowMs + TOKEN_TTL_MS,
     ...(input.gifMessageId ? { g: input.gifMessageId } : {}),
   };
@@ -126,6 +139,11 @@ export function verifyPrivateDmControlToken(
   if (!/^\d{5,30}$/.test(payload.c ?? "") || !/^\d{5,30}$/.test(payload.m ?? "")) return undefined;
   if (payload.a !== "g" && payload.a !== "d" && payload.a !== "a") return undefined;
   if (payload.a !== expectedAction) return undefined; // action-bound
+  if (payload.s !== undefined && payload.s !== "private" && payload.s !== "public") return undefined;
+  // Adult Mode does not exist on the public surface: a public-scoped
+  // token can never carry the adult toggle, even if forged by hand
+  // (the HMAC would fail anyway; this is belt and braces).
+  if (payload.s === "public" && payload.a === "a") return undefined;
   if (!Number.isFinite(payload.e) || payload.e <= nowMs) return undefined;
   if (payload.g !== undefined && !/^\d{5,30}$/.test(payload.g)) return undefined;
   return payload;
@@ -140,16 +158,24 @@ export function buildControlField(input: {
   gifMessageId?: string;
   secret: string;
   nowMs?: number;
+  /** Public strips carry GIF + trash only — never the adult toggle. */
+  scope?: DiscordEmbedScope;
 }): DiscordEmbedField {
   const base = input.baseUrl.replace(/\/$/, "");
   const link = (action: PrivateDmControlAction) => {
     const token = signPrivateDmControlToken(
-      { channelId: input.channelId, messageId: input.messageId, action, ...(input.gifMessageId ? { gifMessageId: input.gifMessageId } : {}) },
+      { channelId: input.channelId, messageId: input.messageId, action, ...(input.gifMessageId ? { gifMessageId: input.gifMessageId } : {}), ...(input.scope ? { scope: input.scope } : {}) },
       input.secret, input.nowMs,
     );
     return `${base}${PRIVATE_DM_CONTROL_PATH}?k=${encodeURIComponent(token)}&a=${action}`;
   };
   const gifIcon = input.gifEnabled ? "🚫" : "🎞️";
+  if (input.scope === "public") {
+    return {
+      name: CONTROL_FIELD_NAME,
+      value: `[${gifIcon}](${link("g")}) [🗑️](${link("d")})`,
+    };
+  }
   const adultIcon = input.adultMode ? "🔞" : "🔒";
   return {
     name: CONTROL_FIELD_NAME,
@@ -216,13 +242,17 @@ export function chunkEmbedText(text: string, limit = 4000): string[] {
   return chunks.length ? chunks : [""];
 }
 
-export function buildAthenaEmbed(description: string, provider?: string): DiscordEmbed {
+export function buildPersonaEmbed(description: string, provider?: string, displayName = "Athena"): DiscordEmbed {
   return {
     description: description.slice(0, 4000),
     color: 0x7c5cff,
-    footer: { text: provider ? `Athena · ${provider}` : "Athena" },
+    footer: { text: provider ? `${displayName} · ${provider}` : displayName },
     timestamp: new Date().toISOString(),
   };
+}
+
+export function buildAthenaEmbed(description: string, provider?: string): DiscordEmbed {
+  return buildPersonaEmbed(description, provider, "Athena");
 }
 
 export function normalizePrivateDmState(value: unknown): PrivateDmState {
@@ -232,6 +262,7 @@ export function normalizePrivateDmState(value: unknown): PrivateDmState {
   const state: PrivateDmState = { gifEnabled: record.gifEnabled === true, adultMode: record.adultMode === true };
   const lastKnownId = id(record.lastKnownId); if (lastKnownId) state.lastKnownId = lastKnownId;
   const gifMessageId = id(record.gifMessageId); if (gifMessageId) state.gifMessageId = gifMessageId;
+  const gifChannelId = id(record.gifChannelId); if (gifChannelId) state.gifChannelId = gifChannelId;
   if (typeof record.gifUrl === "string" && record.gifUrl.startsWith("https://")) state.gifUrl = record.gifUrl.slice(0, 2048);
   const gifSourceMessageId = id(record.gifSourceMessageId); if (gifSourceMessageId) state.gifSourceMessageId = gifSourceMessageId;
   if (typeof record.updatedAt === "string") state.updatedAt = record.updatedAt;
@@ -246,6 +277,7 @@ export function normalizePrivateDmState(value: unknown): PrivateDmState {
       if (typeof item.messageId !== "string" || !/^\d{5,30}$/.test(item.messageId)) continue;
       gallery.push({
         id: item.id, kind: item.kind, messageId: item.messageId,
+        ...(typeof item.channelId === "string" && /^\d{5,30}$/.test(item.channelId) ? { channelId: item.channelId } : {}),
         ...(typeof item.url === "string" && item.url.startsWith("https://") ? { url: item.url.slice(0, 2048) } : {}),
         ...(typeof item.prompt === "string" && item.prompt ? { prompt: item.prompt.slice(0, 500) } : {}),
         ...(typeof item.provider === "string" && item.provider ? { provider: item.provider.slice(0, 60) } : {}),
@@ -287,14 +319,15 @@ export async function loadPrivateDmDevStore(): Promise<DevStoreLike | undefined>
   return cachedDevStore.enabled ? cachedDevStore : undefined;
 }
 
-export async function loadPrivateDmState(store: DevStoreLike): Promise<PrivateDmState> {
-  return normalizePrivateDmState(await store.load(PRIVATE_DM_STATE_KEY));
+export async function loadPrivateDmState(store: DevStoreLike, scope: DiscordEmbedScope = "private"): Promise<PrivateDmState> {
+  return normalizePrivateDmState(await store.load(discordEmbedStateKey(scope)));
 }
 
-export async function savePrivateDmState(store: DevStoreLike, state: PrivateDmState): Promise<void> {
+export async function savePrivateDmState(store: DevStoreLike, state: PrivateDmState, scope: DiscordEmbedScope = "private"): Promise<void> {
   const value = { ...state, updatedAt: new Date().toISOString() };
-  if (store.saveNow) await store.saveNow(PRIVATE_DM_STATE_KEY, value);
-  else store.save(PRIVATE_DM_STATE_KEY, value);
+  const key = discordEmbedStateKey(scope);
+  if (store.saveNow) await store.saveNow(key, value);
+  else store.save(key, value);
 }
 
 export interface DiscordRestResult { status: number; body: unknown }
@@ -404,8 +437,9 @@ export class PrivateDmControlWeb {
     if (!payload) {
       return sendHtml(response, 403, controlPage("Link expired", "That control link is no longer valid. Tap the emoji on a newer reply."));
     }
+    const scope: DiscordEmbedScope = payload.s === "public" ? "public" : "private";
     const expectedChannel = env.DEV_STORE_CHANNEL_ID?.trim();
-    if (expectedChannel && payload.c !== expectedChannel) {
+    if (scope === "private" && expectedChannel && payload.c !== expectedChannel) {
       return sendHtml(response, 403, controlPage("Wrong channel", "That control link does not belong to this DM."));
     }
     if (request.method === "GET") {
@@ -432,25 +466,25 @@ export class PrivateDmControlWeb {
         const result = await discordRest(botToken, "DELETE",
           `/channels/${payload.c}/messages/${payload.m}`, undefined, fetchImpl);
         if (result.status === 204 || result.status === 404) {
-          return sendHtml(response, 200, controlPage("Deleted 🗑️", "Athena's reply is gone. You can close this tab."));
+          return sendHtml(response, 200, controlPage("Deleted 🗑️", "That reply is gone. You can close this tab."));
         }
         return sendHtml(response, 502, controlPage("Delete failed", `Discord answered HTTP ${result.status}. Try again in a moment.`));
       }
       if (action === "a") {
         const store = this.options.devStore ?? await loadPrivateDmDevStore();
         if (!store) return sendHtml(response, 503, controlPage("Adult Mode store unavailable", "The dev-store is not reachable right now; nothing was changed."));
-        const state = await loadPrivateDmState(store);
+        const state = await loadPrivateDmState(store, scope);
         const nextAdult = !state.adultMode;
         // Persist before patching the embed: a DM arriving in the patch
         // window must already read the new state, or its reply (and its
         // persist-merge) resurrects the old toggle.
-        await savePrivateDmState(store, { ...state, adultMode: nextAdult });
+        await savePrivateDmState(store, { ...state, adultMode: nextAdult }, scope);
         const current = await discordRest(botToken, "GET", `/channels/${payload.c}/messages/${payload.m}`, undefined, fetchImpl);
         if (current.status === 200) {
           const embeds = recordOf(current.body)?.embeds;
           const embed = (Array.isArray(embeds) ? recordOf(embeds[0]) : undefined) as DiscordEmbed | undefined;
           if (embed) {
-            const field = buildControlField({ baseUrl: privateDmControlBaseUrl(env), channelId: payload.c, messageId: payload.m, gifEnabled: state.gifEnabled, adultMode: nextAdult, ...(state.gifMessageId ? { gifMessageId: state.gifMessageId } : {}), secret });
+            const field = buildControlField({ baseUrl: privateDmControlBaseUrl(env), channelId: payload.c, messageId: payload.m, gifEnabled: state.gifEnabled, adultMode: nextAdult, ...(state.gifMessageId ? { gifMessageId: state.gifMessageId } : {}), secret, scope });
             await discordRest(botToken, "PATCH", `/channels/${payload.c}/messages/${payload.m}`, { embeds: [attachControls(embed, field)], allowed_mentions: { parse: [] } }, fetchImpl);
           }
         }
@@ -461,15 +495,15 @@ export class PrivateDmControlWeb {
       if (!store) {
         return sendHtml(response, 503, controlPage("GIF store unavailable", "The dev-store is not reachable right now; nothing was changed."));
       }
-      const state = await loadPrivateDmState(store);
+      const state = await loadPrivateDmState(store, scope);
       const gifMessageId = state.gifMessageId ?? payload.g;
       const nextEnabled = !state.gifEnabled;
       let gifUrl: string | undefined;
       if (nextEnabled) {
         if (!gifMessageId) {
-          return sendHtml(response, 200, controlPage("No special GIF yet", "Send Athena a video or GIF in your DMs and she will keep it as the special GIF."));
+          return sendHtml(response, 200, controlPage("No special GIF yet", scope === "public" ? "No public special GIF is set yet." : "Send Athena a video or GIF in your DMs and she will keep it as the special GIF."));
         }
-        gifUrl = await fetchGifAttachmentUrl(botToken, payload.c, gifMessageId, fetchImpl);
+        gifUrl = await fetchGifAttachmentUrl(botToken, state.gifChannelId ?? payload.c, gifMessageId, fetchImpl);
         if (!gifUrl) {
           return sendHtml(response, 502, controlPage("GIF unavailable", "The stored GIF message could not be read; nothing was changed."));
         }
@@ -491,7 +525,7 @@ export class PrivateDmControlWeb {
         { ...(gifMessageId ? { gifMessageId } : {}), ...(state.gifUrl ? { previousGifUrl: state.gifUrl } : {}) });
       const field = buildControlField({
         baseUrl: privateDmControlBaseUrl(env), channelId: payload.c, messageId: payload.m,
-        gifEnabled: nextEnabled, adultMode: Boolean(state.adultMode), ...(gifMessageId ? { gifMessageId } : {}), secret,
+        gifEnabled: nextEnabled, adultMode: Boolean(state.adultMode), ...(gifMessageId ? { gifMessageId } : {}), secret, scope,
       });
       // Persist before patching the embed (same race as Adult Mode): a
       // DM arriving while we patch must read the new gifEnabled, or its
@@ -501,7 +535,7 @@ export class PrivateDmControlWeb {
         ...state, gifEnabled: nextEnabled,
         ...(gifMessageId ? { gifMessageId } : {}),
         ...(gifUrl ? { gifUrl } : {}),
-      });
+      }, scope);
       const patched = await discordRest(botToken, "PATCH",
         `/channels/${payload.c}/messages/${payload.m}`,
         { embeds: [attachControls(withGif, field)], allowed_mentions: { parse: [] } }, fetchImpl);
