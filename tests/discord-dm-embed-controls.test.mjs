@@ -64,6 +64,45 @@ test("control field is an emoji masked-link strip with no components", () => {
   assert.ok(!embed.footer.text.includes("http"));
 });
 
+// Strip-missing regression (MT 2026-12-21): with a saved special GIF,
+// the 4-link private strip baked gifMessageId + "private" scope into
+// every token and measured ~1136 chars — over Discord's 1024-char
+// embed field-value cap, so the control-strip PATCH 400'd and the
+// reply landed with no speaker/trash strip.
+test("control field stays within Discord's 1024-char field cap with GIF saved", () => {
+  const field = buildControlField({
+    baseUrl: "https://apollo-node-2.hostless.app", channelId: CHANNEL,
+    messageId: MESSAGE, gifEnabled: true, adultMode: true, voiceEnabled: true,
+    gifMessageId: GIF_MESSAGE, secret: SECRET, nowMs: 1_000,
+  });
+  assert.ok(field.value.length <= 1024, `field value ${field.value.length} chars`);
+  assert.match(field.value, /\[🚫\]/);
+  assert.match(field.value, /\[🔞\]/);
+  assert.match(field.value, /\[🔊\]/);
+  assert.match(field.value, /\[🗑️\]/);
+  // Only the GIF token carries the GIF message id (its fallback);
+  // private scope is absent (= private on verify), public is carried.
+  const tokens = [...field.value.matchAll(/\?k=([^&)]+)&a=([gavd])/g)];
+  assert.equal(tokens.length, 4);
+  for (const [, token, action] of tokens) {
+    const payload = verifyPrivateDmControlToken(decodeURIComponent(token), action, SECRET, 2_000);
+    assert.ok(payload, `token for ${action} verifies`);
+    assert.equal(payload.g, action === "g" ? GIF_MESSAGE : undefined);
+    assert.equal(payload.s, undefined);
+  }
+  const pub = buildControlField({
+    baseUrl: "https://apollo-node-2.hostless.app", channelId: CHANNEL,
+    messageId: MESSAGE, gifEnabled: true, voiceEnabled: true,
+    gifMessageId: GIF_MESSAGE, secret: SECRET, nowMs: 1_000, scope: "public",
+  });
+  assert.ok(pub.value.length <= 1024, `public field value ${pub.value.length} chars`);
+  for (const [, token, action] of pub.value.matchAll(/\?k=([^&)]+)&a=([gvd])/g)) {
+    const payload = verifyPrivateDmControlToken(decodeURIComponent(token), action, SECRET, 2_000);
+    assert.equal(payload.s, "public");
+    assert.equal(payload.g, action === "g" ? GIF_MESSAGE : undefined);
+  }
+});
+
 test("attachControls is idempotent and preserves other fields", () => {
   const field = buildControlField({
     baseUrl: "https://apollo-node-2.hostless.app", channelId: CHANNEL,
@@ -164,6 +203,37 @@ test("owner DM reply is an embed POST then control-strip PATCH, no components", 
     const field = calls[1].body.embeds[0].fields.at(-1);
     assert.equal(field.name, "\u200B");
     assert.match(field.value, /\[🎞️\]/);
+    assert.match(field.value, /\[🗑️\]/);
+  } finally { await f.close(); }
+});
+
+// A single transient PATCH failure must not leave a permanently
+// strip-less embed; with a saved GIF the patched field must also fit
+// Discord's 1024-char cap (see field-length regression above).
+test("control strip PATCH retries once and fits the field cap with GIF saved", async () => {
+  const calls = [];
+  let patches = 0;
+  const discord = async (url, init = {}) => {
+    calls.push({ url: String(url), method: init.method ?? "GET", body: init.body ? JSON.parse(init.body) : undefined });
+    if (init.method === "POST") return jsonResponse(200, { id: "1416041303707353200" });
+    if (init.method === "PATCH") {
+      patches += 1;
+      return patches === 1
+        ? jsonResponse(500, { message: "boom" })
+        : jsonResponse(200, { id: "1416041303707353200" });
+    }
+    return jsonResponse(404, { message: "no webhooks" });
+  };
+  const f = await assistantFixture({
+    state: { gifEnabled: false, gifMessageId: GIF_MESSAGE }, discord });
+  try {
+    await f.assistant.handle(dm("hello Athena"));
+    assert.equal(f.sent.length, 0);
+    assert.equal(patches, 2);
+    const patched = calls.filter((call) => call.method === "PATCH").at(-1);
+    const field = patched.body.embeds[0].fields.at(-1);
+    assert.ok(field.value.length <= 1024, `field value ${field.value.length} chars`);
+    assert.match(field.value, /\[🔇\]/);
     assert.match(field.value, /\[🗑️\]/);
   } finally { await f.close(); }
 });

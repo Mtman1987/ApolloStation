@@ -74,6 +74,7 @@ export * from "./tts-text.js";
 export * from "./private-dm-controls.js";
 export * from "./dm-lane-router.js";
 export * from "./dm-image-gallery.js";
+export * from "./dm-wan-video.js";
 export * from "./dm-voice.js";
 
 export * from "./async-generation-settings.js";

@@ -148,6 +148,9 @@ jobs:
           APOLLO_RUNTIME_NODE2_ZAI_API_KEY: ${{ secrets.ZAI_API_KEY }}
           APOLLO_RUNTIME_NODE2_OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           APOLLO_RUNTIME_NODE2_AI_HORDE_API_KEY: ${{ secrets.AI_HORDE_API_KEY }}
+          # Wan !vid/!mimic (HF ZeroGPU Spaces, free tier): MT seals
+          # HF_TOKEN in Actions secrets; empty = skipped, lane reports unsealed.
+          APOLLO_RUNTIME_NODE2_HF_TOKEN: ${{ secrets.HF_TOKEN }}
           # Stellar worker chain (Node 2): env-sync must be able to restore
           # the whole chain on its own, not only via fast-deploy. Same names
           # as hostless-node2-fast-deploy.yml; empty secrets are skipped.
