@@ -17,8 +17,8 @@ import {
   DmLaneUnavailableError, fetchGifAttachmentUrl, loadPrivateDmDevStore,
   normalizePrivateDmState, parseDmChainConfigJson, PRIVATE_DM_STATE_KEY,
   privateDmControlBaseUrl, resolveDmLaneConfig,
-  resolvePrivateDmControlSecret, routeDmIntentWithClassifier, savePrivateDmState,
-  type DevStoreLike, type DmChainConfig, type DmIntentClassifier, type DmIntentRoute,
+  resolvePrivateDmControlSecret, routeDmIntentWithClassifier, sanitizeHordeReason, savePrivateDmState,
+  type DevStoreLike, type DmChainConfig, type DmHordeQueueInfo, type DmIntentClassifier, type DmIntentRoute,
   type DmLaneExecutors, type PrivateDmState,
 } from "@spmt/streamweaver";
 import type { ChatProviderSenderV1, ProviderChatEnvelopeV1 } from "./index.js";
@@ -37,6 +37,25 @@ const MT_DISCORD_USER_ID = "767875979561009173";
 const MAX_VIDEO_BYTES = 25 * 1024 * 1024;
 const MAX_DOWNLOAD_BYTES = MAX_VIDEO_BYTES; // streamed to a temp file, never buffered in heap
 const MAX_GIF_BYTES = 8 * 1024 * 1024;
+/**
+ * Embed-GIF size ladder (MT 2026-12-21: GIF too large, keep quality,
+ * shave not far): rung 1 is the exact current recipe (480px, 12fps,
+ * palette128, bayer5, first 10s); only on >8MiB (or Discord 413)
+ * shave colors, then width, with 384/10/80 as the last resort.
+ * Never raise fps above the current 12.
+ */
+export const DM_GIF_LADDER = [
+  { width: 480, fps: 12, durationSec: 10, maxColors: 128 },
+  { width: 480, fps: 12, durationSec: 10, maxColors: 96 },
+  { width: 432, fps: 12, durationSec: 10, maxColors: 96 },
+  { width: 384, fps: 10, durationSec: 10, maxColors: 80 },
+] as const;
+export type DmGifRung = (typeof DM_GIF_LADDER)[number];
+/** GIF logical-screen dimensions from the header, no decoder needed. */
+export function gifDimensions(bytes: Uint8Array): { width: number; height: number } | undefined {
+  if (bytes.length < 10 || bytes[0] !== 0x47 || bytes[1] !== 0x49 || bytes[2] !== 0x46) return undefined;
+  return { width: bytes[6]! | (bytes[7]! << 8), height: bytes[8]! | (bytes[9]! << 8) };
+}
 
 /**
  * Single-reply guard (MT 2026-12-21): raw-completion models happily
@@ -218,6 +237,8 @@ export class DiscordDmAdultModeAssistant {
     /** Owner Discord user id for the sandbox bypass; defaults to DEV_STORE_DISCORD_USER_ID / MT. */
     ownerDiscordUserId?: string;
     ffmpegBinary?: string;
+    /** Horde poll interval override for !img (tests). */
+    imgHordePollMs?: number;
     /** Injected lane adapters; absent lane = honest degrade, never fake. */
     laneExecutors?: DmLaneExecutors;
     /** DM/public chain config; defaults to DM_LANE_CHAIN_JSON env (non-secret). */
@@ -557,34 +578,100 @@ export class DiscordDmAdultModeAssistant {
         : "🖼️ The gallery link isn't available on this node yet (no control secret provisioned). Send `!img <description>` and I'll still generate.");
       return;
     }
-    try {
-      const generated = await generateDmImage(prompt, { adultMode, fetchImpl: this.fetchImpl() });
-      const extension = generated.contentType.split("/")[1] ?? "png";
-      const posted = await this.postAttachment(
-        message, generated.bytes, generated.contentType, `generated.${extension}`,
-        `🖼️ ${prompt.slice(0, 300)}`);
-      if (!posted) throw new Error("Discord refused the generated image upload");
-      const state = await this.loadState().catch(() => undefined);
-      if (state) {
-        this.state = archiveDmGalleryItem(state, {
-          kind: "image", messageId: posted.id, prompt: prompt.slice(0, 500),
-          provider: generated.provider,
-          ...(posted.url ? { url: posted.url } : {}),
+    if (adultMode) {
+      // Adult Horde queue runs ~26min (MT 2026-12-21): ONE job polled
+      // in the background up to 45min, ack embed right away with the
+      // queue position/wait, image+gallery posted here when it lands.
+      // Returning after the ack keeps the sweep + other DMs unblocked.
+      let ackResolve: (info: DmHordeQueueInfo | undefined) => void = () => undefined;
+      const ackInfo = new Promise<DmHordeQueueInfo | undefined>((resolve) => { ackResolve = resolve; });
+      let settled = false;
+      const background = (async () => {
+        try {
+          await this.finishImgCommand(message, prompt, true, galleryLink,
+            (info) => ackResolve(info));
+        } catch (error) {
+          console.error("[discord-dm] adult !img generation failed:", error instanceof Error ? error.message : "unknown error");
+          const reason = sanitizeHordeReason(error instanceof Error ? error.message : "");
+          await this.failureReply(message, undefined,
+            `the adult-capable image lane (AI Horde) didn't produce an image${reason ? ` (${reason})` : ""} — I won't downgrade adult prompts to standard providers`)
+            .catch(() => undefined);
+        } finally {
+          settled = true;
+          ackResolve(undefined);
+        }
+      })();
+      this.backgroundReplies.add(background);
+      void background.finally(() => this.backgroundReplies.delete(background));
+      const ack = await Promise.race([
+        ackInfo,
+        background.then(() => undefined),
+        new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 25_000)),
+      ]);
+      if (!settled) {
+        const waitMin = ack?.waitTimeSec ? Math.max(1, Math.round(ack.waitTimeSec / 60)) : undefined;
+        const queue = [
+          ack?.queuePosition ? `position ~${ack.queuePosition} in line` : undefined,
+          waitMin ? `Horde estimates ~${waitMin} min` : undefined,
+        ].filter(Boolean).join(", ");
+        console.info(`[discord-dm] adult !img queued job=${ack?.jobId ?? "?"} waitSec=${ack?.waitTimeSec ?? "?"} position=${ack?.queuePosition ?? "?"} message=${message.messageId}`);
+        await this.reply(message,
+          `🖼️ On it — your image is queued on AI Horde (the adult-capable lane)${queue ? ` (${queue})` : ""}. ` +
+          "That queue is slow, so I'll keep waiting in the background and post the image + gallery link here when it lands (up to ~45 min). " +
+          "Keep chatting in the meantime; nothing else is blocked." +
+          (ack?.warnings?.length ? `\nHorde warning: ${ack.warnings.join("; ")}` : ""),
+          "ai-horde · adult").catch((error) => {
+          console.error("[discord-dm] adult !img ack reply failed:", error instanceof Error ? error.message : "unknown error");
         });
-        await this.persistState();
       }
-      await this.reply(message, [
-        `🖼️ ${prompt.slice(0, 500)}`,
-        galleryLink ? `Gallery: ${galleryLink}` : undefined,
-        state ? undefined : "(Gallery archive is unavailable on this node, so this one isn't saved to !img.)",
-      ].filter(Boolean).join("\n\n"), generated.provider, posted.url);
+      return;
+    }
+    try {
+      await this.finishImgCommand(message, prompt, false, galleryLink);
     } catch (error) {
       console.error("[discord-dm] !img generation failed:", error instanceof Error ? error.message : "unknown error");
+      const reason = sanitizeHordeReason(error instanceof Error ? error.message : "");
       await this.failureReply(message, undefined,
-        adultMode
-          ? "the adult-capable image lane (AI Horde) didn't produce an image — I won't downgrade adult prompts to standard providers"
-          : "every strict-free image provider failed or is benched right now");
+        `every strict-free image provider failed or is benched right now${reason ? ` (${reason})` : ""}`);
     }
+  }
+
+  /** Generate + post attachment + archive gallery + reply with image. */
+  private async finishImgCommand(
+    message: DmMessage, prompt: string, adultMode: boolean,
+    galleryLink: string | undefined,
+    onHordeQueued?: (info: DmHordeQueueInfo) => void,
+  ): Promise<void> {
+    const generated = await generateDmImage(prompt, {
+      adultMode, fetchImpl: this.fetchImpl(),
+      ...(onHordeQueued ? { onHordeQueued } : {}),
+      ...(this.options.imgHordePollMs ? { hordePollMs: this.options.imgHordePollMs } : {}),
+    });
+    const extension = generated.contentType.split("/")[1] ?? "png";
+    let imageBytes = generated.bytes;
+    if (generated.contentType === "image/gif") {
+      const shrunk = await this.shrinkGifBytes(generated.bytes);
+      if (!shrunk) throw new Error("generated GIF stayed too large for Discord upload even at the smallest size");
+      imageBytes = shrunk;
+    }
+    const posted = await this.postAttachment(
+      message, imageBytes, generated.contentType, `generated.${extension}`,
+      `🖼️ ${prompt.slice(0, 300)}`);
+    if (!posted) throw new Error("Discord refused the generated image upload");
+    const state = await this.loadState().catch(() => undefined);
+    if (state) {
+      this.state = archiveDmGalleryItem(state, {
+        kind: "image", messageId: posted.id, prompt: prompt.slice(0, 500),
+        provider: generated.provider,
+        ...(posted.url ? { url: posted.url } : {}),
+      });
+      await this.persistState();
+    }
+    await this.reply(message, [
+      `🖼️ ${prompt.slice(0, 500)}`,
+      galleryLink ? `Gallery: ${galleryLink}` : undefined,
+      state ? undefined : "(Gallery archive is unavailable on this node, so this one isn't saved to !img.)",
+    ].filter(Boolean).join("\n\n"), generated.provider, posted.url);
   }
 
   /** Store media as a DM attachment message (the gallery/GIF storage). */
@@ -965,39 +1052,53 @@ export class DiscordDmAdultModeAssistant {
         await this.persistState();
         return "I couldn't download that attachment within the node's size limit, so your special GIF is unchanged.";
       }
-      let gifPath = inputPath;
-      if (isVideoAttachment(attachment) && !isGifAttachment(attachment)) {
-        gifPath = join(directory, "special.gif");
-        const converted = await this.convertVideoToGif(inputPath, gifPath);
-        if (!converted) {
+      const inputStat = await stat(inputPath);
+      const isGif = isGifAttachment(attachment);
+      let needsConvert = isVideoAttachment(attachment) && !isGif;
+      if (isGif && !needsConvert) {
+        // Direct GIF: keep as-is only when it already fits the slot
+        // (~480px wide, <=8MiB); bigger/wider goes through the ladder.
+        const head = await readFile(inputPath).then((b) => b.subarray(0, 10)).catch(() => undefined);
+        const dims = head ? gifDimensions(head) : undefined;
+        needsConvert = inputStat.size > MAX_GIF_BYTES || (dims?.width ?? 0) > DM_GIF_LADDER[0].width;
+      }
+      let response: Response | undefined;
+      if (!needsConvert) {
+        response = await this.postSpecialGif(message, token, await readFile(inputPath));
+      } else {
+        // Size ladder: convert, check bytes, upload; a Discord 413
+        // (or an over-limit result) drops to the next smaller rung.
+        for (const [index, rung] of DM_GIF_LADDER.entries()) {
+          const gifPath = join(directory, `special-${rung.width}.gif`);
+          const converted = await this.convertToGif(inputPath, gifPath, rung);
+          if (!converted) {
+            if (index === 0 && isGif && inputStat.size <= MAX_GIF_BYTES) {
+              response = await this.postSpecialGif(message, token, await readFile(inputPath));
+              break;
+            }
+            state.gifSourceMessageId = message.messageId;
+            await this.persistState();
+            return isGif
+              ? "That GIF is too large for the DM slot and conversion isn't available on this node right now (no working ffmpeg), so your special GIF is unchanged."
+              : "Video-to-GIF conversion isn't available on this node right now (no working ffmpeg), so that video was not set as your special GIF. Send a GIF directly and I'll keep it.";
+          }
+          const gifStat = await stat(gifPath).catch(() => undefined);
+          if (!gifStat || gifStat.size > MAX_GIF_BYTES) {
+            console.info(`[discord-dm] GIF rung ${rung.width}px/${rung.fps}fps/${rung.maxColors}c too large (${gifStat?.size ?? "?"} bytes), trying smaller`);
+            continue;
+          }
+          console.info(`[discord-dm] GIF rung ${rung.width}px/${rung.fps}fps/${rung.maxColors}c fits (${gifStat.size} bytes)`);
+          response = await this.postSpecialGif(message, token, await readFile(gifPath));
+          if (response.status !== 413) break;
+          console.info(`[discord-dm] Discord 413 at ${rung.width}px, trying smaller GIF rung`);
+          response = undefined;
+        }
+        if (!response) {
           state.gifSourceMessageId = message.messageId;
           await this.persistState();
-          return "Video-to-GIF conversion isn't available on this node right now (no working ffmpeg), so that video was not set as your special GIF. Send a GIF directly and I'll keep it.";
+          return "That GIF stayed too large for the DM slot even at the smallest size, so your special GIF is unchanged.";
         }
       }
-      const gifStat = await stat(gifPath);
-      if (gifStat.size > MAX_GIF_BYTES) {
-        state.gifSourceMessageId = message.messageId;
-        await this.persistState();
-        return "That GIF came out too large for the DM slot, so your special GIF is unchanged.";
-      }
-      const bytes = await readFile(gifPath);
-      const form = new FormData();
-      form.append("payload_json", JSON.stringify({
-        content: "🎞️ Special GIF slot — tap 🎞️/🚫 on any Athena reply to show or hide it.",
-        attachments: [{ id: 0, filename: "special.gif" }],
-        allowed_mentions: { parse: [] },
-      }));
-      form.append("files[0]", new Blob([bytes], { type: "image/gif" }), "special.gif");
-      const response = await this.fetchImpl()(`https://discord.com/api/v10/channels/${message.channelId}/messages`, {
-        method: "POST",
-        headers: {
-          authorization: `Bot ${token}`,
-          "user-agent": "DiscordBot (https://spacemountain.live, 1.0)",
-        },
-        body: form,
-        signal: AbortSignal.timeout(30_000),
-      });
       if (!response.ok) {
         return `Discord refused the GIF upload (HTTP ${response.status}), so your special GIF is unchanged.`;
       }
@@ -1099,17 +1200,65 @@ export class DiscordDmAdultModeAssistant {
     return this.ffmpegPromise;
   }
 
-  private async convertVideoToGif(inputPath: string, outputPath: string): Promise<boolean> {
+  private async postSpecialGif(message: DmMessage, token: string, bytes: Buffer): Promise<Response> {
+    const form = new FormData();
+    form.append("payload_json", JSON.stringify({
+      content: "🎞️ Special GIF slot — tap 🎞️/🚫 on any Athena reply to show or hide it.",
+      attachments: [{ id: 0, filename: "special.gif" }],
+      allowed_mentions: { parse: [] },
+    }));
+    form.append("files[0]", new Blob([Uint8Array.from(bytes)], { type: "image/gif" }), "special.gif");
+    return this.fetchImpl()(`https://discord.com/api/v10/channels/${message.channelId}/messages`, {
+      method: "POST",
+      headers: {
+        authorization: `Bot ${token}`,
+        "user-agent": "DiscordBot (https://spacemountain.live, 1.0)",
+      },
+      body: form,
+      signal: AbortSignal.timeout(60_000),
+    });
+  }
+
+  /** One ladder rung: fps + scale + single-pass palette/dither + cap. */
+  private async convertToGif(inputPath: string, outputPath: string, rung: DmGifRung): Promise<boolean> {
     const binary = await this.resolveFfmpeg();
     if (!binary) return false;
-    // Donor recipe: fps=12, scale=480, single-pass palette, first 10s.
-    const filter = "fps=12,scale=480:-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=128[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5";
+    const filter = `fps=${rung.fps},scale=${rung.width}:-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=${rung.maxColors}[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5`;
     return new Promise((resolve) => {
       execFile(binary, [
         "-hide_banner", "-loglevel", "error", "-threads", "1", "-y",
-        "-t", "10", "-i", inputPath, "-vf", filter, "-loop", "0", outputPath,
+        "-t", String(rung.durationSec), "-i", inputPath, "-vf", filter, "-loop", "0", outputPath,
       ], { timeout: 120_000, maxBuffer: 1024 * 1024 }, (error) => resolve(!error));
     });
+  }
+
+  /**
+   * Generated-GIF posting/gallery: same ladder until it fits the slot.
+   * Returns the original bytes when already small/narrow or when no
+   * ffmpeg is available and it fits anyway; undefined when too large
+   * and unshrinkable.
+   */
+  private async shrinkGifBytes(bytes: Buffer): Promise<Buffer | undefined> {
+    const dims = gifDimensions(bytes);
+    if (bytes.length <= MAX_GIF_BYTES && (dims?.width ?? 0) <= DM_GIF_LADDER[0].width) return bytes;
+    const directory = await mkdtemp(join(tmpdir(), "apollo-dm-gif-shrink-"));
+    try {
+      const inputPath = join(directory, "input.gif");
+      const { writeFile } = await import("node:fs/promises");
+      await writeFile(inputPath, bytes);
+      for (const rung of DM_GIF_LADDER) {
+        const outputPath = join(directory, `out-${rung.width}.gif`);
+        if (!await this.convertToGif(inputPath, outputPath, rung)) break;
+        const shrunk = await readFile(outputPath).catch(() => undefined);
+        if (shrunk && shrunk.length <= MAX_GIF_BYTES) {
+          console.info(`[discord-dm] generated GIF shrunk ${bytes.length} -> ${shrunk.length} bytes at ${rung.width}px/${rung.fps}fps/${rung.maxColors}c`);
+          return shrunk;
+        }
+      }
+      return bytes.length <= MAX_GIF_BYTES ? bytes : undefined;
+    } finally {
+      await rm(directory, { recursive: true, force: true }).catch(() => undefined);
+    }
   }
 
   private async reply(message: DmMessage, text: string, provider?: string, imageUrl?: string): Promise<void> {

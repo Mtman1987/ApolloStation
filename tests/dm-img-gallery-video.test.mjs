@@ -78,32 +78,187 @@ test("strict-free chain: cloudflare first, pollinations fallback, adult horde-on
   assert.ok(adultSeen.every((url) => url.includes("aihorde.net")), "adult never downgrades to SFW providers");
 });
 
-// Adult !img retry ladder (MT 2026-12-21): first rung impossible in the
-// NSFW queue -> cheaper rung with adult models, check-poll, then status.
-test("adult horde image retries smaller rung when first is impossible", async () => {
+// Adult !img long queue (MT 2026-12-21): ONE 640x640/18 Horde job, a
+// ~26min wait_time estimate must NOT cancel/fail it — poll through the
+// queue until done, ack callback fires with position/wait, no DELETE.
+test("adult horde image waits out a long queue on one job, no cancel", async () => {
   const submits = [];
-  let job = 0;
-  const adult = await generateDmImage("adult scene", { adultMode: true, env: {}, fetchImpl: async (url, init = {}) => {
-    const u = String(url);
-    if (u.endsWith("/generate/async")) {
-      const body = JSON.parse(init.body);
-      submits.push(body);
-      assert.equal(body.nsfw, true);
-      assert.equal(body.censor_nsfw, false);
-      assert.equal(body.allow_downgrade, true);
-      return Response.json({ id: `job-${++job}` });
-    }
-    if (u.includes("/generate/check/job-1")) return Response.json({ done: false, is_possible: false });
-    if (u.includes("/generate/check/job-2")) return Response.json({ done: true, is_possible: true });
-    if (u.includes("/generate/status/job-2")) {
-      return Response.json({ generations: [{ img: PNG.toString("base64"), model: "WAI-NSFW-illustrious-SDXL" }] });
-    }
-    return Response.json({}); // DELETE cancel of job-1
-  } });
+  const methods = [];
+  let checks = 0;
+  let queued;
+  const adult = await generateDmImage("adult scene", {
+    adultMode: true, env: {}, hordePollMs: 1,
+    onHordeQueued: (info) => { queued = info; },
+    fetchImpl: async (url, init = {}) => {
+      const u = String(url);
+      methods.push(init.method ?? "GET");
+      if (u.endsWith("/generate/async")) {
+        const body = JSON.parse(init.body);
+        submits.push(body);
+        assert.equal(body.nsfw, true);
+        assert.equal(body.censor_nsfw, false);
+        assert.equal(body.models, undefined, "no model restriction: widest worker pool");
+        assert.equal(body.extra_slow_workers, true);
+        assert.equal(body.slow_workers, true);
+        assert.equal(body.trusted_workers, false);
+        assert.equal(body.validated_backends, false);
+        return Response.json({ id: "job-long", kudos: 12.5,
+          warnings: [{ code: "NoAvailableWorker", message: "queue is long" }] });
+      }
+      if (u.includes("/generate/check/job-long")) {
+        checks += 1;
+        if (checks === 1) {
+          return Response.json({ message: "try again", rc: "MaintenanceMode" }, { status: 503 });
+        }
+        if (checks <= 4) {
+          return Response.json({ done: false, is_possible: true, processing: 0,
+            wait_time: 1569, queue_position: 1140 });
+        }
+        return Response.json({ done: true, is_possible: true });
+      }
+      if (u.includes("/generate/status/job-long")) {
+        return Response.json({ generations: [{ img: PNG.toString("base64"), model: "WAI-NSFW-illustrious-SDXL" }] });
+      }
+      throw new Error(`unexpected fetch ${u}`);
+    },
+  });
   assert.match(adult.provider, /WAI-NSFW/);
-  assert.equal(submits.length, 2);
-  assert.ok(submits[0].params.width > submits[1].params.width, "retry rung is smaller/cheaper");
-  assert.ok(submits[0].models.includes("WAI-NSFW-illustrious-SDXL"));
+  assert.equal(submits.length, 1, "exactly one Horde job, no re-queue ladder");
+  assert.equal(submits[0].params.width, 640);
+  assert.equal(submits[0].params.steps, 18);
+  assert.equal(queued.kudos, 12.5);
+  assert.match(queued.warnings[0], /NoAvailableWorker/);
+  assert.ok(!methods.includes("DELETE"), "wait estimate never cancels the job");
+  assert.equal(queued.jobId, "job-long");
+  assert.equal(queued.waitTimeSec, 1569);
+  assert.equal(queued.queuePosition, 1140);
+});
+
+test("adult horde image fails only on sustained impossible/timeout, still one job", async () => {
+  // is_possible=false blips (worker churn) do not kill the job.
+  let blips = 0;
+  const survived = await generateDmImage("adult scene", {
+    adultMode: true, env: {}, hordePollMs: 1, hordeImpossibleMs: 60_000,
+    fetchImpl: async (url) => {
+      const u = String(url);
+      if (u.endsWith("/generate/async")) return Response.json({ id: "job-blip" });
+      if (u.includes("/generate/check/")) {
+        blips += 1;
+        return blips <= 2
+          ? Response.json({ done: false, is_possible: false })
+          : Response.json({ done: true, is_possible: true });
+      }
+      return Response.json({ generations: [{ img: PNG.toString("base64"), model: "m" }] });
+    },
+  });
+  assert.match(survived.provider, /ai-horde/);
+
+  let submits = 0;
+  await assert.rejects(generateDmImage("adult scene", {
+    adultMode: true, env: {}, hordePollMs: 1, hordeImpossibleMs: 5,
+    fetchImpl: async (url) => {
+      const u = String(url);
+      if (u.endsWith("/generate/async")) { submits += 1; return Response.json({ id: "job-x" }); }
+      return Response.json({ done: false, is_possible: false });
+    },
+  }), /is_possible=false sustained/);
+  assert.equal(submits, 1);
+
+  // Submit rejection surfaces sanitized rc/message, one attempt only.
+  await assert.rejects(generateDmImage("adult scene", {
+    adultMode: true, env: {}, hordePollMs: 1,
+    fetchImpl: async () => Response.json(
+      { message: "not enough kudos", rc: "KudosUpfront" }, { status: 403 }),
+  }), /rc=KudosUpfront.*not enough kudos/);
+
+  const methods = [];
+  await assert.rejects(generateDmImage("adult scene", {
+    adultMode: true, env: {}, hordePollMs: 1, hordeBudgetMs: 20,
+    fetchImpl: async (url, init = {}) => {
+      methods.push(init.method ?? "GET");
+      if (String(url).endsWith("/generate/async")) return Response.json({ id: "job-t" });
+      return Response.json({ done: false, is_possible: true, wait_time: 9999, queue_position: 9 });
+    },
+  }), /timed out/);
+  assert.equal(methods.filter((m) => m === "DELETE").length, 1,
+    "cancel only when the total budget truly expires");
+});
+
+// Adult !img in the DM: ack embed immediately with queue position/wait,
+// handle() returns while the job is still queued (sweep/other DMs not
+// blocked), then image + gallery archive land in the background.
+test("adult DM !img acks queue, returns unblocked, posts image when done", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "apollo-dm-adult-img-"));
+  const store = fakeStore({ gifEnabled: false, adultMode: true });
+  const posts = [];
+  let submits = 0;
+  let releaseJob = false;
+  const fetchImpl = async (url, init = {}) => {
+    const href = String(url);
+    if (href.endsWith("/generate/async")) {
+      submits += 1;
+      assert.equal(JSON.parse(init.body).nsfw, true);
+      return Response.json({ id: "job-dm" });
+    }
+    if (href.includes("/generate/check/job-dm")) {
+      return releaseJob
+        ? Response.json({ done: true, is_possible: true })
+        : Response.json({ done: false, is_possible: true, processing: 0, wait_time: 1569, queue_position: 1133 });
+    }
+    if (href.includes("/generate/status/job-dm")) {
+      assert.notEqual(init.method, "DELETE", "queued job is never cancelled");
+      return Response.json({ generations: [{ img: PNG.toString("base64"), model: "horde-model" }] });
+    }
+    if (href.includes("discord.com")) {
+      posts.push({ method: init.method ?? "GET", body: init.body });
+      if (init.body instanceof FormData) {
+        return Response.json({ id: "333333333333333334",
+          attachments: [{ url: "https://cdn.example/adult.png" }] });
+      }
+      return Response.json({ id: "444444444444444445" });
+    }
+    throw new Error(`unexpected fetch ${href}`);
+  };
+  const assistant = new DiscordDmAdultModeAssistant({
+    client: {
+      async invokeCommunityAssistant() { throw new Error("adult !img must not hit stellar"); },
+      async getExecutionJob() { return { billedUserId: "owner", state: "succeeded", result: { text: "hi" } }; },
+    },
+    databasePath: join(directory, "chat.sqlite"),
+    resolveIdentity: async () => ({ userId: "owner", tenantRole: "owner" }),
+    sender: { provider: "discord", async send() { return { providerMessageId: "sent" }; } },
+    pollMs: 1, imgHordePollMs: 1, discordBotToken: SECRET, devStore: store, fetchImpl,
+  });
+  try {
+    await assistant.handle({
+      schemaVersion: 1, tenantId: "spacemountainlive", provider: "discord",
+      connectionId: "apollo-shared-discord-bot", channelId: CHANNEL,
+      messageId: "555555555555555556", text: "!img an adult scene",
+      occurredAt: "2026-12-21T00:00:00.000Z", providerUserId: "767875979561009173",
+      username: "mtman1987", isBot: false, roles: ["member"], mentions: [],
+    });
+    // handle() returned with the job still queued: ack posted, no image yet.
+    const ack = posts.map((entry) => { try { return JSON.parse(entry.body); } catch { return undefined; } })
+      .find((b) => b?.embeds?.[0]?.description?.includes("queued on AI Horde"));
+    assert.ok(ack, "immediate ack embed");
+    assert.match(ack.embeds[0].description, /position ~1133/);
+    assert.match(ack.embeds[0].description, /~26 min/);
+    assert.equal(store.read().gallery?.length ?? 0, 0, "not archived before the job lands");
+    releaseJob = true;
+    await assistant.whenIdle();
+    assert.equal(submits, 1);
+    assert.equal(store.read().gallery.length, 1);
+    assert.equal(store.read().gallery[0].kind, "image");
+    const imagePost = posts.map((entry) => { try { return JSON.parse(entry.body); } catch { return undefined; } })
+      .find((b) => b?.embeds?.[0]?.image?.url === "https://cdn.example/adult.png");
+    assert.ok(imagePost, "background completion posts the image embed");
+    assert.match(imagePost.embeds[0].description, /\/api\/private-chat\/gallery\?k=/);
+  } finally {
+    releaseJob = true;
+    await assistant.whenIdle().catch(() => undefined);
+    assistant.close();
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 function fakeStore(initial) {
@@ -336,6 +491,103 @@ test("video/GIF attachment converts+saves only, even Adult ON, no AI call", asyn
       .find((b) => b?.embeds?.[0]?.description?.includes("Saved as your special GIF"));
     assert.ok(reply, "reply confirms save, with gallery link");
     assert.match(reply.embeds[0].description, /\/api\/private-chat\/gallery\?k=/);
+  } finally {
+    assistant.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+// GIF too large (MT 2026-12-21, keep quality, shave not far): exact
+// current recipe first (480/12/palette128/bayer5/10s), then 480/12/96,
+// 432/12/96, 384/10/80 last — until it fits the 8MiB slot, for
+// video->GIF and oversized direct GIFs alike. Never above 12fps.
+test("GIF size ladder shrinks video and oversized GIF until they fit", async () => {
+  const { DM_GIF_LADDER, gifDimensions } = await import(
+    "../apps/chat-gateway/dist/discord-dm-adult-mode.js");
+  assert.deepEqual(DM_GIF_LADDER.map((r) => [r.width, r.fps, r.maxColors, r.durationSec]),
+    [[480, 12, 128, 10], [480, 12, 96, 10], [432, 12, 96, 10], [384, 10, 80, 10]]);
+  const header = Buffer.alloc(10); header.write("GIF89a"); header.writeUInt16LE(1024, 6); header.writeUInt16LE(576, 8);
+  assert.deepEqual(gifDimensions(header), { width: 1024, height: 576 });
+
+  const directory = await mkdtemp(join(tmpdir(), "apollo-dm-gif-ladder-"));
+  const { writeFile, chmod, readFile } = await import("node:fs/promises");
+  const logPath = join(directory, "ffmpeg.log");
+  const fakeFfmpeg = join(directory, "ffmpeg");
+  // Fake ffmpeg: both 480 rungs come out over the 8MiB slot, 432 fits.
+  await writeFile(fakeFfmpeg, `#!/usr/bin/env node
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+if (args[0] === "-version") { console.log("ffmpeg fake"); process.exit(0); }
+fs.appendFileSync(${JSON.stringify(logPath)}, args.join(" ") + "\\n");
+const vf = args[args.indexOf("-vf") + 1];
+const width = Number(/scale=(\\d+)/.exec(vf)[1]);
+const size = width > 432 ? 9 * 1024 * 1024 : 1024 * 1024;
+const out = Buffer.alloc(size, 7); out.write("GIF89a"); out.writeUInt16LE(width, 6); out.writeUInt16LE(270, 8);
+fs.writeFileSync(args.at(-1), out);
+`);
+  await chmod(fakeFfmpeg, 0o755);
+
+  const store = fakeStore({ gifEnabled: false, adultMode: false });
+  const uploads = [];
+  const bigGif = Buffer.concat([header, Buffer.alloc(9 * 1024 * 1024, 3)]);
+  const fetchImpl = async (url, init = {}) => {
+    const href = String(url);
+    if (href.includes("cdn.example/clip.mp4")) {
+      return new Response(Buffer.alloc(2048, 1), { status: 200, headers: { "content-type": "video/mp4" } });
+    }
+    if (href.includes("cdn.example/big.gif")) {
+      return new Response(bigGif, { status: 200, headers: { "content-type": "image/gif" } });
+    }
+    if (href.includes("discord.com")) {
+      if (init.body instanceof FormData) {
+        const file = init.body.get("files[0]");
+        uploads.push(file.size);
+        return Response.json({ id: "777777777777777778",
+          attachments: [{ url: "https://cdn.example/special.gif" }] });
+      }
+      return Response.json({ id: "888888888888888889" });
+    }
+    throw new Error(`unexpected fetch ${href}`);
+  };
+  const assistant = new DiscordDmAdultModeAssistant({
+    client: {
+      async invokeCommunityAssistant() { throw new Error("media capture must not call AI"); },
+      async getExecutionJob() { return { billedUserId: "owner", state: "succeeded", result: { text: "hi" } }; },
+    },
+    databasePath: join(directory, "chat.sqlite"),
+    resolveIdentity: async () => ({ userId: "owner", tenantRole: "owner" }),
+    sender: { provider: "discord", async send() { return { providerMessageId: "sent" }; } },
+    pollMs: 1, discordBotToken: SECRET, devStore: store, fetchImpl, ffmpegBinary: fakeFfmpeg,
+  });
+  const dmMedia = (messageId, attachment) => ({
+    schemaVersion: 1, tenantId: "spacemountainlive", provider: "discord",
+    connectionId: "apollo-shared-discord-bot", channelId: CHANNEL, messageId,
+    text: "[Attachment]", occurredAt: "2026-12-21T00:00:00.000Z",
+    providerUserId: "767875979561009173", username: "mtman1987", isBot: false,
+    roles: ["member"], mentions: [],
+    rich: { source: "discord", eventType: "message", attachments: [attachment] },
+  });
+  try {
+    await assistant.handle(dmMedia("100000000000000010",
+      { url: "https://cdn.example/clip.mp4", name: "clip.mp4", contentType: "video/mp4", size: 2048 }));
+    assert.equal(store.read().gifEnabled, true, "video GIF saved after ladder");
+    assert.deepEqual(uploads, [1024 * 1024], "only the fitting rung is uploaded");
+    let calls = (await readFile(logPath, "utf8")).trim().split("\n");
+    assert.deepEqual(calls.map((c) => /scale=(\d+)/.exec(c)[1]), ["480", "480", "432"]);
+    assert.match(calls[0], /fps=12/);
+    assert.match(calls[0], /palettegen=max_colors=128/);
+    assert.match(calls[0], /paletteuse=dither=bayer:bayer_scale=5/);
+    assert.match(calls[1], /palettegen=max_colors=96/);
+    assert.match(calls[2], /fps=12/);
+    assert.ok(calls.every((c) => !/fps=1[3-9]/.test(c)), "never raise fps above current 12");
+
+    uploads.length = 0;
+    await assistant.handle(dmMedia("100000000000000011",
+      { url: "https://cdn.example/big.gif", name: "big.gif", contentType: "image/gif", size: bigGif.length }));
+    assert.deepEqual(uploads, [1024 * 1024], "oversized direct GIF shrunk before upload");
+    assert.equal(store.read().gallery[0].kind, "gif", "shrunk GIF archived in gallery");
+    calls = (await readFile(logPath, "utf8")).trim().split("\n");
+    assert.equal(calls.length, 6, "direct GIF also walks the ladder");
   } finally {
     assistant.close();
     await rm(directory, { recursive: true, force: true });
