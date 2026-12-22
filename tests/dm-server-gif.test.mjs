@@ -58,3 +58,18 @@ test("!vid worker offline routes server GIF, never HF quota", () => {
   assert.equal(decideVidRoute({ ...base, workerOnline: true }), "local-first");
   assert.equal(decideVidRoute({ ...base, kind: "mimic" }), "hf");
 });
+
+test("dials stay gentle: grayscale maps, no hue grade (Bailey ghosting fix)", () => {
+  for (const effect of ["sway", "ripple", "ember", "sparkle"]) {
+    const filter = serverGifFilter(480, 480, effect);
+    assert.match(filter, /\[1:v\]format=gray,gblur/);
+    assert.match(filter, /\[2:v\]format=gray,gblur/);
+    assert.doesNotMatch(filter, /hue=/);
+    // Displacement range capped at ±8px: map grays within 0x78..0x88.
+    const inputs = serverGifMapInputs(480, 480, effect).join(" ");
+    for (const m of inputs.matchAll(/0x([0-9a-f]{2})/g)) {
+      const v = parseInt(m[1], 16);
+      assert.ok(v >= 0x78 && v <= 0x88, `${effect} map gray ${m[0]} exceeds ±8px`);
+    }
+  }
+});
