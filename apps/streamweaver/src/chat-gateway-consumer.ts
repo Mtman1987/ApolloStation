@@ -1,7 +1,7 @@
 import type {StreamWeaverResearchConversation} from "./research-mode.js";
 import { DatabaseSync } from "node:sqlite";
 import type { AssistantMemoryPolicyV1, CommunityAssistantPresentationInputV1, ExecutionJobV1, NormalizedChatDeliveryV1, NormalizedChatMessageV1, OutboundChatMessageV1 } from "@spmt/contracts";
-import { decideSister, isSisterName, markSisterBusy, sisterInstructions } from "./sister-personas.js";
+import { decideSister, isSisterName, markSisterBusy, sisterInstructions, type SisterName } from "./sister-personas.js";
 
 export interface StreamWeaverPersonaConfigV1 {
   schemaVersion: 1;
@@ -283,7 +283,7 @@ export function planStreamWeaverPersonaRoute(delivery: NormalizedChatDeliveryV1,
   const sisterDecision=isSisterName(config.displayName)
     ? decideSister(config.displayName, message.text, config.displayName==="Athena"?{athenaInterests:config.interests}:{stellaInterests:config.interests})
     : undefined;
-  const answeringName=sisterDecision?.persona??config.displayName;
+  const answeringName:SisterName=sisterDecision?.persona??(config.displayName as SisterName);
   const presentation:CommunityAssistantPresentationInputV1={personaId:config.personaId,displayName:answeringName,instructions:sisterDecision?config.instructions+"\n"+sisterInstructions(answeringName,"public",sisterDecision,config.displayName==="Athena"?{athenaInterests:config.interests}:{stellaInterests:config.interests}):config.instructions,memoryPolicy:config.memoryPolicy};
   const invocation: StreamWeaverPersonaInvocationV1 = { schemaVersion: 1, tenantId: config.tenantId, personaId: config.personaId, userId, message: stripAddress(message.text, [...accountNames, ...config.aliases]), surface: "stream", provider: message.provider, channelId: message.channelId, conversationId: "streamweaver:" + config.personaId + ":chat:" + message.provider + ":" + message.channelId, idempotencyKey: "streamweaver-persona:" + delivery.deliveryId, occurredAt: message.occurredAt, presentation };
   const openSummonUntil = !home ? new Date(now + 10 * 60 * 1000).toISOString() : undefined;
