@@ -22,8 +22,35 @@ jobs:
           AGNES_API_KEY: ${{ secrets.AGNES_API_KEY }}
         run: |
           node <<'NODE'
-          const key = (process.env.AGNES_API_KEY || "").trim();
+          const rawKey = process.env.AGNES_API_KEY || "";
+          const key = rawKey.trim();
           if (!key) { console.error("AGNES_API_KEY secret is empty — seal it first."); process.exit(1); }
+          // Shape only, never the value: catches a truncated/whitespace paste.
+          console.log("key length:", key.length, "had surrounding whitespace:", rawKey !== key);
+          const detail = async (res) => {
+            const text = await res.text().catch(() => "");
+            return text.replaceAll(key, "[key]").slice(0, 500);
+          };
+          const hdrs = (res) => ["server","cf-ray","x-request-id","retry-after"]
+            .map((h) => res.headers.get(h) ? h + "=" + res.headers.get(h) : null).filter(Boolean).join(" ");
+          // Auth preflight: does this key reach Agnes at all? A 401 here
+          // means the sealed key is wrong/truncated; a 200 with the Flash
+          // model listed means auth is fine and any video 503 is the
+          // video service, not the key. Dashboard "0 calls" + 503 create
+          // = rejected before task creation/billing, so nothing counted.
+          const modelsRes = await fetch("https://apihub.agnes-ai.com/v1/models", {
+            headers: { authorization: `Bearer ${key}` },
+          }).catch((e) => null);
+          if (!modelsRes) { console.error("models preflight: network failure"); }
+          else if (modelsRes.ok) {
+            const models = await modelsRes.json().catch(() => ({}));
+            const ids = (models.data || []).map((m) => m.id);
+            console.log("models HTTP", modelsRes.status, "count:", ids.length,
+              "flash listed:", ids.includes("agnes-video-2.5-flash"));
+          } else {
+            console.log("models HTTP", modelsRes.status, hdrs(modelsRes), await detail(modelsRes));
+            if (modelsRes.status === 401) { console.error("key rejected — re-copy it into the secret."); process.exit(1); }
+          }
           const headers = { authorization: `Bearer ${key}`, "content-type": "application/json" };
           const billing = (o) => o && typeof o === "object" && Object.entries(o).some(([k, v]) =>
             /^(charge|charged|cost|price|amount|fee|credits?_used|billing)/i.test(k)
@@ -36,9 +63,10 @@ jobs:
               mode: "text", seconds: "4", size: "720P", aspect_ratio: "16:9", n: 1,
             }),
           });
-          console.log("create HTTP", createdRes.status);
-          const created = await createdRes.json().catch(() => ({}));
-          if (!createdRes.ok) { console.error("create failed"); process.exit(1); }
+          console.log("create HTTP", createdRes.status, hdrs(createdRes));
+          const createdText = await detail(createdRes);
+          let created = {}; try { created = JSON.parse(createdText); } catch {}
+          if (!createdRes.ok) { console.error("create failed, Agnes said:", createdText); process.exit(1); }
           if (billing(created)) { console.error("BILLING SIGNAL on create — stop, check console."); process.exit(1); }
           const videoId = created.video_id;
           console.log("video_id present:", Boolean(videoId), "status:", created.status);
@@ -50,8 +78,10 @@ jobs:
             const res = await fetch(
               `https://apihub.agnes-ai.com/agnesapi?video_id=${encodeURIComponent(videoId)}&model_name=agnes-video-2.5-flash`,
               { headers: { authorization: `Bearer ${key}` } });
-            const payload = await res.json().catch(() => ({}));
-            console.log("poll HTTP", res.status, "status:", payload.status, "progress:", payload.progress);
+            const pollText = await detail(res);
+            let payload = {}; try { payload = JSON.parse(pollText); } catch {}
+            console.log("poll HTTP", res.status, "status:", payload.status, "progress:", payload.progress,
+              res.ok ? "" : pollText);
             if (billing(payload)) { console.error("BILLING SIGNAL while polling — stop, check console."); process.exit(1); }
             if (payload.status === "completed") {
               const host = payload.url ? new URL(payload.url).host : "(none)";
