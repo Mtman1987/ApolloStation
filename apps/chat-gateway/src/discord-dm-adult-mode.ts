@@ -432,7 +432,12 @@ export class DiscordDmAdultModeAssistant {
     wanEnv?: NodeJS.ProcessEnv;
   }) {
     this.settings = new DiscordDmAdultModeStore(options.databasePath);
+    // Prime the alias cache so the sync gateway gate can see configured
+    // aliases (max 3, owner/admin only) without an async state load.
+    void this.loadState().catch(() => undefined);
   }
+  /** Configured extra aliases from cached state (sync gateway gate). */
+  cachedAliases(): string[] { return (this.state?.embedSettings?.aliases ?? []).slice(0, 3); }
   close(): void { this.settings.close(); }
   /** Resolves when background poll continuations have replied (tests/shutdown). */
   async whenIdle(): Promise<void> { await Promise.allSettled([...this.backgroundReplies]); }
@@ -458,7 +463,7 @@ export class DiscordDmAdultModeAssistant {
    *  Memory stays surface-separated regardless of persona. */
   private personaFor(message: DmMessage): string {
     const aliases = this.state?.embedSettings?.aliases ?? [];
-    const names = ["Athena", "Stella", ...aliases];
+    const names = ["Athena", "Stella", ...aliases.slice(0, 3)]; // max 3 aliases (MT 2026-12-22)
     const match = /^(?:hey|yo|hi|hello)?\s*[!@]?([A-Za-z][\w-]{1,39})\b/i.exec(message.text.trim());
     if (match) {
       const hit = names.find((n) => n.toLowerCase() === match[1]!.toLowerCase());
@@ -1833,8 +1838,12 @@ export class DiscordDmAdultModeAssistant {
     if (!this.isPublic() || message.provider !== "discord" || !message.guildId || message.isBot) return false;
     void this.restorePendingDeletes().catch(() => undefined);
     const publicState = await this.loadState().catch(() => undefined);
+    const adminNames = (publicState?.embedSettings?.adminUsernames ?? []).map((x) => x.trim().toLowerCase());
+    const aliasAllowed = message.providerUserId === this.ownerDiscordUserId()
+      || (message.roles ?? []).includes("moderator")
+      || adminNames.includes(message.username.toLowerCase());
     const trigger = parsePublicDiscordTrigger(message, this.options.botDiscordUserId ?? process.env.DISCORD_CLIENT_ID,
-      publicState?.embedSettings?.aliases ?? []);
+      publicState?.embedSettings?.aliases ?? [], { aliasAllowed });
     const media = (message.rich?.attachments ?? [])
       .filter((item) => isVideoAttachment(item) || isGifAttachment(item));
     const gifCapture = media.length > 0 && message.providerUserId === this.ownerDiscordUserId()
@@ -1902,7 +1911,7 @@ export class DiscordDmAdultModeAssistant {
     if (trigger.kind === "help") {
       await this.reply(message,
         "🤖 **How to use Stella here (public)**\n"
-        + "• `Stella, <message>` or `Athena, <message>` — whoever you address answers (public memory only; replies self-delete in 10 min).\n"
+        + "• `Stella, <message>` or `Athena, <message>` — whoever you address answers; replying to one of our messages works too, and `@spmt` reaches Stella, the OS fallback (public memory only; replies self-delete in 10 min).\n"
         + "• `!img <description>` — generate an image to the public gallery. `!img` alone — public gallery link.\n"
         + "• `!vid <description>` — animate a generated still into a real Wan video, or attach an image + `!vid <motion>`.\n"
         + "• `!mimic` + attach BOTH an image (who) and a video (the motion) — the image performs that motion.\n"
@@ -2545,9 +2554,11 @@ const PUBLIC_LOUNGE_WORDS = new Set([
  */
 export function parsePublicDiscordTrigger(
   message: { text: string; guildId?: string; isBot?: boolean;
-    actor?: { isBot?: boolean }; mentions?: Array<{ providerUserId: string }> },
+    actor?: { isBot?: boolean }; mentions?: Array<{ providerUserId: string }>;
+    replyTo?: { messageId: string; authorProviderUserId?: string; authorUsername?: string; authorIsBot?: boolean } },
   botDiscordUserId?: string,
   extraAliases: string[] = [],
+  options: { aliasAllowed?: boolean } = {},
 ): PublicDiscordTrigger | undefined {
   if (!message.guildId || message.isBot || message.actor?.isBot) return undefined;
   const text = message.text.trim();
@@ -2563,10 +2574,21 @@ export function parsePublicDiscordTrigger(
   }
   if (/^!gif\b/i.test(text)) return { kind: "gif" };
   if (/^!(help|commands)\b/i.test(text)) return { kind: "help" };
-  const aliasNames = ["athena", "stella", "spmt",
-    ...extraAliases.map((a) => a.trim().toLowerCase()).filter((a) => /^[a-z][\w-]{1,39}$/.test(a))];
-  const addressed = new RegExp(
-    `^(?:hey|yo|hi|hello)?\\s*[!@]?(${aliasNames.join("|")})\\b[,!:;]?\\s*([\\s\\S]*)$`, "i").exec(text);
+  // Trigger rules (MT 2026-12-22): the bot's NAME addressed at the start
+  // works for anyone; extra aliases are capped at 3 and only fire for
+  // the bot owner / server admins, so casual words ("count", "dman")
+  // cannot summon bots into other people's conversations. @spmt is the
+  // OS fallback and always reaches Stella. Replying to a bot message
+  // always triggers. (!ignore @botname is a later command: it will
+  // suppress name/alias triggers for that user, never @full-name or
+  // reply triggers.)
+  const aliases = extraAliases.map((a) => a.trim().toLowerCase())
+    .filter((a) => /^[a-z][\w-]{1,39}$/.test(a)).slice(0, 3);
+  const nameMatch = /^(?:hey|yo|hi|hello)?\s*[!@]?(athena|stella|spmt)\b[,!:;]?\s*([\s\S]*)$/i.exec(text);
+  const aliasMatch = !nameMatch && options.aliasAllowed && aliases.length
+    ? new RegExp(`^(?:hey|yo|hi|hello)?\\s*[!@]?(${aliases.join("|")})\\b[,!:;]?\\s*([\\s\\S]*)$`, "i").exec(text)
+    : null;
+  const addressed = nameMatch ?? aliasMatch;
   const persona = addressed
     ? (addressed[1]!.toLowerCase() === "spmt" ? "Stella"
       : addressed[1]!.charAt(0).toUpperCase() + addressed[1]!.slice(1).toLowerCase())
@@ -2581,13 +2603,27 @@ export function parsePublicDiscordTrigger(
     return { kind: "persona", prompt: body, persona };
   }
   const botId = (botDiscordUserId ?? "").trim();
+  // Reply to one of our messages (bot or persona webhook): the reply
+  // itself is the address, no name needed. Persona follows the replied
+  // author when it is Athena/Stella, else Stella the OS fallback.
+  const replyAuthor = message.replyTo?.authorUsername?.trim().toLowerCase();
+  if (message.replyTo && (message.replyTo.authorIsBot
+      || (botId && message.replyTo.authorProviderUserId === botId)
+      || replyAuthor === "athena" || replyAuthor === "stella" || replyAuthor === "spmt")) {
+    return { kind: "persona",
+      persona: replyAuthor === "athena" ? "Athena" : "Stella",
+      prompt: text };
+  }
+  if (/(^|\s)@spmt\b/i.test(text)) {
+    return { kind: "persona", persona: "Stella",
+      prompt: text.replace(/@spmt\b/gi, "").replace(/\s+/g, " ").trim() };
+  }
   if (botId && (text.includes(`<@${botId}>`) || text.includes(`<@!${botId}>`)
       || (message.mentions ?? []).some((mention) => mention.providerUserId === botId))) {
     return { kind: "persona", persona: "Stella", prompt: text.replace(new RegExp(`<@!?${botId}>`, "g"), "").trim() };
   }
   return undefined;
 }
-
 function voiceModeCommand(input: string): "on" | "off" | "toggle" | "status" | undefined {
   const value = input.trim().toLowerCase().replace(/\s+/g, " ").replace(/^!+/, "").trim();
   const match = /^(?:voice|voice replies|speaker)(?:\s+(on|off|toggle|status))?[.!?]*$/.exec(value);
