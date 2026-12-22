@@ -1532,17 +1532,13 @@ export class DiscordDmAdultModeAssistant {
       return;
     }
     const priority = this.isPublic() ? "public" as const : "private" as const;
+    // Only !mimic reaches here now (!vid returned via local/server-GIF).
     await this.reply(message,
-      (command.kind === "vid"
-        ? `🎬 On it — Wan 2.2 is animating ${image ? "your image" : "a generated still"}`
-          + `${command.prompt ? ` (${command.prompt.slice(0, 160)})` : ""}. `
-        : "🎭 On it — Wan 2.2 Animate is putting your image through that motion. ")
+      "🎭 On it — Wan 2.2 Animate is putting your image through that motion. "
       + "This runs on a free Hugging Face ZeroGPU Space and takes a few minutes; I'll post the clip + gallery link here when it lands. "
-      + (command.kind === "mimic"
-        ? "This is the one lane that spends HF ZeroGPU minutes, on purpose. "
-        : "")
+      + "This is the one lane that spends HF ZeroGPU minutes, on purpose. "
       + wanQuotaNote(priority),
-      command.kind === "vid" ? "wan2.2-i2v · hf-zerogpu" : "wan2.2-animate · hf-zerogpu")
+      "wan2.2-animate · hf-zerogpu")
       .catch((error) => {
         console.error("[discord-dm] wan ack reply failed:", error instanceof Error ? error.message : "unknown error");
       });
