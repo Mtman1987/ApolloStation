@@ -39,6 +39,8 @@ export interface PrivateDmControlPayload {
 
 export interface PrivateDmState {
   lastKnownId?: string;
+  /** !img gallery index (generated images + archived GIFs); see dm-image-gallery.ts. */
+  gallery?: import("./dm-image-gallery.js").DmGalleryItem[];
   gifEnabled: boolean;
   adultMode?: boolean;
   gifMessageId?: string;
@@ -233,6 +235,26 @@ export function normalizePrivateDmState(value: unknown): PrivateDmState {
   if (typeof record.gifUrl === "string" && record.gifUrl.startsWith("https://")) state.gifUrl = record.gifUrl.slice(0, 2048);
   const gifSourceMessageId = id(record.gifSourceMessageId); if (gifSourceMessageId) state.gifSourceMessageId = gifSourceMessageId;
   if (typeof record.updatedAt === "string") state.updatedAt = record.updatedAt;
+  // Gallery index is normalized inline (no import cycle with dm-image-gallery).
+  if (Array.isArray(record.gallery)) {
+    const gallery: NonNullable<PrivateDmState["gallery"]> = [];
+    for (const raw of record.gallery) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+      const item = raw as Record<string, unknown>;
+      if (typeof item.id !== "string" || !/^[\w-]{1,80}$/.test(item.id)) continue;
+      if (item.kind !== "image" && item.kind !== "gif") continue;
+      if (typeof item.messageId !== "string" || !/^\d{5,30}$/.test(item.messageId)) continue;
+      gallery.push({
+        id: item.id, kind: item.kind, messageId: item.messageId,
+        ...(typeof item.url === "string" && item.url.startsWith("https://") ? { url: item.url.slice(0, 2048) } : {}),
+        ...(typeof item.prompt === "string" && item.prompt ? { prompt: item.prompt.slice(0, 500) } : {}),
+        ...(typeof item.provider === "string" && item.provider ? { provider: item.provider.slice(0, 60) } : {}),
+        createdAt: typeof item.createdAt === "string" ? item.createdAt : new Date(0).toISOString(),
+      });
+      if (gallery.length >= 60) break;
+    }
+    if (gallery.length) state.gallery = gallery;
+  }
   return state;
 }
 

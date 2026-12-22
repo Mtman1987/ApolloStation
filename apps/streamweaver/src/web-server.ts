@@ -24,6 +24,7 @@ import { STREAMWEAVER_OVERLAYS } from "./overlay-runtime.js";
 import { StreamWeaverWebControls, parseStreamWeaverWebConnections } from "./web-controls.js";
 import { StreamWeaverSecureChoiceWeb } from "./secure-choice.js";
 import { PrivateDmControlWeb } from "./private-dm-controls.js";
+import { DmImageGalleryWeb } from "./dm-image-gallery.js";
 import { randomBytes } from "node:crypto";
 
 const COMMAND_UI: Array<{ trigger: string; family: string; aliases: readonly string[]; cooldownSeconds: number }> = [];
@@ -56,7 +57,7 @@ export const STREAMWEAVER_WEB_DESCRIPTOR: ProductAppWebDescriptorV1 = {
     {id:"assistant",label:"Speech & Notes",title:"Voice and Private Notes",body:"Choose your voice, transcribe recordings and keep private notes.",glyph:"✎",appOwnedData:true,navigationGroup:"Assistant"},
     { id:"research",label:"Research",title:"Questions & Knowledge",body:"Choose knowledge packs and approved live sources. Research runs through the shared assistant.",glyph:"?",appOwnedData:true,navigationGroup:"Assistant" },
     { id: "overlays", label: "Overlays", title: "Stream Outputs", body: "Compose your stream through the shared Overlay Bay and test outputs in Simulation Rooms.", glyph:"▣", appOwnedData:true, navigationGroup:"On Screen", signals:[{source:"overlayWidgets",label:"Registered widgets"},{source:"overlayOutputs",label:"Issued outputs"}] },
-    { id:"generation",label:"Image Studio",title:"Image Studio",body:"Generate private images with your preferred settings.",glyph:"▧",appOwnedData:true,navigationGroup:"On Screen" },
+    { id:"generation",label:"Image & Video Studio",title:"Image & Video Studio",body:"Generate private images, upload or generate video, and play it back from Media Files.",glyph:"▧",appOwnedData:true,navigationGroup:"On Screen" },
     { id:"assets",label:"Media Files",title:"Shared Media Files",body:"Store private recordings, avatars and generated media in your shared workspace.",glyph:"▤",appOwnedData:true,navigationGroup:"On Screen" },
     { id: "integrations", label: "Accounts & Chat", title: "Connected Accounts & Channels", body: "See the difference between personal provider identities and active bot channel connections, then manage identities in Account.", glyph:"↔", appOwnedData: true, navigationGroup:"Connect" },
     { id: "devices", label: "Devices & OBS", title: "Devices & OBS", body: "Authorize selected actions on your paired Companion devices, then use them in your flows.", glyph:"▱", appOwnedData:true, navigationGroup:"Connect" },
@@ -75,6 +76,7 @@ export function createStreamWeaverWebServer(options: StreamWeaverWebServerOption
   const snapshot = productAppSnapshotHandler({ appId: "streamweaver", spmtOrigin: options.spmtOrigin, sources: productAppSnapshotSources(STREAMWEAVER_WEB_DESCRIPTOR) });
   const controls = new StreamWeaverWebControls({ ...options, connections: parseStreamWeaverWebConnections(options.connectionsJson) });
   const privateDmControl=new PrivateDmControlWeb({...(options.fetchImpl?{fetchImpl:options.fetchImpl}:{})});
+  const dmGallery=new DmImageGalleryWeb({...(options.fetchImpl?{fetchImpl:options.fetchImpl}:{})});
   const secureChoice=options.databasePath?new StreamWeaverSecureChoiceWeb({databasePath:options.databasePath,spmtOrigin:options.spmtOrigin,publicOrigin:options.publicOrigin??process.env.STREAMWEAVER_PUBLIC_ORIGIN??options.spmtOrigin}):undefined;
   return createProductAppWebServer({ descriptor: STREAMWEAVER_WEB_DESCRIPTOR, trustedParentOrigins, port: options.port, host: options.host, buildSha: options.buildSha, extraCss: STREAMWEAVER_CONTROL_CSS + STREAMWEAVER_FLOW_CSS, browserJs: appSurfaceBrowserJs(SURFACE) + streamWeaverBrowserJs() + streamWeaverPublicPersonaBrowserJs() + streamWeaverMediaBrowserJs() + streamWeaverResearchBrowserJs() + streamWeaverAssetsBrowserJs() + streamWeaverAssistantBrowserJs() + streamWeaverPrivateAssistantBrowserJs() + streamWeaverPublicMemoryBrowserJs() + streamWeaverGenerationBrowserJs() + streamWeaverChatDeskBrowserJs() + streamWeaverPokemonBrowserJs() + streamWeaverPokemonCatalogBrowserJs() + streamWeaverOperationsBrowserJs() + streamWeaverCheckinRoleBrowserJs() + streamWeaverPointsRateBrowserJs() + streamWeaverTikTokBrowserJs(), handleApi: async (request, response, url) => {
     if (request.method === "GET" && ["/avatar-studio", "/apps/streamweaver/avatar-studio"].includes(url.pathname)) {
@@ -88,7 +90,7 @@ export function createStreamWeaverWebServer(options: StreamWeaverWebServerOption
       response.end(renderAvatarStudioPage(nonce));
       return true;
     }
-    return await privateDmControl.handle(request,response,url) || await proxyAppMedia({appId:"streamweaver",spmtOrigin:options.spmtOrigin,request,response,url,...(options.fetchImpl?{fetchImpl:options.fetchImpl}:{})}) || await secureChoice?.handle(request,response,url) || await controls.handle(request, response, url) || await snapshot(request, response, url);
+    return await dmGallery.handle(request,response,url) || await privateDmControl.handle(request,response,url) || await proxyAppMedia({appId:"streamweaver",spmtOrigin:options.spmtOrigin,request,response,url,...(options.fetchImpl?{fetchImpl:options.fetchImpl}:{})}) || await secureChoice?.handle(request,response,url) || await controls.handle(request, response, url) || await snapshot(request, response, url);
   }, close: async () => {secureChoice?.close();await controls.close();} });
 }
 

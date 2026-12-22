@@ -104,12 +104,29 @@ export class StreamWeaverWebControls {
       if(url.pathname==="/api/streamweaver/control/generation") {
         if(!this.generation)throw new Error("Generation settings are unavailable");
         const scope=`private:${this.actor(context).id}`;
-        if(request.method==="GET")return sendJson(response,200,{tenantId:context.tenantId,owner:this.role(context)==="owner",settings:await this.generation.read(context.tenantId,scope),publicSettings:await this.generation.read(context.tenantId),templates:GENERATION_TEMPLATES,catalog:await this.generation.catalog()});
+        if(request.method==="GET")return sendJson(response,200,{tenantId:context.tenantId,owner:this.role(context)==="owner",settings:await this.generation.read(context.tenantId,scope),publicSettings:await this.generation.read(context.tenantId),templates:GENERATION_TEMPLATES,catalog:await this.generation.catalog(),video:videoGenerationStatus()});
         if(request.method!=="POST")return sendJson(response,405,{message:"Use GET or POST"});
         requireSameOrigin(request);const body=await readJsonBody(request);
         if(body.action==="settings") {
           if(body.surface==="public")this.requireOwner(context);
           return sendJson(response,200,await this.generation.save(context.tenantId,body.surface==="public"?"public":scope,body.settings as Partial<StreamWeaverGenerationSettings>));
+        }
+        if(body.action==="generate-video") {
+          // Video generation reuses the orphaned SeaArt image-to-video
+          // backend, but SeaArt spends credits — it is NOT strict-free,
+          // so it stays off unless the owner explicitly enables it and
+          // the SeaArt grant is configured. Upload/playback below is the
+          // strict-free video path (Media Files).
+          const video=videoGenerationStatus();
+          if(!video.configured)return sendJson(response,200,{configured:false,message:video.message});
+          if(this.operationMode!=="active")throw new Error("External video generation is disabled in this environment");
+          const prompt=text(body.prompt,"prompt",3000),settings=await this.generation.read(context.tenantId,scope);
+          const firstFrame=text(body.firstFrame,"firstFrame",2048);
+          let frameUrl:URL;try{frameUrl=new URL(firstFrame);}catch{throw new Error("First frame must be a public https image URL");}
+          if(frameUrl.protocol!=="https:"||frameUrl.username||frameUrl.password)throw new Error("First frame must be a public https image URL");
+          const duration=Math.max(1,Math.min(10,Math.trunc(Number(body.duration)||5)));
+          const result=await this.requireClient().createExecutionJob(context.tenantId,{ownerAppId:"streamweaver",capabilityId:"streamweaver.image.generate.v1",executionOwner:"streamweaver",billedUserId:this.actor(context).id,meteredResource:"image-generations",usageQuantity:1,executionTarget:parseExecutionTargetV1(process.env.STELLAR_EXECUTION_TARGET),meteringTarget:"hosted",input:{kind:"video",prompt,firstFrame:frameUrl.toString(),duration,generationSettings:settings,mediaVisibility:"private"}},idempotency(body.requestId,"video-studio"));
+          return sendJson(response,202,{configured:true,jobId:result.job.id});
         }
         if(body.action!=="generate")throw new Error("Unknown generation action");
         if(this.operationMode!=="active")throw new Error("External image generation is disabled in this environment");
@@ -572,6 +589,19 @@ function identifier(value: unknown, name: string) { const result = String(value 
 function integer(value: unknown, min: number, max: number, name: string) { const result = Number(value); if (!Number.isSafeInteger(result) || result < min || result > max) throw new Error(`${name} is invalid`); return result; }
 function destinationValue(value: unknown): "private" | "ai" | "twitch" | "discord" { if (value !== "private" && value !== "ai" && value !== "twitch" && value !== "discord") throw new Error("Voice destination is invalid"); return value; }
 function simulationProvider(value: unknown): ChatProviderV1 { const provider=String(value??"twitch");if(provider!=="twitch"&&provider!=="discord"&&provider!=="kick")throw new Error("Simulation provider is invalid");return provider; }
+export function videoGenerationStatus(env: NodeJS.ProcessEnv = process.env): { configured: boolean; provider: string; message: string } {
+  const configured = env.STREAMWEAVER_VIDEO_GENERATION_ENABLED === "1"
+    && Boolean(env.STREAMWEAVER_SEAART_CLI_TOKEN?.trim())
+    && Boolean(env.STREAMWEAVER_SEAART_MODEL_NO?.trim())
+    && Boolean(env.STREAMWEAVER_SEAART_MODEL_VER_NO?.trim());
+  return {
+    configured,
+    provider: "seaart-cli",
+    message: configured
+      ? "Video generation is enabled via the SeaArt image-to-video backend."
+      : "Video generation is not configured: the only wired backend is SeaArt image-to-video, which spends credits, so it stays off under the strict-free rule. Upload video here or in Media Files and it plays back from your gallery. To enable generation, the owner sets STREAMWEAVER_VIDEO_GENERATION_ENABLED=1 with the SeaArt grant configured.",
+  };
+}
 function idempotency(value: unknown, prefix: string) { const result = String(value ?? "").trim(); return result && /^[A-Za-z0-9._:@/-]{1,300}$/.test(result) ? result : `${prefix}:${Date.now()}:${Math.random().toString(36).slice(2)}`; }
 function suiteActionReady(workers: ExecutionWorkerProjectionV1[], tenantId: string, capabilityId: string) { const now = Date.now(); return workers.some((worker) => worker.state === "ready" && worker.providerHealthy && worker.capabilityIds.includes(capabilityId) && Date.parse(worker.leaseExpiresAt) > now && (!worker.tenantIds?.length || worker.tenantIds.includes(tenantId))); }
 function parseJsonObject(value:string){const trimmed=value.trim();try{return JSON.parse(trimmed) as unknown;}catch{}const fenced=trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i)?.[1];if(fenced)try{return JSON.parse(fenced) as unknown;}catch{}const start=trimmed.indexOf("{"),end=trimmed.lastIndexOf("}");if(start>=0&&end>start)try{return JSON.parse(trimmed.slice(start,end+1)) as unknown;}catch{}throw new Error("AI response did not contain a valid flow package JSON object");}

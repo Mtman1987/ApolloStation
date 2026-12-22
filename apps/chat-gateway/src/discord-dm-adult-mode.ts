@@ -8,7 +8,8 @@ import { DatabaseSync } from "node:sqlite";
 import type { SpmtClient } from "@spmt/sdk";
 import { resolveProviderIdentity } from "@spmt/sdk/provider-identity";
 import {
-  applyGifToEmbed, attachControls, buildAthenaEmbed, buildControlField, chunkEmbedText,
+  applyGifToEmbed, archiveDmGalleryItem, attachControls, buildAthenaEmbed, buildControlField, chunkEmbedText,
+  dmGalleryUrl, generateDmImage, parseImgCommand,
   devStoreRotationPersistence, discordRest, dmFooterLabel, DmLaneRotation,
   DmLaneUnavailableError, fetchGifAttachmentUrl, loadPrivateDmDevStore, loadPrivateDmState,
   parseDmChainConfigJson, privateDmControlBaseUrl, resolveDmLaneConfig,
@@ -271,6 +272,11 @@ export class DiscordDmAdultModeAssistant {
       return;
     }
 
+    const imgCommand = parseImgCommand(message.text);
+    if (imgCommand) {
+      await this.handleImgCommand(message, imgCommand.prompt, enabled);
+      return;
+    }
     if (enabled) {
       await this.handleAdultChat(message, identity.userId);
       return;
@@ -366,6 +372,86 @@ export class DiscordDmAdultModeAssistant {
           replyError instanceof Error ? replyError.message : "unknown error");
       });
     }
+  }
+
+  /**
+   * !img parity (legacy StreamWeaver): `!img <description>` generates on
+   * the strict-free chain, stores the image as a DM attachment message,
+   * archives it in the gallery index, and replies with the image embed
+   * plus the signed gallery link. `!img` alone replies with the gallery
+   * URL (generated images + archived GIFs, Set GIF, slideshow). Adult
+   * Mode images are AI-Horde-only inside generateDmImage.
+   */
+  private async handleImgCommand(message: DmMessage, prompt: string, adultMode: boolean): Promise<void> {
+    const secret = resolvePrivateDmControlSecret() || this.botToken();
+    const galleryLink = secret
+      ? dmGalleryUrl(this.options.controlBaseUrl ?? privateDmControlBaseUrl(), message.channelId, secret)
+      : undefined;
+    if (!prompt) {
+      const state = await this.loadState().catch(() => undefined);
+      const count = state?.gallery?.length ?? 0;
+      await this.reply(message, galleryLink
+        ? `🖼️ Your gallery (${count} item${count === 1 ? "" : "s"} — generated images + archived GIFs):\n${galleryLink}\n\nOpen it to browse the slideshow or set any GIF as your shown special GIF. Send \`!img <description>\` and I'll generate a new one.`
+        : "🖼️ The gallery link isn't available on this node yet (no control secret provisioned). Send `!img <description>` and I'll still generate.");
+      return;
+    }
+    try {
+      const generated = await generateDmImage(prompt, { adultMode, fetchImpl: this.fetchImpl() });
+      const extension = generated.contentType.split("/")[1] ?? "png";
+      const posted = await this.postAttachment(
+        message, generated.bytes, generated.contentType, `generated.${extension}`,
+        `🖼️ ${prompt.slice(0, 300)}`);
+      if (!posted) throw new Error("Discord refused the generated image upload");
+      const state = await this.loadState().catch(() => undefined);
+      if (state) {
+        this.state = archiveDmGalleryItem(state, {
+          kind: "image", messageId: posted.id, prompt: prompt.slice(0, 500),
+          provider: generated.provider,
+          ...(posted.url ? { url: posted.url } : {}),
+        });
+        await this.persistState();
+      }
+      await this.reply(message, [
+        `🖼️ ${prompt.slice(0, 500)}`,
+        galleryLink ? `Gallery: ${galleryLink}` : undefined,
+        state ? undefined : "(Gallery archive is unavailable on this node, so this one isn't saved to !img.)",
+      ].filter(Boolean).join("\n\n"), generated.provider, posted.url);
+    } catch (error) {
+      console.error("[discord-dm] !img generation failed:", error instanceof Error ? error.message : "unknown error");
+      await this.failureReply(message, undefined,
+        adultMode
+          ? "the adult-capable image lane (AI Horde) didn't produce an image — I won't downgrade adult prompts to standard providers"
+          : "every strict-free image provider failed or is benched right now");
+    }
+  }
+
+  /** Store media as a DM attachment message (the gallery/GIF storage). */
+  private async postAttachment(
+    message: DmMessage, bytes: Buffer, contentType: string, filename: string, content: string,
+  ): Promise<{ id: string; url?: string } | undefined> {
+    const token = this.botToken();
+    if (!token) return undefined;
+    const form = new FormData();
+    form.append("payload_json", JSON.stringify({
+      content: content.slice(0, 1900),
+      attachments: [{ id: 0, filename }],
+      allowed_mentions: { parse: [] },
+    }));
+    form.append("files[0]", new Blob([Uint8Array.from(bytes)], { type: contentType }), filename);
+    const response = await this.fetchImpl()(`https://discord.com/api/v10/channels/${message.channelId}/messages`, {
+      method: "POST",
+      headers: {
+        authorization: `Bot ${token}`,
+        "user-agent": "DiscordBot (https://spacemountain.live, 1.0)",
+      },
+      body: form,
+      signal: AbortSignal.timeout(60_000),
+    });
+    if (!response.ok) return undefined;
+    const posted = await response.json() as { id?: unknown; attachments?: Array<{ url?: unknown }> };
+    if (typeof posted.id !== "string") return undefined;
+    const url = posted.attachments?.[0]?.url;
+    return { id: posted.id, ...(typeof url === "string" ? { url } : {}) };
   }
 
   /**
@@ -487,6 +573,12 @@ export class DiscordDmAdultModeAssistant {
     const executor = executors[route.intent]
       ?? (route.intent === "transcribe" ? executors.stt : undefined);
     if (!executor) {
+      // Image lane is wired by default to the strict-free !img chain
+      // (Cloudflare/Pollinations/AI Horde); no injected adapter needed.
+      if (route.intent === "image" && route.promptText) {
+        await this.handleImgCommand(message, route.promptText, adultMode);
+        return true;
+      }
       if (route.mode === "gif-slot" && route.promptText) return false;
       const laneName: Record<string, string> = {
         image: "image generation", video: "video generation", voice: "voice replies",
@@ -747,6 +839,12 @@ export class DiscordDmAdultModeAssistant {
       state.gifSourceMessageId = message.messageId;
       const url = posted.attachments?.[0]?.url;
       if (typeof url === "string") state.gifUrl = url;
+      // Archive every captured GIF in the !img gallery (legacy: gallery
+      // copies were never erased when the shown GIF changed).
+      this.state = archiveDmGalleryItem(state, {
+        kind: "gif", messageId: posted.id,
+        ...(typeof url === "string" ? { url } : {}),
+      });
       await this.persistState();
       return "🎞️ Saved as your special GIF — it's on now. Tap 🚫 on any of my replies to hide it, 🎞️ to bring it back.";
     } finally {
