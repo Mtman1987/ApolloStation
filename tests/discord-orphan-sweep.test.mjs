@@ -124,6 +124,13 @@ test("orphan sweep all-bot: every SPMT bot / persona-webhook post, with keeps", 
   const voice = classifyMessage(
     { ...botText, attachments: [{ filename: "voice-reply.ogg" }] }, opts);
   assert.equal(isDeletable(voice, "all-bot"), true);
+  // Walk-on shoutout text files are not gallery media (MT approved
+  // deleting the two July 2026 files in #storage).
+  const shoutout = classifyMessage(
+    { ...botText, attachments: [{ filename: "walk-on-shoutout-94371378-van_braak-1783997696742.txt" }] }, opts);
+  assert.equal(shoutout.mediaAttachment, false);
+  assert.equal(isDeletable(shoutout, "all-bot"), true);
+  assert.equal(isDeletable(shoutout, "safe"), false);
 
   // Never ours: humans, other bots, other webhooks.
   for (const raw of [
