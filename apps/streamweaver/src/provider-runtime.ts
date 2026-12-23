@@ -142,7 +142,11 @@ export class StreamWeaverProviderRuntime {
     this.translations = new SqliteStreamWeaverTranslationStore(options.databasePath,options.now);
     this.translationRuntime = new StreamWeaverTranslationRuntime(this.translations,options.client,options.egress,tenant=>this.settings.get(tenant)?.ownerCanonicalUserId,options.allowAssistant!==false);
     this.secureChoices = new StreamWeaverSecureChoiceStore(options.databasePath, options.now);
-    const relay = new StreamWeaverBotRelayConsumer(this.relayStore, egress);
+    const relay = new StreamWeaverBotRelayConsumer(this.relayStore, egress, {
+      get: (tenantId) => this.settings.get(tenantId),
+      listTenantIds: () => [...new Set((options.connections ?? []).map((connection) => connection.tenantId))],
+      homeConnections: (tenantId) => (options.connections ?? []).filter((connection) => connection.tenantId === tenantId && connection.desired).map((connection) => ({ provider: connection.provider as NormalizedChatMessageV1["provider"], connectionId: connection.connectionId, channelId: connection.channelId })),
+    });
     this.messageObservers = [
       { id: "streamweaver.relay-identities", observe: (message) => { this.relayStore.observe(message); } },
       { id: "streamweaver.auto-translation", observe: (message) => { this.translationRuntime.observe(message); } },
