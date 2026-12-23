@@ -27,3 +27,17 @@
   "!unblacklist @botaccount") — a streamer-set blacklist is the
   streamer's call, an owner-set one is the owner's. The home stream
   is never blacklisted.
+
+- Bot-to-bot pacing (MT approved 2026-12-22): in a public channel a
+  bot answers another bot only inside a human-seeded exchange, only
+  when called by name (our own sisters: direct address only, so a
+  casual mention starts nothing) or by reply, never for commands or
+  aliases. Each reply waits reading time — 30 seconds plus a second
+  per 40 characters, capped at 60 — so bots never answer faster than
+  a person could read. The exchange budget rolls per human seed:
+  2, 4, or 6 bot turns with equal chance, then a matching 10, 15, or
+  20 minute bot-to-bot cooldown. A human speaking during the delay
+  cancels the pending reply; a human addressing a bot reseeds with a
+  fresh roll; owner/admin/streamer "pause"/"stop" cancels and starts
+  the cooldown. DMs keep the one puck-pass handoff per prompt. No
+  cross-stream bot-to-bot: the Twitch summon rules above still govern.
