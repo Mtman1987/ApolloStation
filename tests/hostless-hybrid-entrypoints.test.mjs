@@ -17,9 +17,11 @@ test("combined hybrid exposes separate, role-pinned Node 1 and Node 2 launchers"
   assert.match(yaml, /start_command:\s*"node scripts\/hostless\/start-node\.mjs"/);
   assert.match(pkg, /"hostless:node1":\s*"node scripts\/hostless\/start-node1\.mjs"/);
   assert.match(pkg, /"hostless:node2":\s*"node scripts\/hostless\/start-node2\.mjs"/);
-  for (const service of ["tools/apollo-bulletin/server.mjs", "apps/spmt-service/dist/provider-identity-start.js", "apps/discord-stream-hub/dist/web-server.js", "apps/spacemountain-web/dist/integrated-server.js", "apps/chat-gateway/dist/service-start.js", "apps/streamweaver/dist/web-server.js", "scripts/hostless/node2-ingress.mjs"]) {
+  for (const service of ["apps/spmt-service/dist/provider-identity-start.js", "apps/discord-stream-hub/dist/web-server.js", "apps/spacemountain-web/dist/integrated-server.js", "apps/chat-gateway/dist/service-start.js", "apps/streamweaver/dist/web-server.js", "scripts/hostless/node2-ingress.mjs"]) {
     assert.ok(launcher.includes(service), "Hybrid service missing: " + service);
   }
+  // Bulletin impeached by MT on 2026-12-22: it must NOT be supervised on Node 1.
+  assert.equal(launcher.includes("tools/apollo-bulletin/server.mjs"), false, "Bulletin must not be started by the Node 1 supervisor");
 });
 
 test("Node 1 shell routes Nebula, StreamWeaver, and HearMeOut to Node 2", async () => {
