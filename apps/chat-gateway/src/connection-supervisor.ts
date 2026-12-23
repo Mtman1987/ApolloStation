@@ -87,9 +87,15 @@ export class SqliteProviderConnectionStore {
       ...(existing?.lastConnectedAt ? { lastConnectedAt: existing.lastConnectedAt } : {}),
       updatedAt: at,
     };
+    // The conflict update deliberately does NOT clear lease_owner /
+    // lease_expires_at: put() is a config refresh, and wiping a live
+    // lease out from under the active supervisor made every later
+    // cursor save fail with "lease was lost" (see onCursor below).
+    // A desired=0 refresh still stops the connection, because renew()
+    // only extends leases for desired connections.
     this.db.prepare(`INSERT INTO provider_connections(id,tenant_id,provider,connection_id,desired,state,retry_count,next_attempt_at,cursor,last_connected_at,last_error,lease_owner,lease_expires_at,updated_at,body)
       VALUES(?,?,?,?,?,?,?,?,?,?,NULL,NULL,NULL,?,?)
-      ON CONFLICT(id) DO UPDATE SET desired=excluded.desired,state=excluded.state,retry_count=excluded.retry_count,next_attempt_at=excluded.next_attempt_at,updated_at=excluded.updated_at,body=excluded.body,last_error=NULL,lease_owner=NULL,lease_expires_at=NULL`)
+      ON CONFLICT(id) DO UPDATE SET desired=excluded.desired,state=excluded.state,retry_count=excluded.retry_count,next_attempt_at=excluded.next_attempt_at,updated_at=excluded.updated_at,body=excluded.body,last_error=NULL`)
       .run(connectionKey(config), config.tenantId, config.provider, config.connectionId, config.desired ? 1 : 0, projection.state, projection.retryCount, projection.nextAttemptAt, projection.cursor ?? null, projection.lastConnectedAt ?? null, at, JSON.stringify(config));
     return projection;
   }
@@ -206,7 +212,16 @@ export class ChatProviderConnectionSupervisor {
           ...(projection.cursor ? { resumeCursor: projection.cursor } : {}),
           onMutation: async (mutation) => { if(mutation.tenantId!==connection.tenantId||mutation.provider!==connection.provider||mutation.connectionId!==connection.connectionId||(mutation.channelId!==connection.channelId&&connection.connectionId!==SHARED_DISCORD_CONNECTION_ID))throw Error("Chat correction crossed its connection boundary");return this.gateway.mutate(mutation); },
           onEnvelope: async (envelope) => { const accepted = await this.beforeIngest?.(envelope); if (accepted !== false) await this.gateway.ingest(envelope); },
-          onCursor: (cursor) => this.store.saveCursor(connection, this.owner, cursor, new Date().toISOString()),
+          // Cursor persistence is best-effort resume bookkeeping. A lost
+          // lease (config refresh, grant-expiry release racing a late
+          // gateway event, a second supervisor instance) must never throw
+          // back into a driver's socket handler: on 2026-12-22/23 that
+          // uncaught "Provider connection lease was lost" killed the
+          // chat-gateway process four times and silently dropped the
+          // guild message being processed, which is why public Discord
+          // replies died while the REST-based DM sweep kept working.
+          // Losing a cursor only costs a fresh identify on reconnect.
+          onCursor: (cursor) => { try { this.store.saveCursor(connection, this.owner, cursor, new Date().toISOString()); } catch { /* lease lost; resume cursor is optional */ } },
           onDisconnect: (failure) => {
             const active = this.active.get(key);
             if (!active) return;
