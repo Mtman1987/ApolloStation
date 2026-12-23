@@ -75,26 +75,35 @@ interface EffectDial {
 // gradient source cannot leak color into the displacement), and
 // breathing is brightness/saturation only — hue shifting is what
 // turned eyes red, so it is gone entirely.
+//
+// Dials calmed again 2026-12-23: MT's verdict on the shipped
+// settings was "image is shaky" — whole-frame displacement at
+// ±6–8px with fast gradient maps reads as the picture shaking,
+// not as living motion, especially on faces. Amplitudes are now
+// roughly half (±3px sway floor, ±5px strongest) and the map
+// speeds are cut by about a third to a half, so the loop reads
+// as a slow drift/breathing instead of a wobble. The ±8px test
+// cap from the ghosting fix still holds with room to spare.
 const EFFECT_DIALS: Record<ServerGifEffect, EffectDial> = {
-  // Gentle living-photo wobble: ±6px, slow maps.
+  // Gentle living-photo drift: ±3px, slow maps.
   sway: {
-    lo: "0x7a", hi: "0x86", xSpeed: "0.02", ySpeed: "0.015", blur: 18,
-    grade: "eq=brightness='0.015*sin(2*PI*t/3)':saturation=1.02:eval=frame",
+    lo: "0x7d", hi: "0x83", xSpeed: "0.01", ySpeed: "0.008", blur: 18,
+    grade: "eq=brightness='0.008*sin(2*PI*t/3)':saturation=1.01:eval=frame",
   },
-  // Water: the strongest dial, still capped at ±8px.
+  // Water: the strongest dial, now ±5px and slower.
   ripple: {
-    lo: "0x78", hi: "0x88", xSpeed: "0.05", ySpeed: "0.03", blur: 12,
+    lo: "0x7b", hi: "0x85", xSpeed: "0.035", ySpeed: "0.02", blur: 12,
+    grade: "eq=brightness='0.015*sin(2*PI*t/1.5)':saturation=1.02:eval=frame",
+  },
+  // Firelight: ±5px with gentle warm brightness breathing, no hue.
+  ember: {
+    lo: "0x7b", hi: "0x85", xSpeed: "0.02", ySpeed: "0.025", blur: 14,
     grade: "eq=brightness='0.02*sin(2*PI*t/1.5)':saturation=1.03:eval=frame",
   },
-  // Firelight: ±8px with warm brightness breathing, no hue.
-  ember: {
-    lo: "0x78", hi: "0x88", xSpeed: "0.03", ySpeed: "0.04", blur: 14,
-    grade: "eq=brightness='0.03*sin(2*PI*t/1.5)':saturation=1.04:eval=frame",
-  },
-  // Magic/neon: ±7px, saturation pulse instead of hue drift.
+  // Magic/neon: ±4px, saturation pulse instead of hue drift.
   sparkle: {
-    lo: "0x79", hi: "0x87", xSpeed: "0.025", ySpeed: "0.02", blur: 16,
-    grade: "eq=brightness='0.02*sin(2*PI*t/1.5)':saturation='1.03+0.04*sin(2*PI*t/1.5)':eval=frame",
+    lo: "0x7c", hi: "0x84", xSpeed: "0.015", ySpeed: "0.012", blur: 16,
+    grade: "eq=brightness='0.015*sin(2*PI*t/1.5)':saturation='1.02+0.03*sin(2*PI*t/1.5)':eval=frame",
   },
 };
 
