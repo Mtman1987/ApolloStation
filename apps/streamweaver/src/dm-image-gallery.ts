@@ -725,7 +725,7 @@ export async function recoverGalleryFromChannel(
           // backfill url/channel from history instead of skipping it.
           // A paste-restore placeholder (messageId = attachment id)
           // heals to the real message id here.
-          if (!existing.url || existing.channelId !== channelId
+          if (!cdnUrlFresh(existing.url) || existing.channelId !== channelId
               || existing.messageId !== messageId || !existing.attachmentId) {
             existing.url = url;
             existing.channelId = channelId;
@@ -1235,14 +1235,13 @@ export class DmImageGalleryWeb {
       // missing/expired URLs fetch, bounded to 4 at a time — the old
       // sequential fetch-every-item load was the rate-limit storm.
       const resolved = new Map<string, { src?: string | undefined; status: number; retryAfterMs?: number }>();
-      // Only items with NO stored URL truly need Discord to render.
-      // An expired-but-stored signed URL usually still serves from
-      // the CDN, so it renders as-is and refreshes lazily — fetching
-      // every expired item on every load was the storm. Fetches are
+      // Missing or expired stored URLs need Discord to render:
+      // expired signed CDN URLs do not reliably serve (Commander
+      // 2026-12-23, eight GIF cards broke at once). Fetches are
       // sequential (never 4-parallel into one channel bucket) and
       // capped per load; the rest heal on later visits.
       const MAX_FETCH_PER_LOAD = 4;
-      const needsFetch = items.filter((item) => !item.url
+      const needsFetch = items.filter((item) => !cdnUrlFresh(item.url, nowMs)
         && nowMs >= (this.fetchFailures.get(item.messageId) ?? 0))
         .slice(0, MAX_FETCH_PER_LOAD);
       for (const item of needsFetch) {
