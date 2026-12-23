@@ -1240,7 +1240,7 @@ export class DmImageGalleryWeb {
       // 2026-12-23, eight GIF cards broke at once). Fetches are
       // sequential (never 4-parallel into one channel bucket) and
       // capped per load; the rest heal on later visits.
-      const MAX_FETCH_PER_LOAD = 4;
+      const MAX_FETCH_PER_LOAD = 8;
       const needsFetch = items.filter((item) => !cdnUrlFresh(item.url, nowMs)
         && nowMs >= (this.fetchFailures.get(item.messageId) ?? 0))
         .slice(0, MAX_FETCH_PER_LOAD);
