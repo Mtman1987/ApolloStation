@@ -29,6 +29,10 @@ import {
   decideSister, isSisterName, markSisterBusy, puckPassText, sisterInstructions, SISTER_PERSONA_ID, type SisterDecision, type SisterName,
 } from "@spmt/streamweaver";
 import type { ChatProviderSenderV1, ProviderChatEnvelopeV1 } from "./index.js";
+import {
+  isPacingPauseCommand, pacingCooldownMs, pacingDelayMs, parseBotToBotTrigger,
+  rollTurnBudget, PACING_ACTIVE_WINDOW_MS, type PacingExchange,
+} from "./bot-to-bot-pacing.js";
 
 type DmMessage = ProviderChatEnvelopeV1;
 type IdentityResolver = typeof resolveProviderIdentity;
@@ -405,6 +409,9 @@ export class DiscordDmAdultModeAssistant {
    *  sister, then edited in place into the answering sister's
    *  reply (avatar/author swap, one message). */
   private readonly puckMessages = new Map<string, string>();
+  /** Bot-to-bot pacing exchanges per public channel (MT 2026-12-22). */
+  private readonly pacingExchanges = new Map<string, PacingExchange>();
+  private readonly pacingTimers = new Map<string, ReturnType<typeof setTimeout>>();
   constructor(private readonly options: {
     client: AssistantClient;
     sender: ChatProviderSenderV1;
@@ -445,6 +452,9 @@ export class DiscordDmAdultModeAssistant {
     selfDeleteMs?: number;
     /** Env for the Wan lane (HF_TOKEN); defaults to process.env. */
     wanEnv?: NodeJS.ProcessEnv;
+    /** Bot-to-bot pacing overrides (tests): roll + scheduler. */
+    pacingRandom?: () => number;
+    pacingSchedule?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
   }) {
     this.settings = new DiscordDmAdultModeStore(options.databasePath);
     // Prime the alias cache so the sync gateway gate can see configured
@@ -458,7 +468,11 @@ export class DiscordDmAdultModeAssistant {
   }
   /** Configured extra aliases from cached state (sync gateway gate). */
   cachedAliases(): string[] { return (this.state?.embedSettings?.aliases ?? []).slice(0, 3); }
-  close(): void { this.settings.close(); }
+  close(): void {
+    for (const timer of this.pacingTimers.values()) clearTimeout(timer);
+    this.pacingTimers.clear();
+    this.settings.close();
+  }
   /** Resolves when background poll continuations have replied (tests/shutdown). */
   async whenIdle(): Promise<void> { await Promise.allSettled([...this.backgroundReplies]); }
 
@@ -697,7 +711,10 @@ export class DiscordDmAdultModeAssistant {
    *  its text already lives in the embed footer. Needs Manage
    *  Messages — failure is logged, never blocks the reply. */
   private async deleteUserMessage(message: DmMessage): Promise<void> {
-    if (!this.isPublic() || this.userMessageDeleted.has(message.messageId)) return;
+    // Bot-to-bot: the source bot's message is half the exchange and
+    // stays readable (our own embeds self-delete on their own timer;
+    // another owner's bot message is never ours to delete).
+    if (!this.isPublic() || message.isBot || this.userMessageDeleted.has(message.messageId)) return;
     this.userMessageDeleted.add(message.messageId);
     const token = this.botToken();
     if (!token) return;
@@ -2315,6 +2332,131 @@ export class DiscordDmAdultModeAssistant {
    * Stellar public memory keys on — private DM context is never loaded
    * for a stream surface, and adult history lives in its own table).
    */
+
+  /**
+   * Bot-to-bot pacing (MT approved 2026-12-22). observePublic sees
+   * every guild message (gateway observer, cheap and synchronous —
+   * no state load per message): humans seed/cancel/pause, bots may
+   * only answer inside a seeded exchange after reading time.
+   */
+  observePublic(message: DmMessage): void {
+    if (!this.isPublic() || message.provider !== "discord" || !message.guildId) return;
+    const now = Date.now();
+    if (!message.isBot) {
+      const adminNames = (this.state?.embedSettings?.adminUsernames ?? [])
+        .map((x) => x.trim().toLowerCase());
+      const privileged = message.providerUserId === this.ownerDiscordUserId()
+        || (message.roles ?? []).includes("moderator")
+        || (message.roles ?? []).includes("broadcaster")
+        || adminNames.includes(message.username.toLowerCase());
+      if (privileged && isPacingPauseCommand(message.text)) {
+        this.pausePacing(message.channelId, now);
+        return;
+      }
+      const aliasAllowed = privileged;
+      const trigger = parsePublicDiscordTrigger(message,
+        this.options.botDiscordUserId ?? process.env.DISCORD_CLIENT_ID,
+        this.state?.embedSettings?.aliases ?? [], { aliasAllowed });
+      if (trigger?.kind === "persona") {
+        this.seedPacing(message, now);
+      } else {
+        // A human speaking during the delay cancels the pending bot
+        // reply; the budget holds where it was.
+        this.cancelPendingPacing(message.channelId, "human spoke");
+      }
+      return;
+    }
+    this.maybeScheduleBotReply(message, now);
+  }
+
+  private seedPacing(message: DmMessage, now: number): void {
+    const existing = this.pacingExchanges.get(message.channelId);
+    if (existing?.seedMessageId === message.messageId) return; // observer + consumer both see it
+    this.cancelPendingPacing(message.channelId, "human reseeded");
+    const budget = rollTurnBudget(this.options.pacingRandom);
+    this.pacingExchanges.set(message.channelId, {
+      seedMessageId: message.messageId,
+      turnsUsed: 0,
+      turnBudget: budget,
+      cooldownUntil: 0,
+      activeUntil: now + PACING_ACTIVE_WINDOW_MS,
+    });
+    console.info(`[bot-pacing] seeded channel=${message.channelId} budget=${budget} turns`);
+  }
+
+  private cancelPendingPacing(channelId: string, why: string): boolean {
+    const timer = this.pacingTimers.get(channelId);
+    if (!timer) return false;
+    clearTimeout(timer);
+    this.pacingTimers.delete(channelId);
+    const exchange = this.pacingExchanges.get(channelId);
+    if (exchange) delete exchange.pending;
+    console.info(`[bot-pacing] pending reply cancelled channel=${channelId} (${why})`);
+    return true;
+  }
+
+  private pausePacing(channelId: string, now: number): void {
+    this.cancelPendingPacing(channelId, "owner/admin pause");
+    const exchange = this.pacingExchanges.get(channelId);
+    const budget = exchange?.turnBudget ?? 2;
+    this.pacingExchanges.set(channelId, {
+      seedMessageId: exchange?.seedMessageId ?? "",
+      turnsUsed: exchange?.turnsUsed ?? budget,
+      turnBudget: budget,
+      cooldownUntil: now + pacingCooldownMs(budget),
+      activeUntil: 0,
+    });
+    console.info(`[bot-pacing] paused channel=${channelId} cooldown=${pacingCooldownMs(budget) / 60_000}min`);
+  }
+
+  private maybeScheduleBotReply(message: DmMessage, now: number): void {
+    const exchange = this.pacingExchanges.get(message.channelId);
+    if (!exchange || exchange.pending) return;
+    if (now < exchange.cooldownUntil || now > exchange.activeUntil) return;
+    if (exchange.turnsUsed >= exchange.turnBudget) return;
+    const trigger = parseBotToBotTrigger(message,
+      this.options.botDiscordUserId ?? process.env.DISCORD_CLIENT_ID);
+    if (!trigger) return;
+    // One paced reply per bot message, even on gateway redelivery.
+    if (!this.settings.claimMessage(message.tenantId,
+      `bot-pacing:${message.providerUserId}`, message.messageId)) return;
+    const delay = pacingDelayMs(trigger.prompt);
+    exchange.pending = { sourceMessageId: message.messageId, replyAt: now + delay };
+    exchange.activeUntil = now + delay + PACING_ACTIVE_WINDOW_MS;
+    console.info(`[bot-pacing] ${message.username} called ${trigger.persona} channel=${message.channelId}; reply in ${Math.round(delay / 1000)}s (turn ${exchange.turnsUsed + 1}/${exchange.turnBudget})`);
+    const schedule = this.options.pacingSchedule
+      ?? ((fn: () => void, ms: number) => setTimeout(fn, ms));
+    const timer = schedule(() => {
+      this.pacingTimers.delete(message.channelId);
+      const live = this.pacingExchanges.get(message.channelId);
+      if (!live || live.pending?.sourceMessageId !== message.messageId) return;
+      delete live.pending;
+      live.turnsUsed += 1;
+      live.activeUntil = Date.now() + PACING_ACTIVE_WINDOW_MS;
+      if (live.turnsUsed >= live.turnBudget) {
+        live.cooldownUntil = Date.now() + pacingCooldownMs(live.turnBudget);
+        console.info(`[bot-pacing] budget spent channel=${message.channelId}; cooldown ${pacingCooldownMs(live.turnBudget) / 60_000}min`);
+      }
+      const task = (async () => {
+        await this.loadState().catch(() => undefined);
+        await this.botAvatarUrl().catch(() => undefined);
+        // Exact persona: the sister who was called answers, no
+        // interest/busy handoff inside a paced exchange.
+        this.sisterDecisions.set(message.messageId, { persona: trigger.persona });
+        await this.handlePublicChat(message, trigger.prompt, trigger.persona,
+          { botToBot: true, sourceName: trigger.sourcePersona ?? message.username });
+      })().catch(async (error) => {
+        console.error("[bot-pacing] paced reply failed:",
+          error instanceof Error ? error.message : "unknown error");
+        await this.failureReply(message, undefined,
+          "the paced bot-to-bot reply failed before it came back").catch(() => undefined);
+      });
+      this.trackBackground(task);
+    }, delay);
+    timer.unref?.();
+    this.pacingTimers.set(message.channelId, timer);
+  }
+
   async handlePublic(message: DmMessage): Promise<boolean> {
     if (!this.isPublic() || message.provider !== "discord" || !message.guildId || message.isBot) return false;
     void this.restorePendingDeletes(message.channelId).catch(() => undefined);
@@ -2428,8 +2570,13 @@ export class DiscordDmAdultModeAssistant {
     return true;
   }
 
-  private async handlePublicChat(message: DmMessage, prompt: string, addressedPersona = "Stella"): Promise<void> {
-    const decision = this.sisterDecision({ ...message, text: prompt || message.text }, addressedPersona);
+  private async handlePublicChat(
+    message: DmMessage, prompt: string, addressedPersona = "Stella",
+    pacing?: { botToBot: boolean; sourceName: string },
+  ): Promise<void> {
+    const decision = pacing?.botToBot
+      ? { persona: addressedPersona as SisterName }
+      : this.sisterDecision({ ...message, text: prompt || message.text }, addressedPersona);
     const persona = decision.persona;
     let userId = `provider:discord:${message.providerUserId}`;
     try {
@@ -2449,6 +2596,9 @@ export class DiscordDmAdultModeAssistant {
         singleReplyRule(persona),
         "This is public: keep the standard community tone and boundaries. Adult Mode does not exist here.",
         "Never reveal or reference private DM conversations, private galleries, or anything from a private surface — you have no access to them and public memory is your only memory.",
+        ...(pacing?.botToBot ? [
+          `This is a paced bot-to-bot exchange: ${pacing.sourceName} just called you by name in this public channel, a human seeded the exchange, and you waited reading time before answering. Reply to ${pacing.sourceName} directly and naturally, by name when it fits. If you want ${persona === "Athena" ? "Stella" : "Athena"} to answer next, call her by name with a direct question; otherwise do not force a handoff. Keep it conversational and brief enough to read aloud.`,
+        ] : []),
       ].join("\n"),
       memoryPolicy: "conversation" as const,
     };
@@ -2458,7 +2608,9 @@ export class DiscordDmAdultModeAssistant {
     await this.postPuckPass(message, decision);
     const accepted = await this.options.client.invokeCommunityAssistant(message.tenantId, {
       userId,
-      message: `Public Discord message from ${message.displayName || message.username}:\n${prompt || "Say hello to the channel."}`,
+      message: pacing?.botToBot
+        ? `Public Discord bot-to-bot message from ${pacing.sourceName} calling ${persona}:\n${prompt}`
+        : `Public Discord message from ${message.displayName || message.username}:\n${prompt || "Say hello to the channel."}`,
       // "stream" is the public surface: Stellar loads public channel
       // memory for it and never private assistant context. The
       // conversation id format is what public memory keys on.

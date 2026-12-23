@@ -275,6 +275,30 @@ export class SupervisedChatGatewayService {
       const aliasAllowedFor = (message: { actor: { providerUserId: string; roles: string[] } }) =>
         message.actor.providerUserId === (process.env.DEV_STORE_DISCORD_USER_ID || "767875979561009173")
         || message.actor.roles.includes("moderator");
+      // Bot-to-bot pacing observer (MT 2026-12-22): sees every guild
+      // message cheaply — humans seed/cancel/pause, bot messages may
+      // only answer inside a seeded exchange after reading time.
+      // The consumer below still owns human triggers; bots never
+      // reach commands through either path.
+      observers.push({
+        id: "discord.bot-pacing",
+        observe: (message) => {
+          if (egressMode !== "provider" || message.provider !== "discord" || !message.guildId) return;
+          publicAssistant.observePublic({
+            schemaVersion: 1, tenantId: message.tenantId, provider: "discord",
+            connectionId: message.connectionId, channelId: message.channelId,
+            guildId: message.guildId,
+            messageId: message.messageId, text: message.text,
+            ...(message.rich ? { rich: message.rich } : {}),
+            occurredAt: message.occurredAt,
+            providerUserId: message.actor.providerUserId,
+            username: message.actor.username,
+            ...(message.actor.displayName ? { displayName: message.actor.displayName } : {}),
+            isBot: message.actor.isBot, roles: message.actor.roles, mentions: message.mentions,
+            ...(message.replyTo ? { replyTo: message.replyTo } : {}),
+          });
+        },
+      });
       consumers.push({
         id: "discord.public-embed",
         accepts: (message) => egressMode === "provider" && message.provider === "discord"
