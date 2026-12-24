@@ -1,0 +1,45 @@
+name: Turso line-pass (read-only)
+
+# Read-only line-level pass for the Turso bridge inventory. The script
+# reads each manifest-listed file in full and writes one combined digest
+# (path, byte count, line count, SHA-256, full contents) that is uploaded
+# as a workflow artifact. It writes nothing to the repository and nothing
+# to Turso. Dispatch manually; there are no other triggers and no inputs.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: turso-line-pass
+  cancel-in-progress: false
+
+jobs:
+  line-pass:
+    name: Read-only Turso line-pass (full-file digest)
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Syntax-check the line-pass script
+        run: node --check scripts/turso-line-pass.mjs
+      - name: Run read-only line-pass
+        run: node scripts/turso-line-pass.mjs
+      - name: Upload line-pass digest artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: turso-line-pass-digest
+          path: turso-line-pass-digest.md
+          if-no-files-found: warn
+          retention-days: 30
