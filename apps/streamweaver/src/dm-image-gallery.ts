@@ -1241,9 +1241,23 @@ export class DmImageGalleryWeb {
       // sequential (never 4-parallel into one channel bucket) and
       // capped per load; the rest heal on later visits.
       const MAX_FETCH_PER_LOAD = 8;
-      const needsFetch = items.filter((item) => !cdnUrlFresh(item.url, nowMs)
-        && nowMs >= (this.fetchFailures.get(item.messageId) ?? 0))
-        .slice(0, MAX_FETCH_PER_LOAD);
+      const fetchCandidates = items.filter((item) =>
+        !cdnUrlFresh(item.url, nowMs)
+        && nowMs >= (this.fetchFailures.get(item.messageId) ?? 0));
+      // The shown GIF fetches first: it is the one rendered on every
+      // reply, so it heals before newer archive cards.
+      const needsFetch = [
+        ...fetchCandidates.filter((item) =>
+          item.kind === "gif" && item.messageId === viewState.gifMessageId),
+        ...fetchCandidates.filter((item) =>
+          !(item.kind === "gif" && item.messageId === viewState.gifMessageId)),
+      ].slice(0, MAX_FETCH_PER_LOAD);
+      // Candidates past the cap are deferred, not broken: they render
+      // an honest placeholder below and heal on a later visit.
+      const fetchedIds = new Set(needsFetch.map((item) => item.messageId));
+      const deferred = new Set(fetchCandidates
+        .filter((item) => !fetchedIds.has(item.messageId))
+        .map((item) => item.messageId));
       for (const item of needsFetch) {
         if (!botToken) { resolved.set(item.messageId, { src: item.url, status: 0 }); continue; }
         let result = await fetchAttachmentUrlResult(
@@ -1274,14 +1288,22 @@ export class DmImageGalleryWeb {
           urlsRefreshed = true;
         }
         resolved.set(item.messageId, {
-          src: result.url ?? (result.status === 404 ? undefined : item.url),
-          status: result.status,
+          // No fresh URL obtained: placeholder, never the dead stored
+          // URL as a broken <img>. A 200 with no attachment URL means
+          // the message exists but the attachment is gone, so it reads
+          // as deleted (404), not rate-limited.
+          src: result.url ?? (cdnUrlFresh(item.url, nowMs) ? item.url : undefined),
+          status: result.url ? 200
+            : result.status === 200 ? 404 : result.status,
           ...(result.retryAfterMs ? { retryAfterMs: result.retryAfterMs } : {}),
         });
       }
       for (const item of items) {
         const { src, status: fetchStatus, retryAfterMs } = resolved.get(item.messageId)
-          ?? { src: item.url, status: item.url ? 200 : 429, retryAfterMs: undefined };
+          ?? (cdnUrlFresh(item.url, nowMs)
+            ? { src: item.url, status: 200, retryAfterMs: undefined }
+            : { src: undefined, status: 429, retryAfterMs: undefined });
+        const isDeferred = deferred.has(item.messageId);
         const isShown = item.kind === "gif" && viewState.gifMessageId === item.messageId && viewState.gifEnabled;
         const caption = item.kind === "gif"
           ? (isShown ? "🎞️ Shown special GIF" : "Archived GIF")
@@ -1293,7 +1315,9 @@ export class DmImageGalleryWeb {
         // No silent skips, and honest about WHY: 404 = deleted in
         // Discord (delete the card); anything else = Discord busy /
         // rate-limited (refresh in a bit, the item is still saved).
-        const media = !src
+        const media = isDeferred && !src
+          ? `<div class="missing">⏳ This ${item.kind} is saved — its link expired and refreshes on the next visit.</div>`
+          : !src
           ? fetchStatus === 404
             ? `<div class="missing">⚠️ This ${item.kind} was deleted from Discord — delete this card to clear it.</div>`
             : `<div class="missing">⏳ Discord is rate-limiting this channel right now — this ${item.kind} is saved${retryAfterMs ? `, retry in ~${Math.max(1, Math.ceil(retryAfterMs / 1000))}s` : ", refresh in a minute"}. No paste needed; it heals itself.</div>`
@@ -1303,7 +1327,7 @@ export class DmImageGalleryWeb {
         // Paste fallback on broken cards: 📋 + text field accepting a
         // Discord CDN URL or message ID to restore this item (and,
         // for GIFs, optionally re-select it as shown).
-        const pasteForm = !src
+        const pasteForm = !src && !isDeferred
           ? `<form method="post" action="${galleryPath}?k=${encodeURIComponent(token)}"><input type="hidden" name="action" value="restore"><input type="hidden" name="msg" value="${esc(item.messageId)}"><input type="text" name="paste" placeholder="📋 Paste CDN URL / message link / ID" style="width:100%;box-sizing:border-box;margin:6px 0;padding:10px;border-radius:10px;border:1px solid #475569;background:#0f172a;color:#fff">${item.kind === "gif" ? `<label style="display:block;margin:4px 0"><input type="checkbox" name="set" value="1" checked> Set as shown GIF</label>` : ""}<button type="submit">📋 Restore</button></form>`
           : "";
         cards.push(`<figure>${media}<figcaption>${caption}${item.provider ? ` · ${esc(item.provider)}` : ""}</figcaption>${setForm}${deleteForm}${pasteForm}</figure>`);
