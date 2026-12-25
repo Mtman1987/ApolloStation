@@ -153,7 +153,28 @@ export function createBulletinServer({ statePath = process.env.APOLLO_BULLETIN_S
         processed += 1;
         break; // One bounded task per Hostless cron tick.
       }
-    } finally { busy = false; if (source === "hostless-cron") { log("hostless-cron-tick-completed", null, String(processed)); await save(); } }
+    } catch (error) {
+      if (source === "hostless-cron") {
+        log("hostless-cron-tick-failed", null, String(error?.message || error).slice(0, 300));
+        try { await save(); } catch (persistError) { console.error("[apollo-bulletin] Could not persist cron failure:", String(persistError?.message || persistError)); }
+      }
+      throw error;
+    } finally {
+      busy = false;
+    }
+    if (source === "hostless-cron") {
+      const completionEvent = { at: now(), event: "hostless-cron-tick-completed", taskId: null, detail: String(processed) };
+      state.activity.push(completionEvent);
+      state.activity = state.activity.slice(-300);
+      try {
+        await save();
+      } catch (error) {
+        state.activity = state.activity.filter(item => item !== completionEvent);
+        log("hostless-cron-tick-failed", null, "Completion evidence could not be persisted: " + String(error?.message || error).slice(0, 250));
+        try { await save(); } catch (persistError) { console.error("[apollo-bulletin] Could not persist cron completion failure:", String(persistError?.message || persistError)); }
+        throw error;
+      }
+    }
     return { processed, busy: false };
   }
   const server = createServer(async (req, res) => {
@@ -232,7 +253,7 @@ export function createBulletinServer({ statePath = process.env.APOLLO_BULLETIN_S
       if (req.method === "GET" && url.pathname === "/api/browser/view") return send(200, '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;background:#212121;color:#eee;font:15px system-ui}.top{padding:13px;border-bottom:1px solid #444}.wrap{max-width:720px;margin:auto;padding:18px 14px 85px}.msg{padding:13px;border-radius:12px;margin:12px 0;white-space:pre-wrap;line-height:1.5}.user{background:#303030;margin-left:12%}.assistant{background:#292929;margin-right:12%}.bar{position:fixed;bottom:0;left:0;right:0;padding:12px;background:#212121}.form{max-width:720px;margin:auto;display:flex;gap:8px;background:#303030;padding:8px;border-radius:16px}textarea{flex:1;min-height:42px;resize:vertical;background:transparent;color:white;border:0;font:inherit}button{border:0;border-radius:12px;padding:0 16px}</style><div class="top">ChatGPT <b style="color:#8ee6b6">· SIMULATION</b></div><main class="wrap" id="messages"><div class="msg assistant">Hello! This is Apollo’s simulated ChatGPT browser. Send a message to test the flow. Nothing leaves Apollo.</div></main><div class="bar"><form class="form" id="send"><textarea id="prompt" placeholder="Message ChatGPT (simulated)"></textarea><button>Send</button></form></div><script>const box=document.querySelector("#messages"),input=document.querySelector("#prompt");function add(role,text){const d=document.createElement("div");d.className="msg "+role;d.textContent=text;box.append(d)}document.querySelector("#send").onsubmit=async e=>{e.preventDefault();const prompt=input.value.trim();if(!prompt)return;input.value="";add("user",prompt);const r=await fetch("/bulletin/api/browser/send",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({prompt})});const d=await r.json();add("assistant",d.reply||d.error||"No reply")};</script>', "text/html; charset=utf-8");
       if (req.method === "POST" && url.pathname === "/api/browser/send") { const input=await body(); if(typeof input.prompt!=="string"||!input.prompt.trim()) return send(400,{error:"Enter a message first"}); const prompt=input.prompt.trim().slice(0,4000); const id="browser-"+randomUUID(); const reply="SIMULATED CHATGPT REPLY: Apollo received your message in the browser proof of concept: "+prompt.slice(0,1000); state.browserMessages.push({id,at:now(),prompt,reply}); state.browserMessages=state.browserMessages.slice(-100); log("browser-message-sent",id,prompt.slice(0,240)); log("browser-simulated-reply",id,reply.slice(0,240)); await save(); return send(200,{id,reply,simulated:true}); }
       if (req.method === "GET" && url.pathname === "/api/browser/log") return send(200,{activity:state.activity.slice(-100).reverse()});
-      if (req.method === "GET" && url.pathname === "/health/ready") { const browserRequired = process.env.APOLLO_BULLETIN_ENABLE_BROWSER === "1"; const persistenceRequired = process.env.APOLLO_BULLETIN_REQUIRE_TURSO === "1"; const ownerActorConfigured = Boolean(process.env.APOLLO_BULLETIN_OWNER_ACTOR_ID?.trim()); const readiness = readinessStatus({ browserRequired, browserStarted: Boolean(browserWorker), persistenceRequired, persistenceAvailable: Boolean(persistence), persistenceDegraded }); return send(readiness.statusCode, { ready: readiness.ready, browser: browserWorker ? "chromium-ready" : "browser-not-started", browserRequired, persistence: persistence ? "turso" : "local-fallback", persistenceRequired, persistenceDegraded, ownerActorConfigured }); }
+      if (req.method === "GET" && url.pathname === "/health/ready") { const browserRequired = process.env.APOLLO_BULLETIN_ENABLE_BROWSER === "1"; const persistenceRequired = process.env.APOLLO_BULLETIN_REQUIRE_TURSO === "1"; const cronRequired = process.env.APOLLO_BULLETIN_USE_HOSTLESS_CRON === "1"; const cronCredentialConfigured = Boolean(process.env.APOLLO_BULLETIN_CRON_TOKEN?.trim()); const lastCronSuccessAt = [...state.activity].reverse().find(item => item.event === "hostless-cron-tick-completed")?.at ?? null; const ownerActorConfigured = Boolean(process.env.APOLLO_BULLETIN_OWNER_ACTOR_ID?.trim()); const readiness = readinessStatus({ browserRequired, browserStarted: Boolean(browserWorker), persistenceRequired, persistenceAvailable: Boolean(persistence), persistenceDegraded, cronRequired, cronCredentialConfigured, lastCronSuccessAt }); return send(readiness.statusCode, { ready: readiness.ready, browser: browserWorker ? "chromium-ready" : "browser-not-started", browserRequired, persistence: persistence ? "turso" : "local-fallback", persistenceRequired, persistenceDegraded, cronRequired, cronCredentialConfigured, lastCronSuccessAt, ownerActorConfigured }); }
       send(404,{error:"not_found"});
     } catch (error) { send(error.statusCode || 500,{error:error.message || String(error)}); }
   });
