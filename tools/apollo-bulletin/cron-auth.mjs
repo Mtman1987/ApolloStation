@@ -1,6 +1,7 @@
 export function resolveCronToken(env = process.env) {
-  return env.APOLLO_BULLETIN_CRON_TOKEN ||
-    env.APOLLO_BROWSER_CONTROL_PASSWORD ||
-    env.APOLLO_PREVIEW_PASSWORD ||
-    "";
+  // Cron is a machine-to-machine boundary. Never reuse an interactive browser
+  // or preview password as a scheduler credential.
+  return typeof env.APOLLO_BULLETIN_CRON_TOKEN === "string"
+    ? env.APOLLO_BULLETIN_CRON_TOKEN.trim()
+    : "";
 }
