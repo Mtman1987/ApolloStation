@@ -4,7 +4,7 @@ name: ApolloStation fast folder deploy (prebuilt)
 # Hostless as a source upload, so Hostless skips npm ci + tsc entirely.
 # The archive carries a hostless.yaml whose build command is a no-op.
 # Requires HOSTLESS_NODE1_TOKEN / HOSTLESS_NODE2_TOKEN Actions secrets
-# (API keys with deployments:write, one per Hostless account/project).
+# (API keys with deployments:read + deployments:write, one per Hostless account/project).
 
 on:
   workflow_dispatch:
@@ -142,19 +142,69 @@ jobs:
             echo "::error::HOSTLESS_TOKEN secret for ${{ matrix.node }} is not set"
             exit 1
           fi
-          curl --fail-with-body -sS \
+          upload_response=$(curl --fail-with-body -sS \
             -H "Authorization: Bearer $HOSTLESS_TOKEN" \
             -F source=@/tmp/deploy.tar.gz \
-            https://api.hostless.cloud/v1/apps/${{ matrix.app }}/deployments/source
-          echo
+            https://api.hostless.cloud/v1/apps/${{ matrix.app }}/deployments/source)
+          echo "$upload_response"
+          deployment_id=$(printf '%s' "$upload_response" | node -e 'let data="";process.stdin.on("data",chunk=>data+=chunk).on("end",()=>{try{const value=JSON.parse(data);const id=value.deployment?.id;if(!id)process.exit(2);process.stdout.write(id)}catch{process.exit(2)}})')
+          if [ -z "$deployment_id" ]; then
+            echo "::error::Hostless upload response did not include a deployment ID"
+            exit 1
+          fi
+          echo "deployment_id=$deployment_id" >> "$GITHUB_ENV"
       - name: Verify live
         if: inputs.node == 'both' || inputs.node == matrix.node
+        env:
+          HOSTLESS_TOKEN: ${{ matrix.node == 'node1' && secrets.HOSTLESS_NODE1_TOKEN || secrets.HOSTLESS_NODE2_TOKEN }}
         run: |
-          for i in $(seq 1 45); do
-            code=$(curl -s -m 15 -o /dev/null -w '%{http_code}' -H 'User-Agent: Mozilla/5.0' https://${{ matrix.app }}.hostless.app/health/ready || true)
-            echo "try $i: $code"
-            [ "$code" = "200" ] && exit 0
+          if [ -z "$HOSTLESS_TOKEN" ] || [ -z "$deployment_id" ]; then
+            echo "::error::Missing Hostless deployment verification inputs"
+            exit 1
+          fi
+          deployment_status=""
+          for i in $(seq 1 30); do
+            status_response=$(curl --fail-with-body -sS --connect-timeout 5 --max-time 10 --retry 3 --retry-delay 2 --retry-max-time 15 \
+              -H "Authorization: Bearer $HOSTLESS_TOKEN" \
+              "https://api.hostless.cloud/v1/apps/${{ matrix.app }}/deployments/$deployment_id")
+            deployment_status=$(printf '%s' "$status_response" | node -e 'let data="";process.stdin.on("data",chunk=>data+=chunk).on("end",()=>{try{const value=JSON.parse(data);process.stdout.write(value.deployment?.status || value.status || "")}catch{process.exit(2)}})')
+            echo "deployment $deployment_id status: $deployment_status"
+            if [ "$deployment_status" = "DEPLOYMENT_SUCCESSFUL" ]; then break; fi
+            case "$deployment_status" in
+              DEPLOYMENT_FAILED|DEPLOYMENT_CANCELLED|DEPLOYMENT_SUPERSEDED|DEPLOYMENT_ERROR|DEPLOYMENT_TIMED_OUT|BUILD_FAILED|BUILD_ERROR|BUILD_CANCELLED|BUILD_TIMED_OUT|VALIDATE_HOSTLESS_FILE_FAILED)
+                echo "::error::Hostless deployment ended in $deployment_status"
+                exit 1
+                ;;
+            esac
             sleep 20
           done
-          echo "::error::health not 200 after folder deploy; check Hostless deployment status"
-          exit 1
+          if [ "$deployment_status" != "DEPLOYMENT_SUCCESSFUL" ]; then
+            echo "::error::Hostless deployment $deployment_id did not reach DEPLOYMENT_SUCCESSFUL within 10 minutes"
+            exit 1
+          fi
+          root_code=""
+          bulletin_code="200"
+          for i in $(seq 1 30); do
+            root_code=$(curl -sS -m 15 -o /tmp/root-health.json -w '%{http_code}' -H 'User-Agent: Mozilla/5.0' https://${{ matrix.app }}.hostless.app/health/ready || true)
+            if [ "${{ matrix.node }}" = "node1" ]; then
+              bulletin_code=$(curl -sS -m 15 -o /tmp/bulletin-health.json -w '%{http_code}' -H 'User-Agent: Mozilla/5.0' https://${{ matrix.app }}.hostless.app/bulletin/health/ready || true)
+            fi
+            echo "live probe $i: root=$root_code bulletin=$bulletin_code"
+            [ "$root_code" = "200" ] && [ "$bulletin_code" = "200" ] && break
+            sleep 10
+          done
+          if [ "$root_code" != "200" ] || [ "$bulletin_code" != "200" ]; then
+            echo "::error::Root or Bulletin readiness failed after deployment $deployment_id"
+            cat /tmp/root-health.json 2>/dev/null || true
+            cat /tmp/bulletin-health.json 2>/dev/null || true
+            exit 1
+          fi
+          if [ "${{ matrix.node }}" = "node1" ]; then
+            tasks_code=$(curl -sS -m 15 -o /dev/null -w '%{http_code}' https://${{ matrix.app }}.hostless.app/bulletin/api/tasks || true)
+            browser_code=$(curl -sS -m 15 -o /dev/null -w '%{http_code}' https://${{ matrix.app }}.hostless.app/bulletin/api/browser/status || true)
+            cron_code=$(curl -sS -m 15 -o /dev/null -w '%{http_code}' -X POST https://${{ matrix.app }}.hostless.app/bulletin/api/cron/tick || true)
+            echo "unauthenticated Bulletin probes: tasks=$tasks_code browser=$browser_code cron=$cron_code"
+            case "$tasks_code" in 401|403) ;; *) echo "::error::Bulletin task API did not reject unauthenticated access"; exit 1 ;; esac
+            case "$browser_code" in 401|403) ;; *) echo "::error::Bulletin browser API did not reject unauthenticated access"; exit 1 ;; esac
+            case "$cron_code" in 401|503) ;; *) echo "::error::Bulletin cron endpoint did not reject unauthenticated access"; exit 1 ;; esac
+          fi

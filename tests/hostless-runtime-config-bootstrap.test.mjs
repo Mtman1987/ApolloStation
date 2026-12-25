@@ -197,6 +197,10 @@ test("Hostless recovery release keeps bounded polling, parallelizes independent 
   assert.ok(folder.includes("workflow_call:"));
   assert.ok(folder.includes("group: apollo-hostless-folder-deploy"));
   assert.ok(folder.includes("fail-fast: false"));
+  assert.ok(folder.includes("deployments:read + deployments:write"));
+  assert.ok(folder.includes("--connect-timeout 5 --max-time 10 --retry 3"));
+  assert.ok(folder.includes("DEPLOYMENT_SUPERSEDED|DEPLOYMENT_ERROR"));
+  assert.ok(folder.includes("BUILD_FAILED|BUILD_ERROR|BUILD_CANCELLED|BUILD_TIMED_OUT|VALIDATE_HOSTLESS_FILE_FAILED"));
   assert.ok(diagnostics.includes("apollo-recovery-start"));
   assert.ok(diagnostics.includes("/v1/auth/linked-provider-recovery/start?provider=$provider"));
   assert.ok(diagnostics.includes("callbackHost="));
