@@ -300,7 +300,7 @@ export function assertSpmtSuiteActionJobInputV1(value: unknown): SpmtSuiteAction
 function suiteAction<const I extends string>(id: I, risk: SpmtSuiteActionRiskV1, minimumRole: SpmtSuiteActionActorRoleV1) { return { id, risk, minimumRole }; }
 function suiteRoleLevel(role: SpmtSuiteActionActorRoleV1) { return { guest: 0, member: 1, moderator: 2, admin: 3, owner: 4 }[role]; }
 
-export const PROVIDER_GRANT_PROVIDERS = ["discord", "twitch", "kick", "xbox", "github", "livekit", "youtube"] as const;
+export const PROVIDER_GRANT_PROVIDERS = ["discord", "twitch", "kick", "xbox", "github", "livekit", "youtube", "restream"] as const;
 export type ProviderGrantProviderV1 = (typeof PROVIDER_GRANT_PROVIDERS)[number];
 
 export interface ProviderGrantRequestV1 {

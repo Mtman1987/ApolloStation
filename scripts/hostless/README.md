@@ -5,12 +5,13 @@
 
 ## 1. Active topology
 
-Only two production node keys are supported:
+Three production node keys are supported:
 
 - node1 — SPMT authority and SpaceMountain integrated web host/workspace.
 - node2 — Chat Gateway with co-located StreamWeaver and Nebula provider-runtime chain.
+- node3 — the Lounge keeper's own node (MT, 2026-12-26): restream-control only, on the third Hostless account, so Node 1/Node 2 redeploys never restart the keeper's browser. The keeper fetches its Restream login from SPMT at start (keeper-bootstrap.js); until that fetch is provisioned the node runs the browser-free watchdog monitor.
 
-The ensure-node-app script explicitly rejects unknown node keys. The retired Node 3 app-creation workflow, bootstrap script and package command were removed.
+The ensure-node-app script explicitly rejects unknown node keys. Node 3's app-creation path (ensure entry, start-node3 bootstrap and package command) was restored in 2026-12; an account with no project yet gets one created with its node token.
 
 The canonical release workflow is .github/workflows/hostless-three-node-deploy.yml. Its filename is historical; its matrix currently deploys Node 1 and Node 2. It owns validation gates, deployment ordering, secret synchronization and release evidence. These scripts do not provide a separate deployment path.
 
