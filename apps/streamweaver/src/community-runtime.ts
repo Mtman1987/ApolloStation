@@ -20,6 +20,7 @@ export class StreamWeaverCommunityRuntime {
     }
     if(invocation.canonicalTrigger==="!time")return new Date().toISOString();
     if(invocation.canonicalTrigger==="!stats")return this.watchtime(invocation);
+    if(invocation.canonicalTrigger==="!leader"){const settings=this.economy.getSettings(invocation.tenantId);if(!settings?.currencyConfigured)return "The StreamWeaver owner must choose a custom currency name before economy commands are enabled.";const entries=this.economy.listLeaderboard(invocation.tenantId,10);return entries.length?`🏆 ${settings.currencyName}: ${entries.map(entry=>`${entry.rank}. ${entry.userId} — ${entry.balance}`).join(" | ")}`:`🏆 ${settings.currencyName} leaderboard is empty.`;}
     return undefined;
   }
   async checkin(input:{tenantId:string;actorId:string;linked:boolean;displayName?:string;partnerId:string;source:string;requestId:string;currency:"streamer"|"spmt";maxSpmtCost?:number;channel?:string}){
