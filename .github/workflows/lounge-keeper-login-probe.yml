@@ -21,6 +21,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - name: Stage 1 - service-token exchange for the restream-control identity
+        env:
+          SERVICE_CREDENTIAL: ${{ secrets.RESTREAM_CONTROL_CREDENTIAL }}
+        run: |
+          echo "sealed credential length: ${#SERVICE_CREDENTIAL}"
+          body=$(jq -n --arg c "$SERVICE_CREDENTIAL" '{serviceId: "restream-control", credential: $c}')
+          code=$(curl -s -o /tmp/service-token-resp.json -w '%{http_code}' -X POST https://apollo-node-1.hostless.app/v1/auth/service-token -H 'content-type: application/json' -d "$body")
+          echo "service-token status: $code"
+          echo "service-token error: $(jq -r '.error // "none"' /tmp/service-token-resp.json)"
       - name: Probe keeper-login with the sealed service credential
         env:
           SERVICE_CREDENTIAL: ${{ secrets.RESTREAM_CONTROL_CREDENTIAL }}
