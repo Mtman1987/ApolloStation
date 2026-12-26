@@ -23,6 +23,7 @@ import { existsSync, mkdirSync, copyFileSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { Readable } from "node:stream";
 import { promisify } from "node:util";
+import { createPreparedMediaHandler } from "./prepared-media.mjs";
 
 const execFileAsync = promisify(execFile);
 const here = dirname(fileURLToPath(import.meta.url));
@@ -245,6 +246,12 @@ async function drainVcQueue(guildId, session, voice) {
   }
 }
 
+const handlePreparedMedia = createPreparedMediaHandler({
+  cacheDir: process.env.MUSIC_CACHE_DIR || "/tmp/music",
+  hlsDir: process.env.WATCH_HLS_DIR || "/tmp/watch-hls",
+  legacySrc,
+});
+
 const server = createServer(async (request, response) => {
   try {
     const url = new URL(request.url ?? "/", SELF_ORIGIN);
@@ -259,6 +266,9 @@ const server = createServer(async (request, response) => {
       });
     }
     if (!authorized(request)) return send(response, 401, { success: false, message: "unauthorized" });
+
+    // Donor prepared-media routes on Node 2 loopback (was hmo-dj-worker Fly).
+    if (await handlePreparedMedia(request, response, url)) return;
 
     // Token callback the legacy bridge/persona modules call (appUrl = self).
     if (request.method === "POST" && url.pathname === "/api/livekit-token") {

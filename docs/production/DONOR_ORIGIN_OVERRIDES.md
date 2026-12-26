@@ -16,7 +16,7 @@ nodes should set the overrides below so traffic stays inside Apollo.
 |------------|----------|------------------------|-------------------------|
 | Nebula Mosaic → StreamWeaver image API | `STREAMWEAVER_URL` | `https://apollo-node-2.hostless.app` | `https://streamweaver-new.fly.dev` |
 | HearMeOut Lounge / donor bridge | `HEARMEOUT_DONOR_ORIGIN` | `https://apollo-node-2.hostless.app` (now the code default; `/api/internal/lounge/media` served by Apollo HearMeOut on Node 2) | `https://apollo-node-2.hostless.app` |
-| HearMeOut prepared media | `HEARMEOUT_VOICE_BRIDGE_ORIGIN` | Apollo media worker origin when hosted | requires full binding (see prepared-media) |
+| HearMeOut prepared media / voice bridge | `HEARMEOUT_VOICE_BRIDGE_ORIGIN` | Node 2 loopback worker `http://127.0.0.1:3215` (default in start-node) | donor `/watch/youtube/*`, `/voice-bridge`, `/persona` routes in services/hearmeout-voice; retired Fly origin rejected |
 | HMO spotlight broadcast | `SPOTLIGHT_ENDPOINT` | DSH community-spotlight on Node 1 when live | `https://apollo-node-1.hostless.app/api/community-spotlight` |
 
 ## Node placement

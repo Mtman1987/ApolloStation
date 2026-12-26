@@ -366,6 +366,10 @@ if (process.env.HEARMEOUT_ENABLED !== "0") {
           HEARMEOUT_VOICE_BRIDGE_ORIGIN: `http://127.0.0.1:${hearMeOutVoicePort}`,
           HEARMEOUT_VOICE_BRIDGE_AUTHORIZATION: `Bearer ${process.env.HEARMEOUT_WORKER_CREDENTIAL.trim()}`,
           HEARMEOUT_VOICE_BRIDGE_TENANT_ID: process.env.HEARMEOUT_VOICE_BRIDGE_TENANT_ID?.trim() || hearMeOutTenantId,
+          // Donor prepared-media routes ride the same loopback worker.
+          HEARMEOUT_PREPARED_MEDIA_ENABLED: process.env.HEARMEOUT_PREPARED_MEDIA_ENABLED ?? "1",
+          HEARMEOUT_MEDIA_TENANT_ID: process.env.HEARMEOUT_MEDIA_TENANT_ID?.trim() || hearMeOutTenantId,
+          HEARMEOUT_BROADCAST_CACHE_PATH: process.env.HEARMEOUT_BROADCAST_CACHE_PATH?.trim() || "/tmp/hearmeout-broadcast-cache",
         }
       : {}),
     ...(hearMeOutDiscordReady ? {} : { DISCORD_PUBLIC_KEY: "" }),
