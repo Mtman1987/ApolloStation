@@ -51,6 +51,9 @@ if (nebulaArcadeProviderRuntimeEnabled && !nebulaArcadeWorkerCredential) throw n
 const hearMeOutWorkerCredential = process.env.HEARMEOUT_WORKER_CREDENTIAL;
 const hearMeOutRuntimeEnabled = process.env.SPMT_HEARMEOUT_RUNTIME_ENABLED === "1";
 if (hearMeOutRuntimeEnabled && !hearMeOutWorkerCredential) throw new Error("SPMT_HEARMEOUT_RUNTIME_ENABLED=1 requires HEARMEOUT_WORKER_CREDENTIAL");
+const athenaWorkerCredential = process.env.ATHENA_WORKER_CREDENTIAL;
+const stellaWorkerCredential = process.env.STELLA_WORKER_CREDENTIAL;
+const hermesWorkerCredential = process.env.HERMES_WORKER_CREDENTIAL;
 const service = createSpmtServiceWithProviderIdentity({
   databasePath,
   webhookKey,
@@ -83,6 +86,9 @@ const service = createSpmtServiceWithProviderIdentity({
   ...(nebulaArcadeWorkerCredential ? { nebulaArcadeWorkerCredential } : {}),
   hearMeOutRuntimeEnabled,
   ...(hearMeOutWorkerCredential ? { hearMeOutWorkerCredential } : {}),
+  ...(athenaWorkerCredential ? { athenaWorkerCredential } : {}),
+  ...(stellaWorkerCredential ? { stellaWorkerCredential } : {}),
+  ...(hermesWorkerCredential ? { hermesWorkerCredential } : {}),
 });
 const gateway = createSpmtOutputGateway(service, { port, host: checked?.host ?? process.env.SPMT_HOST ?? "0.0.0.0", publicBaseUrl });
 
