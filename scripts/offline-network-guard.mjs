@@ -109,7 +109,7 @@ function assertAllowedUrl(value, method, label) {
   const url = value instanceof URL ? value : new URL(String(value), "http://localhost");
   if (!["http:", "https:", "ws:", "wss:"].includes(url.protocol)) return;
   if (liveReadUrl && url.origin === liveReadUrl.origin && String(method).toUpperCase() === "GET") return;
-  if (String(method).toUpperCase() === 'GET' && movieProviderUrl(url)) return;
+  if (String(method).toUpperCase() === 'GET' && movieProviderUrl(url,donorOriginEnv)) return;
   if (browserCacheUrl(url,'https://hmo-dj-worker.fly.dev') && (String(method).toUpperCase()==='GET'&&!/\/(audio|video|prepare)$/.test(url.pathname)||String(method).toUpperCase()==='POST'&&/\/(audio|video|prepare)$/.test(url.pathname))) return;
   if (String(method).toUpperCase() === 'GET' && preparedMediaUrl(url, 'https://hmo-dj-worker.fly.dev')) return;
   if (hearMeOutBridge && isAllowedSpotlightWorkerUrl(url, String(method).toUpperCase())) return;

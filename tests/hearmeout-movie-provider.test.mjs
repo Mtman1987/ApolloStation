@@ -12,7 +12,7 @@ import {HearMeOutWorkerMediaCache} from '../apps/hearmeout/dist/worker-media-cac
 import {hearMeOutCatalogRegistration} from '../apps/hearmeout/dist/index.js';
 import {createHearMeOutWebServer} from '../apps/hearmeout/dist/web-server-v3.js';
 
-const providerOrigin='https://hearmeout-main.fly.dev';
+const providerOrigin='https://apollo-node-2.hostless.app';
 const matches=[{id:'xtream-vod-1',title:'First matching movie',year:2001,overview:'First'},{id:'xtream-vod-42',title:'Chosen matching movie',year:2002,overview:'Second',quality:'1080p'}, {id:'youtube-trailer',title:'Unrelated fallback',playbackUrl:'https://private.example/secret'}];
 
 test('Apollo movie search and resolve stay on the local HLS route without donor fetches or eager acquisition',async()=>{
