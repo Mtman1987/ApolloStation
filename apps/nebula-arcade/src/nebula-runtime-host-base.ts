@@ -267,7 +267,7 @@ async function handleAction(response: ServerResponse, body: Record<string, unkno
   if(tabletopAction&&!await tabletop.succeeded(message))throw new NebulaHostError(400,result||"Invalid game action");
   const updated = await runtime.update(options.tenantId, (state) => {
     if (checked.action === "start" || checked.action === "stop") setNebulaChannelGameRunning(state, channel, gameId, checked.action === "start", now);
-    else { const active = resolveNebulaChannelGameIds(state, channel); if (gameId !== "tag" && checked.action !== "leave" && !active.includes(gameId)) throw new NebulaHostError(409, `${gameId} is not active in #${channel}`); if (checked.action === "leave") leaveNebulaGame(state, normalizeNebulaPlayerId(userId, username), gameId, now); else joinNebulaGame(state, { userId, username, displayName, gameId }, now); }
+    else if (checked.action !== "status") { const active = resolveNebulaChannelGameIds(state, channel); if (gameId !== "tag" && checked.action !== "leave" && !active.includes(gameId)) throw new NebulaHostError(409, `${gameId} is not active in #${channel}`); if (checked.action === "leave") leaveNebulaGame(state, normalizeNebulaPlayerId(userId, username), gameId, now); else joinNebulaGame(state, { userId, username, displayName, gameId }, now); }
     return getNebulaGameStats(state, gameId);
   }, "default", now);
   const action = await actions.record({ tenantId: options.tenantId, channel, gameId, actorId: userId, username, displayName, action: checked.action, args: checked.args, message: String(body.message ?? "").slice(0,500), occurredAt: now.toISOString() });
