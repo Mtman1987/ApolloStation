@@ -28,13 +28,6 @@ jobs:
       - name: Inventory SQLite persistence usage (result ignored)
         continue-on-error: true
         run: node scripts/audit-sqlite-usage.mjs --json > /tmp/apollo-sqlite-audit.json && node -e "const r=require('/tmp/apollo-sqlite-audit.json'); console.log(JSON.stringify(r.totals, null, 2))"
-      - name: Ensure local media test tools
-        run: |
-          if ! command -v ffmpeg >/dev/null 2>&1; then
-            sudo apt-get update -qq
-            sudo apt-get install --no-install-recommends -y ffmpeg
-          fi
-          ffmpeg -version
       - name: Build, then run the SCOPED suite (shell UI area only)
         run: |
           set +e
