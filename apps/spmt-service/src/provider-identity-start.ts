@@ -54,6 +54,15 @@ if (hearMeOutRuntimeEnabled && !hearMeOutWorkerCredential) throw new Error("SPMT
 const athenaWorkerCredential = process.env.ATHENA_WORKER_CREDENTIAL;
 const stellaWorkerCredential = process.env.STELLA_WORKER_CREDENTIAL;
 const hermesWorkerCredential = process.env.HERMES_WORKER_CREDENTIAL;
+const restreamControlWorkerCredentialRaw = process.env.RESTREAM_CONTROL_WORKER_CREDENTIAL;
+// A malformed keeper credential must never take the authority down with
+// it: below the service-identity length contract the identity is skipped
+// (the keeper-login route then refuses cleanly) and the log says why,
+// without printing the value.
+const restreamControlWorkerCredential = restreamControlWorkerCredentialRaw && restreamControlWorkerCredentialRaw.length >= 32 ? restreamControlWorkerCredentialRaw : undefined;
+if (restreamControlWorkerCredentialRaw && !restreamControlWorkerCredential) {
+  console.warn("RESTREAM_CONTROL_WORKER_CREDENTIAL is set but shorter than 32 characters; the restream-control service identity was not reconciled.");
+}
 const service = createSpmtServiceWithProviderIdentity({
   databasePath,
   webhookKey,
@@ -89,6 +98,7 @@ const service = createSpmtServiceWithProviderIdentity({
   ...(athenaWorkerCredential ? { athenaWorkerCredential } : {}),
   ...(stellaWorkerCredential ? { stellaWorkerCredential } : {}),
   ...(hermesWorkerCredential ? { hermesWorkerCredential } : {}),
+  ...(restreamControlWorkerCredential ? { restreamControlWorkerCredential } : {}),
 });
 const gateway = createSpmtOutputGateway(service, { port, host: checked?.host ?? process.env.SPMT_HOST ?? "0.0.0.0", publicBaseUrl });
 

@@ -100,6 +100,7 @@ export interface SpmtServiceOptions {
   athenaWorkerCredential?: string;
   stellaWorkerCredential?: string;
   hermesWorkerCredential?: string;
+  restreamControlWorkerCredential?: string;
 }
 
 export function createSpmtService(options: SpmtServiceOptions) {
@@ -135,6 +136,7 @@ export function createSpmtService(options: SpmtServiceOptions) {
       discordStreamHubCatalogRegistration(appUrl("discord-stream-hub")),
       hearMeOutCatalogRegistration(appUrl("hearmeout")),
       stellarCoreCatalogRegistration(appUrl("stellar-core")),
+      restreamControlCatalogRegistration(appUrl("restream-control")),
     ]) control.registerApp(app);
   }
   const billing = new MonetizationService(options.billingManifest ?? loadBillingManifest(), store, undefined, { enforceLimits: runtimeMode !== "sandbox" });
@@ -166,6 +168,7 @@ export function createSpmtService(options: SpmtServiceOptions) {
   if (options.athenaWorkerCredential) ensureAthenaIdentity(auth, options.athenaWorkerCredential);
   if (options.stellaWorkerCredential) ensureStellaIdentity(auth, options.stellaWorkerCredential);
   if (options.hermesWorkerCredential) ensureHermesIdentity(auth, options.hermesWorkerCredential);
+  if (options.restreamControlWorkerCredential) ensureRestreamControlIdentity(auth, options.restreamControlWorkerCredential);
   const communityAssistant = options.communityAssistant ?? new StellarCommunityAssistantRuntime(executionJobs, { enabled: Boolean(options.stellarChatEnabled), executionTarget: stellarExecutionTarget, resolveRoute: (input) => resolveStellarRoute(control, executionJobs, input.tenantId, input.routingPreference ?? "automatic", stellarExecutionTarget) });
   const stellarPrivacy = new StellarDataPrivacyService(executionJobs, data, {assistantStore});
   const operations = new PlatformOperations(auth, authority, control, data, communityAssistant, options.coderRuntime, executionJobs, stellarPrivacy, stellarExecutionTarget, (tenantId) => { ensureFirstPartyOverlayWidgets(control, tenantId, publicBaseUrl); }, (tenantId) => { ensureFirstPartyInstalls(control, tenantId); });
@@ -1279,8 +1282,11 @@ function parseSandboxApps(source: string | undefined): AppCatalogRegistrationV1[
 
 // First-party apps every fresh tenant starts with. Commlink/chat-gateway are
 // shared services: they install only when present in the catalog, and stay
-// hidden from Shipyard either way.
-const FIRST_PARTY_APP_IDS = ["streamweaver", "nebula-arcade", "discord-stream-hub", "hearmeout", "stellar-core", "commlink", "chat-gateway"] as const;
+// hidden from Shipyard either way. Restream-control is the Lounge keeper's
+// house service: it is registered in the production catalog above, installs
+// the same way, and its one route additionally pins the caller to the
+// restream-control service identity.
+const FIRST_PARTY_APP_IDS = ["streamweaver", "nebula-arcade", "discord-stream-hub", "hearmeout", "stellar-core", "commlink", "chat-gateway", "restream-control"] as const;
 function ensureFirstPartyInstalls(control: ControlService, tenantId: string) {
   control.ensureAppInstalls(tenantId, FIRST_PARTY_APP_IDS);
 }
@@ -1482,6 +1488,31 @@ function ensureStellaIdentity(auth: AuthService, credential: string) {
 }
 function ensureHermesIdentity(auth: AuthService, credential: string) {
   auth.reconcileServiceIdentity({ serviceId: "hermes", credential, scopes: ["identity:read"], tenantMode: "allow-list", tenantIds: CREW_SEAT_TENANT_IDS });
+}
+// The Lounge keeper's service identity (MT, 2026-12-26): the keeper fetches
+// the stored Restream login through POST /v1/provider-grants/keeper-login,
+// which authorizes exactly this principal — service type, the providers:grant
+// scope, and the restream-control app installed in the tenant — so the
+// identity carries that one scope and is pinned to the owner tenant the
+// keeper serves, the same allow-list shape as the crew seats above.
+function ensureRestreamControlIdentity(auth: AuthService, credential: string) {
+  auth.reconcileServiceIdentity({ serviceId: "restream-control", credential, scopes: ["providers:grant"], tenantMode: "allow-list", tenantIds: CREW_SEAT_TENANT_IDS });
+}
+// The keeper is a house service, not a shell app: it is registered in the
+// production catalog so the keeper-login route's install gate can pass.
+// Manifest shape follows the neighboring first-party service registrations
+// (chat-gateway's standalone surface, one granted scope).
+function restreamControlCatalogRegistration(launchUrl: string): AppCatalogRegistrationV1 {
+  return assertAppCatalogRegistrationV1({
+    appId: "restream-control",
+    name: "Restream Control — Lounge Keeper",
+    description: "House service for the 24/7 Lounge: the keeper fetches the stored Restream sign-in from SPMT at start and keeps spacemountainlive live. Service surface only; it has no shell UI.",
+    version: "0.1.0-green",
+    launchUrl,
+    allowedScopes: ["providers:grant"],
+    surfaces: ["standalone"],
+    status: "active",
+  });
 }
 function syncCommunityAssistantCapability(data: PlatformDataService, status: ReturnType<CommunityAssistantRuntimeV1["status"]>) {
   data.upsertStellarCapability({ id: "spmt.community-assistant", sourceAppId: "stellar-core", title: "Stella Community Assistant", description: "Invoke the app-neutral SPMT Community Assistant through the durable, metered Stellar Core job contract.", requiredScopes: ["assistants:invoke"], availability: status.availability, ...(status.availability === "unavailable" ? { unavailableReason: status.unavailableReason } : {}) });
