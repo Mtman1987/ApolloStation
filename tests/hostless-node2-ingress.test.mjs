@@ -10,6 +10,8 @@ import { createNode2Ingress, isHearMeOutPath, isLoungeSongUnavailablePath, isNeb
 test("Nebula ingress matcher includes app, API, and browser assets", () => {
   for (const path of ["/apps/nebula-arcade", "/api/nebula-arcade/health", "/v1/nebula/game-actions", "/assets/nebula-game-mix.js", "/assets/nebula/logo.svg"]) assert.equal(isNebulaPath(path), true, path);
   assert.equal(isNebulaPath("/assets/streamweaver/logo.svg"), false);
+  assert.equal(isNebulaPath("/overlay/card-pack"), false, "card-pack overlay is StreamWeaver");
+  assert.equal(isNebulaPath("/overlay/nebula"), true);
 });
 
 test("HearMeOut ingress matcher is limited to its app, API, and health paths", () => {
