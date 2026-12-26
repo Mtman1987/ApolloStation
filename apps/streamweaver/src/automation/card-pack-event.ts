@@ -63,7 +63,9 @@ export function encodeCardPackEvent(event: CardPackOpenedEvent): string {
 }
 
 export function buildCardPackRenderUrl(event: CardPackOpenedEvent, tenantId?: string): string {
-  const base = String(process.env.NEXT_PUBLIC_STREAMWEAVE_URL || process.env.NEXT_PUBLIC_BASE_URL || process.env.STREAMWEAVER_URL || 'https://streamweaver-new.fly.dev').replace(/\/$/, '');
+  // StreamWeaver runs on Apollo Node 2; the donor Fly host is retired.
+  // NEXT_PUBLIC_STREAMWEAVE_URL / NEXT_PUBLIC_BASE_URL / STREAMWEAVER_URL still override.
+  const base = String(process.env.NEXT_PUBLIC_STREAMWEAVE_URL || process.env.NEXT_PUBLIC_BASE_URL || process.env.STREAMWEAVER_URL || 'https://apollo-node-2.hostless.app').replace(/\/$/, '');
   const tenant = String(tenantId || '').trim().toLowerCase().replace(/^#/, '');
   const tenantParam = tenant ? `&tenant=${encodeURIComponent(tenant)}` : '';
   return `${base}/overlay/card-pack?event=${encodeURIComponent(encodeCardPackEvent(event))}&capture=1${tenantParam}`;
