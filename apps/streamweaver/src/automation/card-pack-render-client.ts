@@ -1,10 +1,12 @@
 import type { CardPackOpenedEvent } from './card-pack-event.js';
 import { buildCardPackRenderUrl } from './card-pack-event.js';
 
+// Discord Stream Hub runs on Apollo Node 1; the donor Fly host is retired.
+// DISCORD_STREAM_HUB_URL still overrides for a split deployment.
 const DSH_URL = String(
   process.env.DISCORD_STREAM_HUB_URL
     || process.env.NEXT_PUBLIC_DISCORD_STREAM_HUB_URL
-    || 'https://discord-stream-hub-new.fly.dev',
+    || 'https://apollo-node-1.hostless.app',
 ).replace(/\/$/, '');
 
 function secret() {
