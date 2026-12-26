@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { AuthDeniedError, type AuthService } from "@spmt/auth-core";
+import { AuthDeniedError, type AuthPrincipalV1, type AuthService } from "@spmt/auth-core";
 import type { ControlService } from "@spmt/control-core";
 import { ProviderGrantError, type ProviderCredentialWriteV1, type SqliteProviderCredentialAuthority } from "@spmt/provider-grants-core";
 
@@ -12,6 +12,15 @@ import { ProviderGrantError, type ProviderCredentialWriteV1, type SqliteProvider
 // POST /v1/provider-grants/keeper-login (apps/spmt-service/src/index.ts).
 // Submitted values are never logged, never returned, and never included in
 // an error message; responses carry the projection only.
+//
+// A second road writes the same record (Commander ruling, 2026-12-26: the
+// owner-session requirement was a lock the crew built against its own
+// keeper): the restream-control service principal — the identity that
+// fetches this record through keeper-login — may POST the write, held to
+// the same guard stack as keeper-login itself (providers:grant on the
+// tenant, which its allow-list pins to the owner tenant; the actor pinned
+// to restream-control; its app registered and installed). Reads and every
+// other caller stay on the owner-session road above.
 //
 // The record shape obeys the store's real contract
 // (packages/provider-grants-core/src/credential-authority.ts):
@@ -142,11 +151,17 @@ export class RestreamLoginApi {
       if (!token) return json(res, 401, { message: "Sign in to manage the Restream sign-in" });
       const tenant = String(req.headers["x-spmt-tenant"] ?? url.searchParams.get("tenantId") ?? "");
       if (!tenant) throw new CardSubmissionError(400, "invalid", "Choose a workspace");
-      const principal = this.options.auth.authorize(token, req.method === "GET" ? "identity:read" : "identity:write", tenant);
-      if (principal.actorType !== "user") throw new AuthDeniedError("Use your signed-in account");
-      const workspace = this.options.control.getTenant(tenant);
-      if (workspace.status !== "active" || workspace.ownerUserId !== principal.actorId) {
-        throw new AuthDeniedError("Only the active workspace owner can manage its Restream sign-in");
+      // The keeper road is write-only and purely additive: when the caller
+      // passes the full keeper guard stack, the owner-session checks are
+      // skipped; every other caller takes them exactly as before.
+      const keeperWrite = req.method === "POST" && this.isKeeperService(token, tenant);
+      if (!keeperWrite) {
+        const principal = this.options.auth.authorize(token, req.method === "GET" ? "identity:read" : "identity:write", tenant);
+        if (principal.actorType !== "user") throw new AuthDeniedError("Use your signed-in account");
+        const workspace = this.options.control.getTenant(tenant);
+        if (workspace.status !== "active" || workspace.ownerUserId !== principal.actorId) {
+          throw new AuthDeniedError("Only the active workspace owner can manage its Restream sign-in");
+        }
       }
       const authority = this.options.credentials;
       if (!authority) return json(res, 503, { error: "provider_grants_unavailable", message: "The provider credential store is not configured on this node" });
@@ -206,5 +221,28 @@ export class RestreamLoginApi {
       if (error instanceof ProviderGrantError) return json(res, error.code === "unavailable" ? 503 : error.code === "denied" ? 403 : 400, { error: error.code, message: error.message });
       return json(res, 403, { error: "forbidden" });
     }
+  }
+
+  // The keeper-login guard stack, mirrored from
+  // POST /v1/provider-grants/keeper-login in index.ts: authorize() itself
+  // enforces the providers:grant scope and the identity's tenant
+  // allow-list; what remains is the service type, the actor pin, and the
+  // app registration/install gates. Any failure means "not the keeper
+  // road" — the caller falls back to the owner road, whose own refusals
+  // stay exactly as they were.
+  private isKeeperService(token: string, tenant: string): boolean {
+    let principal: AuthPrincipalV1;
+    try {
+      principal = this.options.auth.authorize(token, "providers:grant", tenant);
+    } catch {
+      return false;
+    }
+    if (principal.actorType !== "service" || principal.actorId !== "restream-control") return false;
+    try {
+      this.options.control.getApp(principal.actorId);
+    } catch {
+      return false;
+    }
+    return this.options.control.listInstalls(tenant).some((install) => install.appId === principal.actorId && install.enabled);
   }
 }
