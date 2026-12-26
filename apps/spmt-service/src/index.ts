@@ -97,6 +97,9 @@ export interface SpmtServiceOptions {
   nebulaArcadeWorkerCredential?: string;
   hearMeOutRuntimeEnabled?: boolean;
   hearMeOutWorkerCredential?: string;
+  athenaWorkerCredential?: string;
+  stellaWorkerCredential?: string;
+  hermesWorkerCredential?: string;
 }
 
 export function createSpmtService(options: SpmtServiceOptions) {
@@ -160,6 +163,9 @@ export function createSpmtService(options: SpmtServiceOptions) {
   if (options.nebulaArcadeWorkerCredential) ensureNebulaArcadeIdentity(auth, options.nebulaArcadeWorkerCredential);
   if (options.hearMeOutRuntimeEnabled && (!options.hearMeOutWorkerCredential || options.hearMeOutWorkerCredential.length < 32)) throw new Error("An enabled HearMeOut runtime requires a 32+ character service credential");
   if (options.hearMeOutWorkerCredential) ensureHearMeOutIdentity(auth, options.hearMeOutWorkerCredential);
+  if (options.athenaWorkerCredential) ensureAthenaIdentity(auth, options.athenaWorkerCredential);
+  if (options.stellaWorkerCredential) ensureStellaIdentity(auth, options.stellaWorkerCredential);
+  if (options.hermesWorkerCredential) ensureHermesIdentity(auth, options.hermesWorkerCredential);
   const communityAssistant = options.communityAssistant ?? new StellarCommunityAssistantRuntime(executionJobs, { enabled: Boolean(options.stellarChatEnabled), executionTarget: stellarExecutionTarget, resolveRoute: (input) => resolveStellarRoute(control, executionJobs, input.tenantId, input.routingPreference ?? "automatic", stellarExecutionTarget) });
   const stellarPrivacy = new StellarDataPrivacyService(executionJobs, data, {assistantStore});
   const operations = new PlatformOperations(auth, authority, control, data, communityAssistant, options.coderRuntime, executionJobs, stellarPrivacy, stellarExecutionTarget, (tenantId) => { ensureFirstPartyOverlayWidgets(control, tenantId, publicBaseUrl); }, (tenantId) => { ensureFirstPartyInstalls(control, tenantId); });
@@ -1462,6 +1468,21 @@ function ensureNebulaArcadeIdentity(auth: AuthService, credential: string) {
 function ensureHearMeOutIdentity(auth: AuthService, credential: string) {
   auth.reconcileServiceIdentity({ serviceId: "hearmeout", credential, scopes: ["identity:read", "assistants:read", "assistants:invoke", "providers:grant", "events:write", "jobs:read", "jobs:write", "jobs:work", "runtime:write"], tenantMode: "any" });
 }
+// The three crew seats differ from the worker identities above on purpose:
+// each seat is one Muse's own identity at the crew table, so it is pinned
+// to MT's owner tenant instead of ranging over any tenant, and it carries
+// only the scope its one job needs — presenting the seat's identity, which
+// HearMeOut's Bearer road validates against /v1/session.
+const CREW_SEAT_TENANT_IDS = ["spacemountainlive"];
+function ensureAthenaIdentity(auth: AuthService, credential: string) {
+  auth.reconcileServiceIdentity({ serviceId: "athena", credential, scopes: ["identity:read"], tenantMode: "allow-list", tenantIds: CREW_SEAT_TENANT_IDS });
+}
+function ensureStellaIdentity(auth: AuthService, credential: string) {
+  auth.reconcileServiceIdentity({ serviceId: "stella", credential, scopes: ["identity:read"], tenantMode: "allow-list", tenantIds: CREW_SEAT_TENANT_IDS });
+}
+function ensureHermesIdentity(auth: AuthService, credential: string) {
+  auth.reconcileServiceIdentity({ serviceId: "hermes", credential, scopes: ["identity:read"], tenantMode: "allow-list", tenantIds: CREW_SEAT_TENANT_IDS });
+}
 function syncCommunityAssistantCapability(data: PlatformDataService, status: ReturnType<CommunityAssistantRuntimeV1["status"]>) {
   data.upsertStellarCapability({ id: "spmt.community-assistant", sourceAppId: "stellar-core", title: "Stella Community Assistant", description: "Invoke the app-neutral SPMT Community Assistant through the durable, metered Stellar Core job contract.", requiredScopes: ["assistants:invoke"], availability: status.availability, ...(status.availability === "unavailable" ? { unavailableReason: status.unavailableReason } : {}) });
 }
@@ -1520,6 +1541,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const hearMeOutWorkerCredential = process.env.HEARMEOUT_WORKER_CREDENTIAL;
   const hearMeOutRuntimeEnabled = process.env.SPMT_HEARMEOUT_RUNTIME_ENABLED === "1";
   if (hearMeOutRuntimeEnabled && !hearMeOutWorkerCredential) throw new Error("SPMT_HEARMEOUT_RUNTIME_ENABLED=1 requires HEARMEOUT_WORKER_CREDENTIAL");
+  const athenaWorkerCredential = process.env.ATHENA_WORKER_CREDENTIAL;
+  const stellaWorkerCredential = process.env.STELLA_WORKER_CREDENTIAL;
+  const hermesWorkerCredential = process.env.HERMES_WORKER_CREDENTIAL;
   const service = createSpmtService({
     databasePath,
     webhookKey: decodeKey(key),
@@ -1550,6 +1574,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     ...(nebulaArcadeWorkerCredential ? { nebulaArcadeWorkerCredential } : {}),
     hearMeOutRuntimeEnabled,
     ...(hearMeOutWorkerCredential ? { hearMeOutWorkerCredential } : {}),
+    ...(athenaWorkerCredential ? { athenaWorkerCredential } : {}),
+    ...(stellaWorkerCredential ? { stellaWorkerCredential } : {}),
+    ...(hermesWorkerCredential ? { hermesWorkerCredential } : {}),
   });
   await service.listen();
 }

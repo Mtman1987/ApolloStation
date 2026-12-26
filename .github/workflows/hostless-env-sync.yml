@@ -116,6 +116,15 @@ jobs:
           APOLLO_RUNTIME_NODE1_HEARMEOUT_WORKER_CREDENTIAL: ${{ secrets.HEARMEOUT_WORKER_CREDENTIAL }}
           APOLLO_RUNTIME_NODE1_SPMT_HEARMEOUT_RUNTIME_ENABLED: "1"
           APOLLO_RUNTIME_NODE2_HEARMEOUT_WORKER_CREDENTIAL: ${{ secrets.HEARMEOUT_WORKER_CREDENTIAL }}
+          # Crew seat credentials: SPMT on Node 1 reconciles one service
+          # identity per crew seat (athena, stella, hermes) from these and
+          # pins each to the spacemountainlive tenant. Node 1 only —
+          # HearMeOut on Node 2 validates the seats' issued tokens against
+          # SPMT's /v1/session and never sees the credentials. Empty or
+          # missing secrets are skipped by ensure-node-app, never blanked.
+          APOLLO_RUNTIME_NODE1_ATHENA_WORKER_CREDENTIAL: ${{ secrets.ATHENA_WORKER_CREDENTIAL }}
+          APOLLO_RUNTIME_NODE1_STELLA_WORKER_CREDENTIAL: ${{ secrets.STELLA_WORKER_CREDENTIAL }}
+          APOLLO_RUNTIME_NODE1_HERMES_WORKER_CREDENTIAL: ${{ secrets.HERMES_WORKER_CREDENTIAL }}
           APOLLO_RUNTIME_NODE2_DISCORD_PUBLIC_KEY: ${{ secrets.DISCORD_PUBLIC_KEY }}
           APOLLO_RUNTIME_NODE2_DISCORD_CLIENT_ID: ${{ secrets.DISCORD_CLIENT_ID }}
           APOLLO_RUNTIME_NODE2_DISCORD_GUILD_ID: ${{ secrets.DISCORD_GUILD_ID }}
