@@ -44,7 +44,7 @@ jobs:
             grep -E '^[[:space:]]*not ok [0-9]+' /tmp/suite-output.txt | sed -E 's/^[[:space:]]*not ok [0-9]+ - //; s/^[[:space:]]*not ok [0-9]+[[:space:]]+//; s/[[:space:]]+$//' | sort -u || true
           } > diag-results/names.md
           cat diag-results/names.md
-          tail -n 500 /tmp/suite-output.txt > diag-results/failures.md || true
+          { head -n 160 /tmp/suite-output.txt; echo "=== NOT OK ==="; grep -n -A 45 -E "^[[:space:]]*not ok [0-9]+" /tmp/suite-output.txt || true; } > diag-results/failures.md
           head -c 2000 /tmp/build-output.txt > diag-results/build-head.md || true
       - name: Commit results
         run: |
