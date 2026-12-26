@@ -44,3 +44,42 @@ export function grandfatherProviderIdentity(client: SpmtClient, tenantId: string
     body: JSON.stringify(input),
   });
 }
+
+// The Lounge keeper template sign-in card (owner design, MT 2026-12-26).
+// The route's responses are projections only: state, the account email,
+// the revision, and whether an authenticator secret is configured. Secret
+// material is never returned, so nothing here can render it.
+export interface SpmtRestreamLoginStateV1 {
+  configured: boolean;
+  provider: "restream";
+  providerUserId?: string;
+  state?: string;
+  revision?: number;
+  totpSecret?: "configured" | "absent";
+}
+
+export interface SpmtRestreamLoginSavedV1 {
+  ok: true;
+  provider: "restream";
+  providerUserId: string;
+  state: string;
+  revision: number;
+  totpSecret: "configured" | "absent";
+}
+
+export function getRestreamLogin(client: SpmtClient, tenantId: string) {
+  return client.request<SpmtRestreamLoginStateV1>("/v1/identity/restream-login", { tenantId });
+}
+
+export function saveRestreamLogin(client: SpmtClient, tenantId: string, input: {
+  email: string;
+  password: string;
+  totpSecret?: string;
+}) {
+  return client.request<SpmtRestreamLoginSavedV1>("/v1/identity/restream-login", {
+    method: "POST",
+    tenantId,
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(input),
+  });
+}

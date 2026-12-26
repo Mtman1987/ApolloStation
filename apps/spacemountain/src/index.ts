@@ -1,6 +1,7 @@
 import { discoverHumanReferencesInText, humanReferenceKey, humanizeTextWithReferences, type HumanReferenceInputV1, type HumanReferenceV1 } from "@spmt/contracts/human-reference";
 import type { AppFrameLaunchV1, CoderDescriptorV1, CoderJobV1, CommlinkLiveChatRecordV1, OperationsLogV1, PersonalUsageSummaryV1, RuntimeStateV1, SurfaceModeV1 } from "@spmt/contracts";
 import { SpmtClient } from "@spmt/sdk";
+import { getRestreamLogin, type SpmtRestreamLoginStateV1 } from "@spmt/sdk/provider-identity";
 
 export const SPACEMOUNTAIN_APP_ID = "spacemountain";
 
@@ -50,6 +51,10 @@ export interface SpaceMountainShellSnapshotV1 {
   userId: string;
   session?: Record<string, unknown>;
   providerLinks: Array<Record<string, unknown>>;
+  // Present only when the Restream sign-in route answered for this viewer:
+  // the route is workspace-owner-only, so a state here is the owner's, and
+  // its absence is how the shell keeps the card owner-only too.
+  restreamLogin?: SpmtRestreamLoginStateV1;
   workspace?: Record<string, unknown>;
   tenantOutputs?: { schemaVersion: 1; tenantId: string; revision?: number; editorUrl: string; public: { name: "public"; sceneId: string | null; url: string }; personal: { name: "personal"; sceneId: string | null; enabled?: boolean; url: string } };
   xp?: { tenantId: string; userId: string; balance: number };
@@ -117,6 +122,9 @@ export class SpaceMountainShellController {
     const tasks = {
       session: sessionTask,
       providerLinks: this.spmt.listProviderLinks(),
+      // Owner-gated by the route itself: a non-owner's 403 is expected, so
+      // the read settles to undefined instead of degrading the whole shell.
+      restreamLogin: getRestreamLogin(this.spmt, input.tenantId).catch(() => undefined),
       workspace: this.spmt.getWorkspaceProfile(input.tenantId),
       tenantOutputs: this.spmt.getTenantOverlayOutputs(input.tenantId),
       xp: this.spmt.getXpBalance(input.tenantId, input.userId),
@@ -201,6 +209,7 @@ export class SpaceMountainShellController {
       userId: input.userId,
       ...(session ? { session } : {}),
       providerLinks: records(values.get("providerLinks")),
+      ...(isRestreamLogin(values.get("restreamLogin")) ? { restreamLogin: values.get("restreamLogin") as SpmtRestreamLoginStateV1 } : {}),
       ...(workspace ? { workspace } : {}),
       ...(namedOutputs ? { tenantOutputs: namedOutputs } : {}),
       ...(isXp(values.get("xp")) ? { xp: values.get("xp") as { tenantId: string; userId: string; balance: number } } : {}),
@@ -389,6 +398,7 @@ function commlinkRecipients(value: unknown): Array<{ userId: string; username: s
 function isRecord(value: unknown): value is Record<string, unknown> { return Boolean(value) && typeof value === "object" && !Array.isArray(value); }
 function strings(value: unknown) { return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : []; }
 function surfaceModes(value: unknown): SurfaceModeV1[] { const allowed = new Set<SurfaceModeV1>(["shell", "standalone", "overlay", "popout"]); return strings(value).filter((item): item is SurfaceModeV1 => allowed.has(item as SurfaceModeV1)); }
+function isRestreamLogin(value: unknown): value is SpmtRestreamLoginStateV1 { return isRecord(value) && value.provider === "restream" && typeof value.configured === "boolean"; }
 function isXp(value: unknown): value is { tenantId: string; userId: string; balance: number } { return isRecord(value) && typeof value.tenantId === "string" && typeof value.userId === "string" && typeof value.balance === "number"; }
 function isPersonalUsage(value: unknown): value is PersonalUsageSummaryV1 { return isRecord(value) && value.schemaVersion === 1 && typeof value.userId === "string" && typeof value.period === "string" && isRecord(value.plan) && Array.isArray(value.resources); }
 function tenantOutputs(value: unknown): SpaceMountainShellSnapshotV1["tenantOutputs"] | undefined { if (!isRecord(value) || value.schemaVersion !== 1 || typeof value.tenantId !== "string" || typeof value.editorUrl !== "string" || !isRecord(value.public) || !isRecord(value.personal) || typeof value.public.url !== "string" || typeof value.personal.url !== "string") return undefined; return value as unknown as NonNullable<SpaceMountainShellSnapshotV1["tenantOutputs"]>; }
