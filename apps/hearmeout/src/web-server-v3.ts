@@ -38,6 +38,7 @@ import { HearMeOutLiveLoungeRuntime } from "./live-lounge-runtime.js";
 import { HearMeOutSpotlightBridge } from "./spotlight-media-bridge.js";
 import { createHearMeOutWatchRuntimeFromEnvironment, type HearMeOutWatchRuntime } from "./watch-runtime.js";
 import { handleMediaProxyRoute } from "./media-proxy-routes.js";
+import { CREW_TABLE_ROOM_ID, CREW_TABLE_SEATS, crewSeatDisplayName, crewSeatForPrincipal, crewSeatForServiceId } from "./crew-table.js";
 import { GUEST_COOKIE, guestConfigFrom, handleGuestAuthRoute, readCookie, verifyGuestCookieValue } from "./guest-session.js";
 import { TWITCH_SESSION_COOKIE, handleTwitchLoginRoute, twitchLoginConfigFrom, verifyTwitchSessionCookie } from "./twitch-login.js";
 import { getXtreamStatus, getXtreamStreamUrl } from "./xtream-provider.js";
@@ -69,11 +70,16 @@ export interface HearMeOutWebServerOptions {
   rtc?: Pick<RoomRtcOptions, "livekit" | "iceServers" | "maxParticipants">;
 }
 
-type RoomChatMessage = { id:string; tenantId:string; roomId:string; userId:string; displayName:string; text:string; createdAt:string; kind:"human"|"persona"|"system" };
+export type RoomChatProvenanceV1 = { seat:string; scope?:string; relayOf?:{ seat:string; messageId?:string } };
+type RoomChatMessage = { id:string; tenantId:string; roomId:string; userId:string; displayName:string; text:string; createdAt:string; kind:"human"|"persona"|"system"|"service"; meta?:RoomChatProvenanceV1 };
+export type RoomChatReceiptV1 = { tenantId:string; roomId:string; userId:string; seat?:string; state:"waiting"|"read"; lastReadMessageId:string|null; updatedAt:string };
+export type CrewPacketPositionV1 = { seat:string; stance:"sign"|"hold"|"counter"; body:string; evidence:string[]; at:string };
+export type CrewPacketAttemptV1 = { at:string; by:string; what:string };
+export type CrewPacketV1 = { packetId:string; roomId:string; openedBy:string; openedAt:string; issue:string; scope:string; positions:CrewPacketPositionV1[]; attempts:CrewPacketAttemptV1[]; status:"open"|"majority"|"split"|"escalated"|"ruled"; majority:{ signing:string[]; holding:string[]; undecided:string[] }; riskOfActing?:string; riskOfWaiting?:string; rulingNeeded?:string; ruling:{ text:string; recordedBy:string; at:string; messageId?:string }|null; closedAt:string|null };
 type RoomPersona = { voice?:string; personaId:string; targetTenantId:string; displayName:string; wakeNames:string[]; joinedByUserId:string; joinedAt:string; transportHealthy:boolean; avatarUrl?:string; idleAvatarUrl?:string; talkingAvatarUrl?:string };
 type RoomMember = { userId:string; displayName:string; joinedAt:string };
 
-class HearMeOutRoomConsoleStore {
+export class HearMeOutRoomConsoleStore {
   private readonly db:DatabaseSync;
   constructor(path:string){
     this.db=new DatabaseSync(path,{timeout:5_000});
@@ -88,13 +94,182 @@ class HearMeOutRoomConsoleStore {
         tenant_id TEXT NOT NULL, room_id TEXT NOT NULL, persona_id TEXT NOT NULL, body TEXT NOT NULL,
         PRIMARY KEY(tenant_id,room_id,persona_id)
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS hmo_room_packets(
+        tenant_id TEXT NOT NULL, room_id TEXT NOT NULL, packet_id TEXT NOT NULL, status TEXT NOT NULL, updated_at TEXT NOT NULL, body TEXT NOT NULL,
+        PRIMARY KEY(tenant_id,room_id,packet_id)
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS hmo_room_chat_receipts(
+        tenant_id TEXT NOT NULL, room_id TEXT NOT NULL, user_id TEXT NOT NULL, body TEXT NOT NULL,
+        PRIMARY KEY(tenant_id,room_id,user_id)
+      ) STRICT;
     `);
   }
   close(){this.db.close();}
   private requireRoom(tenantId:string,roomId:string){const row=this.db.prepare("SELECT body FROM hmo_rooms WHERE tenant_id=? AND room_id=?").get(tenantId,roomId);const room=row?JSON.parse(String(row.body)):undefined;if(!room||(!room.systemRoom&&room.expiresAt&&Date.parse(room.expiresAt)<=Date.now()))throw new Error("HearMeOut room not found or expired");}
-  listChat(tenantId:string,roomId:string,limit=MAX_CHAT_MESSAGES):RoomChatMessage[]{return (this.db.prepare("SELECT body FROM hmo_room_chat WHERE tenant_id=? AND room_id=? ORDER BY created_at DESC LIMIT ?").all(tenantId,roomId,limit) as Array<{body:string}>).reverse().map(row=>JSON.parse(row.body) as RoomChatMessage);}
-  appendChat(principal:HearMeOutPrincipalV1,roomId:string,text:string,kind:RoomChatMessage["kind"]="human",displayName=principal.displayName,messageId?:string):RoomChatMessage{this.requireRoom(principal.tenantId,roomId);const message:RoomChatMessage={id:messageId??`msg-${Date.now().toString(36)}-${randomBytes(5).toString("hex")}`,tenantId:principal.tenantId,roomId,userId:principal.userId,displayName:cleanLabel(displayName,"displayName",120),text:cleanMessage(text),createdAt:new Date().toISOString(),kind};this.db.prepare("INSERT INTO hmo_room_chat(tenant_id,room_id,message_id,created_at,body) VALUES(?,?,?,?,?) ON CONFLICT(tenant_id,room_id,message_id) DO NOTHING").run(message.tenantId,message.roomId,message.id,message.createdAt,JSON.stringify(message));return message;}
-  appendPersona(tenantId:string,roomId:string,personaId:string,displayName:string,text:string,messageId?:string):RoomChatMessage{this.requireRoom(tenantId,roomId);const message:RoomChatMessage={id:messageId??`msg-${Date.now().toString(36)}-${randomBytes(5).toString("hex")}`,tenantId,roomId,userId:`persona:${personaId}`,displayName:cleanLabel(displayName,"displayName",120),text:cleanMessage(text),createdAt:new Date().toISOString(),kind:"persona"};this.db.prepare("INSERT INTO hmo_room_chat(tenant_id,room_id,message_id,created_at,body) VALUES(?,?,?,?,?) ON CONFLICT(tenant_id,room_id,message_id) DO NOTHING").run(message.tenantId,message.roomId,message.id,message.createdAt,JSON.stringify(message));return message;}
+  listChat(tenantId:string,roomId:string,limit=MAX_CHAT_MESSAGES,after?:string):RoomChatMessage[]{
+    const cap=Number.isFinite(limit)?Math.max(1,Math.min(500,Math.floor(limit))):MAX_CHAT_MESSAGES;
+    if(after===undefined)return (this.db.prepare("SELECT body FROM hmo_room_chat WHERE tenant_id=? AND room_id=? ORDER BY created_at DESC, message_id DESC LIMIT ?").all(tenantId,roomId,cap) as Array<{body:string}>).reverse().map(row=>JSON.parse(row.body) as RoomChatMessage);
+    // Cursor reads page forward from a message the reader has already seen,
+    // so a reader who slept through more than the fixed window can still
+    // walk the whole log in order with no gaps. Ordering is created_at and
+    // then message_id, which the hmo_room_chat_order index plus the primary
+    // key make total and stable. An empty cursor starts at the beginning.
+    let cursorCreatedAt="",cursorId="";
+    if(after!==""){
+      const row=this.db.prepare("SELECT created_at FROM hmo_room_chat WHERE tenant_id=? AND room_id=? AND message_id=?").get(tenantId,roomId,after) as {created_at:string}|undefined;
+      if(!row)throw new Error("HearMeOut chat cursor message not found");
+      cursorCreatedAt=String(row.created_at);cursorId=after;
+    }
+    return (this.db.prepare("SELECT body FROM hmo_room_chat WHERE tenant_id=? AND room_id=? AND (created_at>? OR (created_at=? AND message_id>?)) ORDER BY created_at ASC, message_id ASC LIMIT ?").all(tenantId,roomId,cursorCreatedAt,cursorCreatedAt,cursorId,cap) as Array<{body:string}>).map(row=>JSON.parse(row.body) as RoomChatMessage);
+  }
+  appendChat(principal:HearMeOutPrincipalV1,roomId:string,text:string,kind:RoomChatMessage["kind"]="human",displayName=principal.displayName,messageId?:string,meta?:RoomChatProvenanceV1):RoomChatMessage{this.requireRoom(principal.tenantId,roomId);const message:RoomChatMessage={id:messageId??`msg-${Date.now().toString(36)}-${randomBytes(5).toString("hex")}`,tenantId:principal.tenantId,roomId,userId:principal.userId,displayName:cleanLabel(displayName,"displayName",120),text:cleanMessage(text),createdAt:new Date().toISOString(),kind,...(meta?{meta}:{})};const inserted=this.db.prepare("INSERT INTO hmo_room_chat(tenant_id,room_id,message_id,created_at,body) VALUES(?,?,?,?,?) ON CONFLICT(tenant_id,room_id,message_id) DO NOTHING").run(message.tenantId,message.roomId,message.id,message.createdAt,JSON.stringify(message));if(Number(inserted.changes)>0)this.touchReceiptsAfterAppend(message);return message;}
+  appendPersona(tenantId:string,roomId:string,personaId:string,displayName:string,text:string,messageId?:string):RoomChatMessage{this.requireRoom(tenantId,roomId);const message:RoomChatMessage={id:messageId??`msg-${Date.now().toString(36)}-${randomBytes(5).toString("hex")}`,tenantId,roomId,userId:`persona:${personaId}`,displayName:cleanLabel(displayName,"displayName",120),text:cleanMessage(text),createdAt:new Date().toISOString(),kind:"persona"};const inserted=this.db.prepare("INSERT INTO hmo_room_chat(tenant_id,room_id,message_id,created_at,body) VALUES(?,?,?,?,?) ON CONFLICT(tenant_id,room_id,message_id) DO NOTHING").run(message.tenantId,message.roomId,message.id,message.createdAt,JSON.stringify(message));if(Number(inserted.changes)>0)this.touchReceiptsAfterAppend(message);return message;}
+  appendSystem(tenantId:string,roomId:string,text:string,messageId?:string):RoomChatMessage{this.requireRoom(tenantId,roomId);const message:RoomChatMessage={id:messageId??`msg-${Date.now().toString(36)}-${randomBytes(5).toString("hex")}`,tenantId,roomId,userId:"system",displayName:"Crew Table",text:cleanMessage(text),createdAt:new Date().toISOString(),kind:"system"};const inserted=this.db.prepare("INSERT INTO hmo_room_chat(tenant_id,room_id,message_id,created_at,body) VALUES(?,?,?,?,?) ON CONFLICT(tenant_id,room_id,message_id) DO NOTHING").run(message.tenantId,message.roomId,message.id,message.createdAt,JSON.stringify(message));if(Number(inserted.changes)>0)this.touchReceiptsAfterAppend(message);return message;}
+  // Read receipts are separate records, one per seat per room, so each
+  // seat's state is its own fact and never another seat's. A seat is
+  // "waiting" from the moment a message lands that it has not read, and
+  // "read" once its reads have caught up to a named message.
+  private seatForRoomUser(tenantId:string,roomId:string,userId:string):string|undefined{
+    if(userId.startsWith("service:")){const seat=crewSeatForServiceId(userId.slice("service:".length));if(seat)return seat;}
+    const row=this.db.prepare("SELECT body FROM hmo_rooms WHERE tenant_id=? AND room_id=?").get(tenantId,roomId) as {body:string}|undefined;
+    if(row){try{if((JSON.parse(String(row.body)) as HearMeOutRoomV1).ownerUserId===userId)return "mt";}catch{}}
+    return undefined;
+  }
+  private putReceipt(tenantId:string,roomId:string,userId:string,state:RoomChatReceiptV1["state"],lastReadMessageId:string|null,at:string){
+    const seat=this.seatForRoomUser(tenantId,roomId,userId);
+    const receipt:RoomChatReceiptV1={tenantId,roomId,userId,...(seat?{seat}:{}),state,lastReadMessageId,updatedAt:at};
+    this.db.prepare("INSERT INTO hmo_room_chat_receipts(tenant_id,room_id,user_id,body) VALUES(?,?,?,?) ON CONFLICT(tenant_id,room_id,user_id) DO UPDATE SET body=excluded.body").run(tenantId,roomId,userId,JSON.stringify(receipt));
+  }
+  private touchReceiptsAfterAppend(message:RoomChatMessage){
+    const at=message.createdAt,members=this.db.prepare("SELECT user_id FROM hmo_room_members WHERE tenant_id=? AND room_id=?").all(message.tenantId,message.roomId) as Array<{user_id:string}>;
+    for(const member of members){
+      const userId=String(member.user_id);
+      if(userId===message.userId){this.putReceipt(message.tenantId,message.roomId,userId,"read",message.id,at);continue;}
+      const existing=this.db.prepare("SELECT body FROM hmo_room_chat_receipts WHERE tenant_id=? AND room_id=? AND user_id=?").get(message.tenantId,message.roomId,userId) as {body:string}|undefined;
+      const prior=existing?JSON.parse(String(existing.body)) as RoomChatReceiptV1:undefined;
+      this.putReceipt(message.tenantId,message.roomId,userId,"waiting",prior?.lastReadMessageId??null,at);
+    }
+  }
+  markChatRead(tenantId:string,roomId:string,userId:string,lastReadMessageId:string|null){
+    this.requireRoom(tenantId,roomId);
+    let seen=lastReadMessageId;
+    if(seen===null){
+      const newest=this.db.prepare("SELECT message_id FROM hmo_room_chat WHERE tenant_id=? AND room_id=? ORDER BY created_at DESC, message_id DESC LIMIT 1").get(tenantId,roomId) as {message_id:string}|undefined;
+      seen=newest?String(newest.message_id):null;
+    }
+    this.putReceipt(tenantId,roomId,userId,"read",seen,new Date().toISOString());
+  }
+  listChatReceipts(tenantId:string,roomId:string):RoomChatReceiptV1[]{
+    const members=this.db.prepare("SELECT body FROM hmo_room_members WHERE tenant_id=? AND room_id=? ORDER BY user_id").all(tenantId,roomId) as Array<{body:string}>;
+    const stored=new Map((this.db.prepare("SELECT user_id,body FROM hmo_room_chat_receipts WHERE tenant_id=? AND room_id=?").all(tenantId,roomId) as Array<{user_id:string;body:string}>).map(row=>[String(row.user_id),JSON.parse(String(row.body)) as RoomChatReceiptV1]));
+    return members.map(row=>JSON.parse(String(row.body)) as {userId:string;joinedAt:string}).map(member=>{
+      const receipt=stored.get(member.userId);
+      if(receipt)return receipt;
+      const seat=this.seatForRoomUser(tenantId,roomId,member.userId);
+      return {tenantId,roomId,userId:member.userId,...(seat?{seat}:{}),state:"waiting" as const,lastReadMessageId:null,updatedAt:member.joinedAt};
+    });
+  }
+  // Mediation packets: the crew's dispute records. Positions and attempts
+  // are append-only — a seat that changes her mind writes a new position
+  // and both stand. There are deliberately no edit or delete operations.
+  private readPacket(tenantId:string,roomId:string,packetId:string):CrewPacketV1|undefined{
+    const row=this.db.prepare("SELECT body FROM hmo_room_packets WHERE tenant_id=? AND room_id=? AND packet_id=?").get(tenantId,roomId,packetId) as {body:string}|undefined;
+    return row?JSON.parse(String(row.body)) as CrewPacketV1:undefined;
+  }
+  private refreshPacket(packet:CrewPacketV1){
+    const latest=new Map<string,CrewPacketPositionV1>();
+    for(const position of packet.positions)latest.set(position.seat,position);
+    const signing:string[]=[],holding:string[]=[];
+    for(const [seat,position] of latest)(position.stance==="sign"?signing:holding).push(seat);
+    packet.majority={signing:signing.sort(),holding:holding.sort(),undecided:CREW_TABLE_SEATS.filter(seat=>!latest.has(seat)).sort()};
+    if(packet.status!=="escalated"&&packet.status!=="ruled"){
+      if(signing.length>=2)packet.status="majority";
+      else if(["athena","stella","hermes"].every(seat=>latest.has(seat)))packet.status="split";
+      else packet.status="open";
+    }
+  }
+  getPacket(tenantId:string,roomId:string,packetId:string):CrewPacketV1|undefined{return this.readPacket(tenantId,roomId,cleanId(packetId,"packetId"));}
+  createPacket(principal:HearMeOutPrincipalV1,roomId:string,input:{packetId:string;issue:string;scope:string}):CrewPacketV1{
+    this.requireRoom(principal.tenantId,roomId);
+    const packetId=cleanId(input.packetId,"packetId"),existing=this.readPacket(principal.tenantId,roomId,packetId);
+    if(existing)return existing;
+    const at=new Date().toISOString();
+    const packet:CrewPacketV1={packetId,roomId,openedBy:crewSeatForPrincipal(principal),openedAt:at,issue:cleanLabel(input.issue,"issue",500),scope:cleanScope(input.scope),positions:[],attempts:[],status:"open",majority:{signing:[],holding:[],undecided:[...CREW_TABLE_SEATS]},ruling:null,closedAt:null};
+    this.writePacketForTenant(principal.tenantId,packet,at);
+    return packet;
+  }
+  appendPacketPosition(principal:HearMeOutPrincipalV1,roomId:string,packetId:string,input:{stance:unknown;body:unknown;evidence?:unknown}):CrewPacketV1{
+    const packet=this.requirePacket(principal.tenantId,roomId,packetId);
+    this.assertPacketWritable(packet);
+    if(input.stance!=="sign"&&input.stance!=="hold"&&input.stance!=="counter")throw new Error("Crew packet position stance is invalid");
+    const evidence=Array.isArray(input.evidence)?input.evidence.slice(0,20).map(item=>cleanLabel(item,"evidence",500)):[];
+    packet.positions.push({seat:crewSeatForPrincipal(principal),stance:input.stance,body:cleanPacketText(input.body,"position",4000),evidence,at:new Date().toISOString()});
+    this.writePacketForTenant(principal.tenantId,packet,new Date().toISOString());
+    return packet;
+  }
+  appendPacketAttempt(principal:HearMeOutPrincipalV1,roomId:string,packetId:string,input:{what:unknown}):CrewPacketV1{
+    const packet=this.requirePacket(principal.tenantId,roomId,packetId);
+    this.assertPacketWritable(packet);
+    packet.attempts.push({at:new Date().toISOString(),by:crewSeatForPrincipal(principal),what:cleanPacketText(input.what,"attempt",2000)});
+    this.writePacketForTenant(principal.tenantId,packet,new Date().toISOString());
+    return packet;
+  }
+  setPacketFields(principal:HearMeOutPrincipalV1,roomId:string,packetId:string,input:{riskOfActing?:unknown;riskOfWaiting?:unknown;rulingNeeded?:unknown}):CrewPacketV1{
+    const packet=this.requirePacket(principal.tenantId,roomId,packetId);
+    this.assertPacketWritable(packet);
+    if(input.riskOfActing!==undefined)packet.riskOfActing=cleanPacketText(input.riskOfActing,"riskOfActing",1000);
+    if(input.riskOfWaiting!==undefined)packet.riskOfWaiting=cleanPacketText(input.riskOfWaiting,"riskOfWaiting",1000);
+    if(input.rulingNeeded!==undefined)packet.rulingNeeded=cleanPacketText(input.rulingNeeded,"rulingNeeded",500);
+    this.writePacketForTenant(principal.tenantId,packet,new Date().toISOString());
+    return packet;
+  }
+  escalatePacket(principal:HearMeOutPrincipalV1,roomId:string,packetId:string):CrewPacketV1{
+    const packet=this.requirePacket(principal.tenantId,roomId,packetId);
+    if(packet.status==="escalated"||packet.status==="ruled")return packet;
+    if(packet.closedAt)throw new Error("Crew packet is closed and cannot escalate");
+    // The gate is structural: a packet cannot reach escalated status until
+    // the mediation evidence exists in the record itself. Each refusal
+    // names the exact field that is missing.
+    const seatsWithPositions=new Set(packet.positions.map(position=>position.seat));
+    if(seatsWithPositions.size<2)throw new Error('Crew packet cannot escalate: missing field "positions" (positions from at least two seats are required)');
+    if(packet.attempts.length<1)throw new Error('Crew packet cannot escalate: missing field "attempts" (at least one mediation attempt is required)');
+    if(!packet.riskOfActing)throw new Error('Crew packet cannot escalate: missing field "riskOfActing"');
+    if(!packet.riskOfWaiting)throw new Error('Crew packet cannot escalate: missing field "riskOfWaiting"');
+    packet.status="escalated";
+    this.writePacketForTenant(principal.tenantId,packet,new Date().toISOString());
+    return packet;
+  }
+  recordPacketRuling(principal:HearMeOutPrincipalV1,roomId:string,packetId:string,input:{text:unknown;messageId?:unknown}):CrewPacketV1{
+    const packet=this.requirePacket(principal.tenantId,roomId,packetId);
+    if(packet.status==="ruled")return packet;
+    if(packet.status!=="escalated")throw new Error("Crew packet must be escalated before a ruling can be recorded");
+    const at=new Date().toISOString();
+    packet.ruling={text:cleanPacketText(input.text,"ruling",4000),recordedBy:crewSeatForPrincipal(principal),at,...(typeof input.messageId==="string"&&input.messageId?{messageId:cleanId(input.messageId,"messageId")}:{})};
+    packet.status="ruled";packet.closedAt=at;
+    this.writePacketForTenant(principal.tenantId,packet,at);
+    return packet;
+  }
+  closePacket(principal:HearMeOutPrincipalV1,roomId:string,packetId:string):CrewPacketV1{
+    const packet=this.requirePacket(principal.tenantId,roomId,packetId);
+    if(packet.closedAt)return packet;
+    if(packet.openedBy!==crewSeatForPrincipal(principal))throw new Error("Only the seat that opened a crew packet can close it");
+    packet.closedAt=new Date().toISOString();
+    this.writePacketForTenant(principal.tenantId,packet,packet.closedAt);
+    return packet;
+  }
+  private requirePacket(tenantId:string,roomId:string,packetId:string):CrewPacketV1{
+    this.requireRoom(tenantId,roomId);
+    const packet=this.readPacket(tenantId,roomId,cleanId(packetId,"packetId"));
+    if(!packet)throw new Error("Crew packet not found");
+    return packet;
+  }
+  private assertPacketWritable(packet:CrewPacketV1){
+    if(packet.closedAt||packet.status==="escalated"||packet.status==="ruled")throw new Error("Crew packet is closed to new positions and attempts");
+  }
+  private writePacketForTenant(tenantId:string,packet:CrewPacketV1,at:string){
+    this.refreshPacket(packet);
+    this.db.prepare("INSERT INTO hmo_room_packets(tenant_id,room_id,packet_id,status,updated_at,body) VALUES(?,?,?,?,?,?) ON CONFLICT(tenant_id,room_id,packet_id) DO UPDATE SET status=excluded.status,updated_at=excluded.updated_at,body=excluded.body").run(tenantId,packet.roomId,packet.packetId,packet.status,at,JSON.stringify(packet));
+  }
   personaRooms(){return this.db.prepare('SELECT DISTINCT tenant_id,room_id FROM hmo_room_personas').all().map(row=>({tenantId:String(row.tenant_id),roomId:String(row.room_id)}))}
   listPersonas(tenantId:string,roomId:string):RoomPersona[]{return (this.db.prepare("SELECT body FROM hmo_room_personas WHERE tenant_id=? AND room_id=? ORDER BY persona_id").all(tenantId,roomId) as Array<{body:string}>).map(row=>JSON.parse(row.body) as RoomPersona);}
   putPersona(principal:HearMeOutPrincipalV1,roomId:string,persona:{voice?:string;personaId:string;targetTenantId?:string;displayName:string;wakeNames?:string[];transportHealthy?:boolean;avatarUrl?:string;idleAvatarUrl?:string;talkingAvatarUrl?:string}):RoomPersona{this.requireRoom(principal.tenantId,roomId);const value:RoomPersona={personaId:cleanId(persona.personaId,"personaId"),targetTenantId:cleanId(persona.targetTenantId??persona.personaId,"targetTenantId"),displayName:cleanLabel(persona.displayName,"displayName",120),wakeNames:[...new Set((persona.wakeNames??[]).map(value=>cleanLabel(value,"wakeName",96)))].slice(0,50),joinedByUserId:principal.userId,joinedAt:new Date().toISOString(),transportHealthy:persona.transportHealthy===true,...(persona.voice?{voice:cleanLabel(persona.voice,"voice",200)}:{}),...personaAssets(persona)};this.db.prepare("INSERT INTO hmo_room_personas(tenant_id,room_id,persona_id,body) VALUES(?,?,?,?) ON CONFLICT(tenant_id,room_id,persona_id) DO UPDATE SET body=excluded.body").run(principal.tenantId,roomId,value.personaId,JSON.stringify(value));return value;}
@@ -226,7 +401,33 @@ async function handleApi(request:IncomingMessage,response:ServerResponse,url:URL
     const presence=url.pathname.match(/^\/api\/hearmeout\/rooms\/([^/]+)\/presence$/);
     if(request.method==="POST"&&presence){requireSameOrigin(request);const body=await readJson(request);return sendJson(response,200,rooms.heartbeatPresence(principal,decodeURIComponent(presence[1]!),requiredText(body.connectionId,"connectionId",200)));}
     const chat=url.pathname.match(/^\/api\/hearmeout\/rooms\/([^/]+)\/chat$/);
-    if(chat){const roomId=decodeURIComponent(chat[1]!);requireMembership(rooms,principal,roomId);if(request.method==="GET")return sendJson(response,200,{messages:consoleStore.listChat(principal.tenantId,roomId),surface:"commlink"});if(request.method==="POST"){requireSameOrigin(request);const body=await readJson(request);return sendJson(response,201,{message:consoleStore.appendChat(principal,roomId,requiredText(body.text,"text",2000)),surface:"legacy-room-chat"});}}
+    if(chat){const roomId=decodeURIComponent(chat[1]!);requireMembership(rooms,principal,roomId);
+      if(request.method==="GET"){
+        const afterParam=url.searchParams.has("after")?(url.searchParams.get("after")??""):undefined;
+        let limit:number|undefined;const rawLimit=url.searchParams.get("limit");
+        if(rawLimit!==null){if(!/^\d+$/.test(rawLimit))throw new Error("HearMeOut chat limit is invalid");limit=Number(rawLimit);}
+        const messages=consoleStore.listChat(principal.tenantId,roomId,limit,afterParam);
+        // Reading is what a receipt records: the reader is read up to the
+        // newest message this response actually showed them.
+        if(messages.length)consoleStore.markChatRead(principal.tenantId,roomId,principal.userId,messages[messages.length-1]!.id);
+        else if(afterParam)consoleStore.markChatRead(principal.tenantId,roomId,principal.userId,afterParam);
+        else consoleStore.markChatRead(principal.tenantId,roomId,principal.userId,null);
+        return sendJson(response,200,{messages,surface:"commlink",...(afterParam!==undefined?{nextAfter:messages.length?messages[messages.length-1]!.id:afterParam}:{})});
+      }
+      if(request.method==="POST"){requireSameOrigin(request);const body=await readJson(request);const kind=principal.userId.startsWith("service:")?"service":"human",messageId=typeof body.id==="string"&&body.id?cleanId(body.id,"messageId"):undefined;return sendJson(response,201,{message:consoleStore.appendChat(principal,roomId,requiredText(body.text,"text",2000),kind,principal.displayName,messageId,crewProvenance(principal,roomId,body)),surface:"legacy-room-chat"});}}
+    const chatReceipts=url.pathname.match(/^\/api\/hearmeout\/rooms\/([^/]+)\/chat\/receipts$/);
+    if(request.method==="GET"&&chatReceipts){const roomId=decodeURIComponent(chatReceipts[1]!);requireMembership(rooms,principal,roomId);return sendJson(response,200,{receipts:consoleStore.listChatReceipts(principal.tenantId,roomId)});}
+    const packets=url.pathname.match(/^\/api\/hearmeout\/rooms\/([^/]+)\/packets$/);
+    if(request.method==="POST"&&packets){requireSameOrigin(request);const roomId=decodeURIComponent(packets[1]!);requireMembership(rooms,principal,roomId);const body=await readJson(request),packetId=requiredText(body.packetId,"packetId",200);
+      if(body.action==="escalate"){const packet=consoleStore.escalatePacket(principal,roomId,packetId);consoleStore.appendSystem(principal.tenantId,roomId,`Packet ${packet.packetId} is escalated to MT. Ruling needed: ${packet.rulingNeeded??packet.issue}`,`packet-escalated:${packet.packetId}`);return sendJson(response,200,{packet});}
+      if(body.action==="rule"){const packet=consoleStore.recordPacketRuling(principal,roomId,packetId,{text:body.rulingText,messageId:body.rulingMessageId});return sendJson(response,200,{packet});}
+      if(body.action==="close"){return sendJson(response,200,{packet:consoleStore.closePacket(principal,roomId,packetId)});}
+      if(body.position&&typeof body.position==="object"&&!Array.isArray(body.position))return sendJson(response,201,{packet:consoleStore.appendPacketPosition(principal,roomId,packetId,body.position as {stance:unknown;body:unknown;evidence?:unknown})});
+      if(body.attempt&&typeof body.attempt==="object"&&!Array.isArray(body.attempt))return sendJson(response,201,{packet:consoleStore.appendPacketAttempt(principal,roomId,packetId,body.attempt as {what:unknown})});
+      if(body.riskOfActing!==undefined||body.riskOfWaiting!==undefined||body.rulingNeeded!==undefined)return sendJson(response,200,{packet:consoleStore.setPacketFields(principal,roomId,packetId,body)});
+      return sendJson(response,201,{packet:consoleStore.createPacket(principal,roomId,{packetId,issue:requiredText(body.issue,"issue",500),scope:requiredText(body.scope,"scope",64)})});}
+    const packetRead=url.pathname.match(/^\/api\/hearmeout\/rooms\/([^/]+)\/packets\/([^/]+)$/);
+    if(request.method==="GET"&&packetRead){const roomId=decodeURIComponent(packetRead[1]!),packetId=decodeURIComponent(packetRead[2]!);requireMembership(rooms,principal,roomId);const packet=consoleStore.getPacket(principal.tenantId,roomId,packetId);if(!packet)return sendJson(response,404,{error:"packet_not_found",message:"Crew packet not found"});return sendJson(response,200,{packet});}
     if(url.pathname==="/api/hearmeout/music/library"&&request.method==="GET")return sendJson(response,200,rooms.musicLibrary(principal,Number(url.searchParams.get("offset")??0)));
     if(url.pathname==="/api/hearmeout/music/favorites"&&request.method==="POST"){requireSameOrigin(request);const body=await readJson(request),roomId=requiredText(body.roomId,"roomId",160);requireMembership(rooms,principal,roomId);const session=rooms.getSession(principal.tenantId,roomId,"music"),item=[session.current,...session.queue].find(entry=>entry?.requestId===body.requestId)?.item;if(!item)throw new Error("Track is no longer in the room queue");return sendJson(response,201,rooms.saveFavorite(principal,item));}
     const favorite=url.pathname.match(/^\/api\/hearmeout\/music\/favorites\/([a-f0-9]{64})$/);
@@ -328,6 +529,27 @@ function roomDetail(runtime:SqliteHearMeOutRoomMediaRuntime,store:HearMeOutRoomC
 function safePresence(runtime:SqliteHearMeOutRoomMediaRuntime,tenantId:string,roomId:string){try{return runtime.listActivePresence(tenantId,roomId)}catch{return[]}}
 function publicActivity(runtime:SqliteHearMeOutRoomMediaRuntime,tenantId:string,roomId:string){const movie=runtime.getSession(tenantId,roomId,"movie"),music=runtime.getSession(tenantId,roomId,"music");return{watchParty:Boolean(movie.current),musicBot:Boolean(music.current||music.queue.length),watchState:movie.current?movie.playback.status:"idle",musicState:music.current?music.playback.status:"idle"};}
 function requireMembership(rooms:SqliteHearMeOutRoomMediaRuntime,principal:HearMeOutPrincipalV1,roomId:string){const members=rooms.listMembers(principal.tenantId,roomId);if(!members.some(item=>item.userId===principal.userId))throw new Error("HearMeOut room membership is required");}
+// Provenance for crew table messages. The seat is stamped here, from the
+// authenticated principal, and anything the request body claimed about who
+// is speaking is ignored outright — body.meta.seat is never read. Only the
+// annotation fields a poster legitimately supplies (scope, and the relay
+// pointer naming whose words she is carrying) are taken from the body, and
+// only after their shape is validated.
+function crewProvenance(principal:HearMeOutPrincipalV1,roomId:string,body:Record<string,unknown>):RoomChatProvenanceV1|undefined{
+  if(roomId!==CREW_TABLE_ROOM_ID)return undefined;
+  const meta:RoomChatProvenanceV1={seat:crewSeatForPrincipal(principal)};
+  const raw=body.meta;
+  if(raw&&typeof raw==="object"&&!Array.isArray(raw)){
+    const record=raw as Record<string,unknown>;
+    if(typeof record.scope==="string"&&/^[a-z0-9][a-z0-9-]{0,63}$/.test(record.scope))meta.scope=record.scope;
+    const relay=record.relayOf;
+    if(relay&&typeof relay==="object"&&!Array.isArray(relay)){
+      const relayRecord=relay as Record<string,unknown>,relaySeat=relayRecord.seat==="mt"?"mt":crewSeatForServiceId(relayRecord.seat);
+      if(relaySeat)meta.relayOf={seat:relaySeat,...(typeof relayRecord.messageId==="string"&&/^[A-Za-z0-9._:@/-]{1,200}$/.test(relayRecord.messageId)?{messageId:relayRecord.messageId}:{})};
+    }
+  }
+  return meta;
+}
 async function readPersonaAudio(request:IncomingMessage,origin:string,tenantId:string,path:string){
  if(!/^\/v1\/media\/assets\/[A-Za-z0-9._-]+\/content\?tenantId=/.test(path))throw Error('Invalid persona audio asset');
  const headers=new Headers({'x-spmt-app':'hearmeout','x-spmt-tenant':tenantId});if(request.headers.cookie)headers.set('cookie',request.headers.cookie);
@@ -475,13 +697,32 @@ function button(label,fn,extra=''){const b=document.createElement('button');b.ty
 window.addEventListener('beforeunload',()=>{closeWatchWindow();rtc?.close();if(micStream)for(const t of micStream.getTracks())t.stop();clearInterval(heartbeatTimer);cancelAnimationFrame(meterFrame)});view('home');const invitedRoom=new URLSearchParams(location.search).get('roomId');if(invitedRoom){view('rooms');void showRoom(invitedRoom)};
 })();`;
 
-async function resolvePrincipal(request:IncomingMessage,spmtOrigin:string):Promise<HearMeOutPrincipalV1>{const guest=guestConfigFrom(process.env);if(guest){const guestPrincipal=verifyGuestCookieValue(readCookie(request,GUEST_COOKIE),guest);if(guestPrincipal)return guestPrincipal;}const twitch=twitchLoginConfigFrom(process.env);if(twitch){const twitchPrincipal=verifyTwitchSessionCookie(readCookie(request,TWITCH_SESSION_COOKIE),twitch);if(twitchPrincipal)return twitchPrincipal;}const headers:Record<string,string>={accept:"application/json","x-spmt-app":"hearmeout"};if(request.headers.cookie)headers.cookie=request.headers.cookie;const response=await fetch(`${spmtOrigin}/v1/session`,{headers,redirect:"manual",signal:AbortSignal.timeout(5000)});if(!response.ok)throw Object.assign(new Error(response.status===401||response.status===403?"Sign in to SpaceMountain before using Hear Me Out":"SPMT session service is temporarily unavailable"),{status:response.status===401||response.status===403?401:503});const value=await response.json() as Record<string,unknown>,userId=typeof value.actorId==="string"?value.actorId:"",tenantId=Array.isArray(value.tenantIds)&&typeof value.tenantIds[0]==="string"?value.tenantIds[0]:"",scopes=Array.isArray(value.scopes)?value.scopes.filter((item):item is string=>typeof item==="string"):[];if(!userId||!tenantId)throw new Error("SPMT session has no user or tenant");const admin=scopes.some(scope=>scope==="*"||scope==="admin"||scope.startsWith("admin:")||scope.endsWith(":any")),displayName=typeof value.displayName==="string"&&value.displayName.trim()?value.displayName.trim():typeof value.username==="string"&&value.username.trim()?value.username.trim():userId;return{tenantId,userId,displayName,roles:admin?["admin"]:["member"]};}
+async function resolvePrincipal(request:IncomingMessage,spmtOrigin:string):Promise<HearMeOutPrincipalV1>{const guest=guestConfigFrom(process.env);if(guest){const guestPrincipal=verifyGuestCookieValue(readCookie(request,GUEST_COOKIE),guest);if(guestPrincipal)return guestPrincipal;}const twitch=twitchLoginConfigFrom(process.env);if(twitch){const twitchPrincipal=verifyTwitchSessionCookie(readCookie(request,TWITCH_SESSION_COOKIE),twitch);if(twitchPrincipal)return twitchPrincipal;}const authorization=request.headers.authorization;if(typeof authorization==="string"&&authorization.startsWith("Bearer ")){
+    // The crew seats' road, copied from the broadcast service validation
+    // below: a Bearer token is validated against SPMT's session endpoint,
+    // and only an SPMT service actor whose identity is one of the three
+    // crew seats becomes a principal this way. The seat is whatever the
+    // validated identity says it is — one credential binds exactly one
+    // seat, and a presented Bearer credential that fails never falls
+    // through to the cookie roads.
+    const serviceResponse=await fetch(`${spmtOrigin}/v1/session`,{headers:{accept:"application/json","x-spmt-app":"hearmeout",authorization},redirect:"manual",signal:AbortSignal.timeout(5000)});
+    if(!serviceResponse.ok)throw Object.assign(new Error(serviceResponse.status===401||serviceResponse.status===403?"Service authorization failed":"SPMT session service is temporarily unavailable"),{status:serviceResponse.status===401||serviceResponse.status===403?401:503});
+    const serviceValue=await serviceResponse.json() as Record<string,unknown>;
+    if(serviceValue.actorType!=="service")throw Object.assign(new Error("Only SPMT service actors may use the HearMeOut Bearer road"),{status:403});
+    const seat=crewSeatForServiceId(serviceValue.actorId);
+    if(!seat)throw Object.assign(new Error("This service identity is not a crew seat"),{status:403});
+    const serviceTenantId=Array.isArray(serviceValue.tenantIds)&&typeof serviceValue.tenantIds[0]==="string"?serviceValue.tenantIds[0]:"";
+    if(!serviceTenantId)throw new Error("SPMT session has no tenant");
+    return{tenantId:serviceTenantId,userId:`service:${seat}`,displayName:crewSeatDisplayName(seat),roles:["member"]};
+  }const headers:Record<string,string>={accept:"application/json","x-spmt-app":"hearmeout"};if(request.headers.cookie)headers.cookie=request.headers.cookie;const response=await fetch(`${spmtOrigin}/v1/session`,{headers,redirect:"manual",signal:AbortSignal.timeout(5000)});if(!response.ok)throw Object.assign(new Error(response.status===401||response.status===403?"Sign in to SpaceMountain before using Hear Me Out":"SPMT session service is temporarily unavailable"),{status:response.status===401||response.status===403?401:503});const value=await response.json() as Record<string,unknown>,userId=typeof value.actorId==="string"?value.actorId:"",tenantId=Array.isArray(value.tenantIds)&&typeof value.tenantIds[0]==="string"?value.tenantIds[0]:"",scopes=Array.isArray(value.scopes)?value.scopes.filter((item):item is string=>typeof item==="string"):[];if(!userId||!tenantId)throw new Error("SPMT session has no user or tenant");const admin=scopes.some(scope=>scope==="*"||scope==="admin"||scope.startsWith("admin:")||scope.endsWith(":any")),displayName=typeof value.displayName==="string"&&value.displayName.trim()?value.displayName.trim():typeof value.username==="string"&&value.username.trim()?value.username.trim():userId;return{tenantId,userId,displayName,roles:admin?["admin"]:["member"]};}
 function makeRoomId(name:string){const slug=name.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g,"-").replace(/^-+|-+$/g,"").slice(0,48)||"room";return`${slug}-${Date.now().toString(36)}-${randomBytes(3).toString("hex")}`;}
 async function readJson(request:IncomingMessage,maxBytes=MAX_BODY_BYTES):Promise<Record<string,unknown>>{const chunks:Buffer[]=[];let total=0;for await(const chunk of request){const part=Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk);total+=part.byteLength;if(total>maxBytes)throw new Error("HearMeOut request body is too large");chunks.push(part)}if(!chunks.length)return{};const parsed=JSON.parse(Buffer.concat(chunks).toString("utf8"));if(!parsed||typeof parsed!=="object"||Array.isArray(parsed))throw new Error("HearMeOut request must be a JSON object");return parsed as Record<string,unknown>;}
 function requiredText(value:unknown,name:string,max:number){if(typeof value!=="string"||!value.trim()||value.trim()!==value||value.length>max||/[\r\n\0]/.test(value))throw new Error(`HearMeOut ${name} is invalid`);return value;}
 function cleanLabel(value:unknown,name:string,max:number){const text=String(value??"").trim();if(!text||text.length>max||/[\r\n\0]/.test(text))throw new Error(`HearMeOut ${name} is invalid`);return text;}
 function cleanMessage(value:unknown){const text=String(value??"").trim();if(!text||text.length>2000||/\0/.test(text))throw new Error("HearMeOut chat message is invalid");return text;}
 function cleanId(value:unknown,name:string){const text=String(value??"").trim();if(!/^[A-Za-z0-9._:@/-]{1,200}$/.test(text))throw new Error(`HearMeOut ${name} is invalid`);return text;}
+function cleanScope(value:unknown){const text=String(value??"").trim();if(!/^[a-z0-9][a-z0-9-]{0,63}$/.test(text))throw new Error("HearMeOut scope is invalid");return text;}
+function cleanPacketText(value:unknown,name:string,max:number){const text=String(value??"").trim();if(!text||text.length>max||/\0/.test(text))throw new Error(`HearMeOut packet ${name} is invalid`);return text;}
 function personaAssets(value:{avatarUrl?:string;idleAvatarUrl?:string;talkingAvatarUrl?:string}){const result:Record<string,string>={};for(const key of ["avatarUrl","idleAvatarUrl","talkingAvatarUrl"] as const){const input=value[key];if(!input)continue;const url=new URL(input);if(url.protocol!=="https:"||url.username||url.password)throw new Error("HearMeOut persona avatar URL is invalid");result[key]=url.toString()}return result;}
 function playableUrl(value:unknown){if(typeof value!=="string"||!value.trim()||value.length>3000)throw new Error("HearMeOut playback URL is invalid");let url:URL;try{url=new URL(value)}catch{throw new Error("HearMeOut playback URL is invalid")};if(url.protocol!=="https:"&&url.protocol!=="http:")throw new Error("HearMeOut playback URL must use HTTP or HTTPS");if(url.username||url.password)throw new Error("HearMeOut playback URL cannot contain credentials");return url.toString();}
 function optionalDuration(value:unknown){if(value===undefined||value===null||value==="")return undefined;const n=Math.trunc(Number(value));if(!Number.isSafeInteger(n)||n<0||n>24*60*60)throw new Error("HearMeOut duration is invalid");return n;}
