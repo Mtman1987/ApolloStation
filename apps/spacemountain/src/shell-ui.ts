@@ -196,6 +196,16 @@ export class SpaceMountainShellUi {
     if (root.dataset.spmtView === "app") {
       main.style.setProperty("padding", "0", "important");
       main.style.setProperty("overflow", "hidden", "important");
+    } else if (root.dataset.spmtView === "account" || root.dataset.spmtView === "settings" || root.dataset.spmtView === "apps") {
+      // Document views render in the same fixed main box the geometry sets
+      // above, but their pages run taller than the box. The stylesheet's
+      // unscoped overflow:hidden on .spmt-space-main then clipped the page
+      // bottom with no scrollbar anywhere (the Account page's lower
+      // sections, including the Restream keeper card, were unreachable
+      // except by zooming out). Give the document views their scroll back,
+      // the same overflow the service surface branch sets for its main.
+      main.style.setProperty("overflow-y", "auto", "important");
+      main.style.setProperty("overflow-x", "hidden", "important");
     }
     dock.style.setProperty("position", "fixed", "important");
     dock.style.setProperty("left", `${dockLeft}px`, "important");
