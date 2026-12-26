@@ -1,8 +1,9 @@
 # Donor origin overrides (production)
 
-Status: non-auth operational hardening. These defaults still point at retired
-Fly donor hosts so existing behaviour does not break. Production Hostless
-nodes should set the overrides below so traffic stays inside Apollo.
+Status: non-auth operational hardening. The live code defaults below now
+point at Apollo Hostless nodes; the retired Fly donor hosts are gone from
+live defaults. Production Hostless nodes may still set the overrides below
+for a split deployment.
 
 ## Rule
 
@@ -14,10 +15,11 @@ nodes should set the overrides below so traffic stays inside Apollo.
 
 | App / path | Env name | Suggested Apollo value | Code default (fallback) |
 |------------|----------|------------------------|-------------------------|
-| Nebula Mosaic → StreamWeaver image API | `STREAMWEAVER_URL` | `https://apollo-node-2.hostless.app` | `https://streamweaver-new.fly.dev` |
+| Nebula Mosaic image generation | `MOSAIC_IMAGE_PROVIDER` | Pollinations direct from Node 2 (no StreamWeaver hop) | `pollinations` |
 | HearMeOut Lounge / donor bridge | `HEARMEOUT_DONOR_ORIGIN` | `https://apollo-node-2.hostless.app` (now the code default; `/api/internal/lounge/media` served by Apollo HearMeOut on Node 2) | `https://apollo-node-2.hostless.app` |
 | HearMeOut prepared media / voice bridge | `HEARMEOUT_VOICE_BRIDGE_ORIGIN` | Node 2 loopback worker `http://127.0.0.1:3215` (default in start-node) | donor `/watch/youtube/*`, `/voice-bridge`, `/persona` routes in services/hearmeout-voice; retired Fly origin rejected |
 | HMO spotlight broadcast | `SPOTLIGHT_ENDPOINT` | DSH community-spotlight on Node 1 when live | `https://apollo-node-1.hostless.app/api/community-spotlight` |
+| StreamWeaver card-pack overlay page | `STREAMWEAVER_URL` | `https://apollo-node-2.hostless.app` (now the code default; `/overlay/card-pack` page still to land on Node 2) | `https://apollo-node-2.hostless.app` |
 | StreamWeaver card-pack render → DSH | `DISCORD_STREAM_HUB_URL` | `https://apollo-node-1.hostless.app` (now the code default; receiver route still to land on Node 1 DSH) | `https://apollo-node-1.hostless.app` |
 
 ## Node placement
