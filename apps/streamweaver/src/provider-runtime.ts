@@ -9,6 +9,7 @@ import {awardStreamWeaverProviderEvent} from "./provider-event-awards.js";
 import { SqliteStreamWeaverShoutoutStore, STREAMWEAVER_KNOWN_BOTS } from "./shoutout-store.js";
 import { StreamWeaverPresentationRuntime } from "./stream-presentation-runtime.js";
 import { StreamWeaverAdminEconomy } from "./economy-admin.js";
+import { StreamWeaverAutomationConsumer } from "./automation/automation-consumer.js";
 import { StreamRewardRequestError } from "./reward-runtime.js";
 import { StreamWeaverTwitchEventSub, type StreamWeaverTwitchEvent } from "./twitch-eventsub.js";
 import { STREAMWEAVER_DONOR_COMMANDS } from "./donor-command-catalog.js";
@@ -108,6 +109,7 @@ export class StreamWeaverProviderRuntime {
   private readonly botActionReplies: StreamWeaverBotActionReplies | AsyncStreamWeaverBotActionReplies;
   private readonly botActionRepliesReady:Promise<void>;
   private readonly installedFlows: StreamWeaverInstalledFlowConsumer;
+  readonly automation: StreamWeaverAutomationConsumer;
   private closePromise?:Promise<void>;
   constructor(private readonly options: StreamWeaverProviderRuntimeOptionsV1) {
     const rideStoreMode=options.simulation===true?"sqlite":process.env.STREAMWEAVER_RIDE_STORE??"sqlite";
@@ -299,6 +301,39 @@ export class StreamWeaverProviderRuntime {
       ...(spaceMountainGoLive ? [spaceMountainGoLive] : []),
     ];
     this.replies = new StreamWeaverPersonaReplyReconciler(this.summons, options.client, egress, { ...(options.now ? { now: options.now } : {}), ...(options.retryDelayMs ? { retryDelayMs: options.retryDelayMs } : {}) });
+    const twitchModeration = grants ? async (request: import("./automation/automation-host.js").AutomationTwitchModerationRequest): Promise<boolean> => {
+      const grant = await grants.getGrant({ tenantId: request.tenantId, capability: "moderation:manage" });
+      if (grant.status !== "ready") return false;
+      const fetchImpl = options.providerFetch ?? fetch;
+      const headers = { "client-id": grant.clientId, authorization: `Bearer ${grant.accessToken}`, accept: "application/json" };
+      try {
+        const userResponse = await fetchImpl(`https://api.twitch.tv/helix/users?login=${encodeURIComponent(request.userName.toLowerCase())}`, { headers, signal: AbortSignal.timeout(15_000) });
+        if (!userResponse.ok) return false;
+        const userJson = await userResponse.json() as { data?: Array<{ id?: string }> };
+        const targetUserId = userJson.data?.[0]?.id;
+        if (!targetUserId) return false;
+        const moderatorId = grant.moderatorId ?? grant.broadcasterId;
+        if (request.operation === "unban") {
+          const response = await fetchImpl(`https://api.twitch.tv/helix/moderation/bans?broadcaster_id=${encodeURIComponent(grant.broadcasterId)}&moderator_id=${encodeURIComponent(moderatorId)}&user_id=${encodeURIComponent(targetUserId)}`, { method: "DELETE", headers, signal: AbortSignal.timeout(15_000) });
+          return response.ok;
+        }
+        const response = await fetchImpl(`https://api.twitch.tv/helix/moderation/bans?broadcaster_id=${encodeURIComponent(grant.broadcasterId)}&moderator_id=${encodeURIComponent(moderatorId)}`, { method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify({ data: { user_id: targetUserId, ...(request.operation === "timeout" ? { duration: Math.max(1, Math.trunc(request.durationSeconds ?? 600)) } : {}), ...(request.reason ? { reason: request.reason } : {}) } }), signal: AbortSignal.timeout(15_000) });
+        return response.ok;
+      } catch { return false; }
+    } : undefined;
+    this.automation = new StreamWeaverAutomationConsumer({
+      databasePath: options.databasePath,
+      economy: this.economy,
+      pokemon: this.pokemon,
+      egress,
+      enabled: options.allowProviderWrites === true && options.simulation !== true,
+      ...(twitchModeration ? { twitchModeration } : {}),
+      botName: (tenantId) => this.settings.get(tenantId)?.displayName,
+    });
+    this.automation.setProviderEventConnections((options.connections ?? []).filter(connection => connection.provider === "twitch" && connection.desired).map(connection => ({ tenantId: connection.tenantId, connectionId: connection.connectionId, channelId: connection.channelId })));
+    this.messageObservers.push({ id: "streamweaver.automation", observe: (message) => this.automation.observe(message) });
+    const automationStats = this.automation.stats();
+    console.log(`[StreamWeaver] automation engine live: ${automationStats.triggerTypes} trigger types, ${automationStats.subActionTypes} sub-action types, ${automationStats.tenants} configured tenant(s), ${automationStats.actions} action(s), ${automationStats.commands} command(s), ${automationStats.triggers} trigger(s)`);
   }
   consumerIds() { return this.consumers.map((consumer) => consumer.id); }
   setBotShare(tenantId: string, enabled: boolean) { this.relayStore.setBotShare(tenantId, enabled); }
@@ -316,6 +351,7 @@ export class StreamWeaverProviderRuntime {
       const kind=event.type==="raid"?"raid":event.type==="follow"?"follow":event.type==="subscribe"||event.type==="resubscribe"?"subscribe":event.type==="gift-bomb"?"gift-bomb":event.type==="cheer"?"cheer":undefined;
       if(kind)await this.stellaLoungeHost.reactToEvent({tenantId:event.tenantId,eventId:event.id,kind,actor:event.displayName||event.username,...(kind==="raid"?{viewers:event.units}:{}),...(kind==="cheer"||kind==="gift-bomb"?{amount:event.units}:{})}).catch(()=>undefined);
     }
+    await this.automation.handleProviderEvent(event).catch(()=>undefined);
     const canonicalUserId=event.userId?await new StreamWeaverSpmtIdentityResolver(this.options.client).resolve({tenantId:event.tenantId,provider:"twitch",providerUserId:event.userId,username:event.username,displayName:event.displayName}):undefined;
     const source=event.redemptionId?`twitch-reward:${event.redemptionId}`:`eventsub:${event.id}`,eventName=event.rewardId?`reward:${event.rewardId}`:event.type;
     if(event.type!=="reward")awardStreamWeaverProviderEvent(this.community,this.economy,{tenantId:event.tenantId,event:`twitch:${event.type}`,sourceId:source,userId:canonicalUserId??"",units:event.units??1});
@@ -362,6 +398,7 @@ export class StreamWeaverProviderRuntime {
       await this.botActionReplies.close();
       this.shoutoutStore.close();this.eventsub?.close();await this.community.close();this.pokemon.close();
       this.secureChoices.close();this.research.close();this.translations.close();this.runtimeSettings.close();
+      this.automation.close();
       this.flows.close();this.relayStore.close();this.economy.close();this.commandState.close();this.summons.close();this.settings.close();
       await Promise.all([
         this.bicReady.catch(()=>undefined).then(()=>this.bic.close()),
