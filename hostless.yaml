@@ -10,7 +10,7 @@ build_context_directory: /
 start_command: "node scripts/hostless/start-node.mjs"
 health_check:
   type: http
-  http_path: /health/ready
+  http_path: "/health/ready"
   interval_in_seconds: 30
 scaling:
   min_replicas: 1
@@ -20,6 +20,8 @@ scaling:
 
 # One lightweight dispatcher services the Turso-backed queue. Do not create one
 # Hostless cron job per task; task schedules and continuation state live in Turso.
+# Bulletin is retired from the Node 1 supervisor; keep its orphaned dispatcher
+# paused until a separately reviewed activation change restores the service.
 cron_jobs:
   - name: apollo-bulletin-resumer
     command: "node tools/apollo-bulletin/cron-tick.mjs"
@@ -27,4 +29,4 @@ cron_jobs:
     timezone_utc_offset: 0
     cpus: 0.01
     memory: 128
-    status: active
+    status: paused
