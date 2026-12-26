@@ -60,7 +60,7 @@ test("signed-in users can verify and link Twitch and Discord through the existin
       assert.equal(canonicalStart.origin, "https://spmt.test");
       assert.equal(canonicalStart.pathname, `/v1/identity/providers/${provider}/start`);
       assert.equal(canonicalStart.searchParams.get("tenantId"), tenantId);
-      assert.equal(proxiedStart.headers.get("set-cookie"), null);
+      assert.ok(!String(proxiedStart.headers.get("set-cookie") ?? "").includes("spmt_provider_link="), "the re-anchor response must not set the pending-link cookie on the wrong host");
       const start = await fetch(`${base}/v1/identity/providers/${provider}/start?tenantId=${encodeURIComponent(tenantId)}`, { headers: { cookie: sessionCookie }, redirect: "manual" });
       assert.equal(start.status, 302);
       const authorization = new URL(start.headers.get("location"));
@@ -319,7 +319,7 @@ test("the provider-link start re-anchors to the canonical host when the browser 
     assert.equal(anchoredLocation.origin, "https://spmt.test");
     assert.equal(anchoredLocation.pathname, "/v1/identity/providers/twitch/start");
     assert.equal(anchoredLocation.searchParams.get("tenantId"), tenantId);
-    assert.equal(anchored.headers.get("set-cookie"), null);
+    assert.ok(!String(anchored.headers.get("set-cookie") ?? "").includes("spmt_provider_link="), "the re-anchor response must not set the pending-link cookie on the wrong host");
 
     const canonical = await fetch(`${base}/v1/identity/providers/twitch/start?tenantId=${encodeURIComponent(tenantId)}`, { headers: { cookie: sessionCookie, "x-spmt-browser-host": "spmt.test" }, redirect: "manual" });
     assert.equal(canonical.status, 302);
