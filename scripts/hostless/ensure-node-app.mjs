@@ -36,6 +36,26 @@ if (typeof startScript !== "string" || !startScript.trim()) {
   fail(`No package.json script hostless:${nodeKey} exists yet. This node's role-specific runtime entrypoint must be implemented and tested before Hostless can create or deploy its app. No Hostless resources were modified.`);
 }
 
+async function postJson(path, body, description) {
+  const response = await fetch(`${api}${path}`, {
+    method: "POST",
+    headers: { Authorization: token, Accept: "application/json", "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const text = await response.text();
+  let parsed;
+  try {
+    parsed = text ? JSON.parse(text) : {};
+  } catch {
+    parsed = { raw: text.slice(0, 500) };
+  }
+  if (!response.ok) {
+    const detail = parsed?.message ?? parsed?.error ?? `HTTP ${response.status}`;
+    fail(`${description} failed: ${detail}`);
+  }
+  return parsed;
+}
+
 async function request(path) {
   const response = await fetch(`${api}${path}`, {
     headers: { Authorization: token, Accept: "application/json" },
@@ -274,10 +294,50 @@ if (matching.length > 1) fail(`Multiple apps named ${node.app} exist in project 
 
 if (matching.length === 0) {
   console.log(`App ${node.app} does not exist. Creating it; Hostless may start an initial deployment automatically.`);
-  runCli(
-    ["create", "app", node.app, "--project", String(projectId), "--branch", process.env.GITHUB_REF_NAME ?? "main", "--yes", "--wait", "--json"],
-    `Create ${node.app}`,
-  );
+  if (nodeKey === "keeper") {
+    // The keeper is created through the API, not the CLI (Commander,
+    // 2026-12-26). The CLI's create carries no size at all: its POST
+    // /apps body is name/project/git/container fields only (read from
+    // the v0.1.9 CLI bundle), so a CLI-created app starts at the
+    // platform default of 0.1 vCPU / 256 MB. That default no longer
+    // fits Account 1 — what changed since November is the pool: Node 1
+    // now holds 0.49 vCPU / 896 MB of the shared 0.5 / 1024 free pool,
+    // leaving 0.01 / 128, and creation at the default was refused on
+    // allowance twice (runs 51950001466 and 51975376464). The API body
+    // below is the CLI's own create body plus the two fields that make
+    // the small size possible: webProcess set to the pool remainder
+    // (the documented scaling ranges allow maxCpu 0.01 and maxMemory
+    // 128; the repo's own cron job already runs at that size), and
+    // hostlessFilePath pointing at the keeper's own hostless-keeper.yaml
+    // so later folder deployments keep the small size instead of
+    // applying the root hostless.yaml's 0.49 / 896.
+    const created = await postJson("/apps", {
+      name: node.app,
+      projectId: String(projectId),
+      gitPlatform: "Github",
+      gitRepo: process.env.GITHUB_REPOSITORY ?? "Mtman1987/ApolloStation",
+      gitBranch: process.env.GITHUB_REF_NAME ?? "main",
+      gitCommitHash: commit,
+      containerPort: 8000,
+      dockerFilePath: "Dockerfile",
+      buildSystem: "auto",
+      hostlessFilePath: "hostless-keeper.yaml",
+      webProcess: { minReplicas: 1, maxReplicas: 1, maxCpu: 0.01, minMemory: 128, maxMemory: 128 },
+    }, `Create ${node.app} through the Hostless API at 0.01 vCPU / 128 MB`);
+    const createdName = created?.name ?? created?.app?.name ?? node.app;
+    const createdId = created?._id ?? created?.id ?? created?.app?._id ?? created?.app?.id ?? "unknown";
+    console.log(`Hostless API created ${createdName} (id ${createdId}) at the requested small size.`);
+    const confirmResponse = await request(`/projects/${encodeURIComponent(projectId)}/apps`);
+    const confirmApps = rows(confirmResponse, ["apps", "data", "items"]);
+    if (!confirmApps || !confirmApps.some((app) => normalize(nameOf(app)) === normalize(node.app))) {
+      fail(`Hostless API reported creating ${node.app} but the app does not appear in project ${projectId}; refusing to continue.`);
+    }
+  } else {
+    runCli(
+      ["create", "app", node.app, "--project", String(projectId), "--branch", process.env.GITHUB_REF_NAME ?? "main", "--yes", "--wait", "--json"],
+      `Create ${node.app}`,
+    );
+  }
 }
 // Preserve existing Nebula tenant/channel/runtime settings when Actions has no replacement values.\n// Runtime sync below only updates explicitly supplied non-empty values.
 if (nodeKey === "node2" && !process.env.SPMT_ORIGIN && process.env.APOLLO_SYNC_ONLY !== "1") {
