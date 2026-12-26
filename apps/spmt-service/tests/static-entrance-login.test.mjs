@@ -92,20 +92,28 @@ test("static SpaceMountain entrance rejects foreign origins and returns failed l
     assert.equal(rejected.status, 403);
     assert.equal(rejected.headers.get("set-cookie"), null);
 
-    const failed = await fetch(`${base}/v1/auth/browser-login`, {
-      method: "POST",
-      redirect: "manual",
-      headers: {
-        origin: "https://spacemountain.live",
-        "content-type": "application/x-www-form-urlencoded",
-      },
-      body: payload,
-    });
-    assert.equal(failed.status, 303);
-    const location = new URL(failed.headers.get("location"));
-    assert.equal(location.origin, "https://spacemountain.live");
-    assert.equal(location.searchParams.get("loginError"), "1");
-    assert.equal(failed.headers.get("set-cookie"), null);
+    for (const origin of [
+      "https://spacemountain.live",
+      "http://spacemountain.live",
+      "http://www.spacemountain.live",
+      "http://spmt.live",
+      "http://www.spmt.live",
+    ]) {
+      const failed = await fetch(`${base}/v1/auth/browser-login`, {
+        method: "POST",
+        redirect: "manual",
+        headers: {
+          origin,
+          "content-type": "application/x-www-form-urlencoded",
+        },
+        body: payload,
+      });
+      assert.equal(failed.status, 303, `${origin} must pass the service origin allowlist`);
+      const location = new URL(failed.headers.get("location"));
+      assert.equal(location.origin, origin);
+      assert.equal(location.searchParams.get("loginError"), "1");
+      assert.equal(failed.headers.get("set-cookie"), null);
+    }
   } finally {
     await service.close().catch(() => undefined);
     rmSync(directory, { recursive: true, force: true });
