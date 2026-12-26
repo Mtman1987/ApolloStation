@@ -102,3 +102,24 @@ test("standalone keeper app is wired as its own dormant role on Account 1", asyn
   assert.match(envSync, /APOLLO_RUNTIME_KEEPER_SPMT_KEEPER_SERVICE_TOKEN: \$\{\{ secrets\.RESTREAM_CONTROL_CREDENTIAL \}\}/);
   assert.equal(envSync.includes("APOLLO_RUNTIME_KEEPER_RESTREAM_PASSWORD"), false);
 });
+
+test("Node 3 is created through the Hostless API at the standard node size, and create-only stops before sync and deploy", async () => {
+  const [ensure, envSync] = await Promise.all([
+    read("scripts/hostless/ensure-node-app.mjs"),
+    read(".github/workflows/hostless-env-sync.yml"),
+  ]);
+  // Both API-created apps carry their explicit sizes in one table: the
+  // keeper keeps its Account 1 remainder size, and Node 3 gets the
+  // standard node size inside Account 3's empty free pool.
+  assert.match(ensure, /keeper: \{ maxCpu: 0\.01, minMemory: 128, maxMemory: 128, hostlessFilePath: "hostless-keeper\.yaml" \}/);
+  assert.match(ensure, /node3: \{ maxCpu: 0\.49, minMemory: 896, maxMemory: 896, hostlessFilePath: "hostless\.yaml" \}/);
+  assert.match(ensure, /webProcess: \{ minReplicas: 1, maxReplicas: 1, maxCpu: apiCreation\.maxCpu, minMemory: apiCreation\.minMemory, maxMemory: apiCreation\.maxMemory \}/);
+  // Create-only mode is checked before the secret synchronization call,
+  // so a create-only run can never sync secrets or reach the deploy code.
+  assert.match(ensure, /process\.env\.APOLLO_CREATE_ONLY === "1"/);
+  assert.ok(ensure.indexOf('APOLLO_CREATE_ONLY === "1"') < ensure.indexOf("await syncRuntimeSecrets(projectId, node.app)"), "create-only check must precede secret sync");
+  // Env sync exposes the switch and keeps Node 3 on its own account token.
+  assert.match(envSync, /create_only:/);
+  assert.match(envSync, /APOLLO_CREATE_ONLY: \$\{\{ inputs\.create_only && '1' \|\| '' \}\}/);
+  assert.match(envSync, /inputs\.node == 'node3' && secrets\.HOSTLESS_NODE3_TOKEN/);
+});
