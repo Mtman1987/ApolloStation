@@ -60,7 +60,7 @@ function redactSensitiveLogText(value) {
 const app = express();
 const PORT = process.env.PORT || 3002;
 const APP_URL = process.env.APP_URL || '';
-const WORKER_SHARED_SECRET = String(process.env.HMO_WORKER_SHARED_SECRET || 'hearmeout-local-worker-development-only').trim();
+const WORKER_SHARED_SECRET = String(process.env.HMO_WORKER_SHARED_SECRET || 'hearmeout-local-worker-development-only').trim() || String(process.env.HEARMEOUT_WORKER_CREDENTIAL || '').trim();
 const WORKER_CALLBACK_HEADERS = WORKER_SHARED_SECRET
   ? { Authorization: `Bearer ${WORKER_SHARED_SECRET}` }
   : {};
@@ -1562,7 +1562,7 @@ if (RUN_LOUNGE) loungeProgram.configureMusicSource({
     if (Date.now() - lastSongFailureNoticeAt < 10 * 60_000) return;
     lastSongFailureNoticeAt = Date.now();
     try {
-      const response = await fetch('https://streamweaver-new.fly.dev/api/internal/hearmeout/lounge-song-unavailable', {
+      const response = await fetch(process.env.LOUNGE_SONG_UNAVAILABLE_URL || 'https://apollo-node-2.hostless.app/api/internal/hearmeout/lounge-song-unavailable', {
         method: 'POST',
         headers: { Authorization: `Bearer ${WORKER_SHARED_SECRET}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ title: String(title || '').slice(0, 120) }),
