@@ -18,7 +18,7 @@ export function hearMeOutBrowserCacheUrl(value:string|URL, origin:string){
   return url.origin===origin&&!url.username&&!url.password&&!url.search&&!url.hash&&/^\/watch\/youtube\/browser\/[A-Za-z0-9_-]{11}(?:\/(?:audio|video|prepare))?$/.test(url.pathname)?url:undefined;
 }
 
-// The existing DJ worker prepares media. It never receives Apollo room control
+// The Node 2 loopback media worker prepares media (donor routes, Apollo-hosted). It never receives Apollo room control
 // requests through this adapter, and its credential never enters FFmpeg argv.
 export function preparedHearMeOutUrl(value: string | URL, origin: string): URL | undefined {
   let url: URL;
@@ -34,7 +34,7 @@ export function preparedHearMeOutEnvironment(environment: NodeJS.ProcessEnv): He
   const origin = environment.HEARMEOUT_VOICE_BRIDGE_ORIGIN ?? '';
   const authorization = environment.HEARMEOUT_VOICE_BRIDGE_AUTHORIZATION ?? '';
   const tenantId = environment.HEARMEOUT_MEDIA_TENANT_ID ?? environment.HEARMEOUT_VOICE_BRIDGE_TENANT_ID ?? '';
-  if (origin !== 'https://hmo-dj-worker.fly.dev' || !/^Bearer [^\r\n]{16,}$/.test(authorization) || !/^[A-Za-z0-9._:-]{1,160}$/.test(tenantId)) throw Error('Existing HearMeOut prepared-media binding is incomplete');
+  if (!/^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(origin) || !/^Bearer [^\r\n]{16,}$/.test(authorization) || !/^[A-Za-z0-9._:-]{1,160}$/.test(tenantId)) throw Error('Existing HearMeOut prepared-media binding is incomplete');
   return { origin, authorization, tenantId };
 }
 
