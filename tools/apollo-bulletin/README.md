@@ -1,56 +1,40 @@
-# Apollo Bulletin — Personal Overlay Bay preset
+# Apollo Bulletin — retired runtime
 
-Apollo Bulletin is a preset inside the existing SpaceMountain Overlay Bay editor. It is not a second workspace or a standalone task dashboard.
+Apollo Bulletin's hosted runtime was retired on 2026-12-22 by PR #902. Its source, tests, and Overlay Bay component definitions remain in this repository for preservation and future review, but the Node 1 supervisor does not start `tools/apollo-bulletin/server.mjs`.
 
-## Use it
+**This is not an active production service.** The public `/bulletin/*` proxy and widget definitions are preserved source paths; they must not be treated as proof that the service is running or ready.
 
-1. Open Apollo Workspace → Overlay Bay.
-2. Select **Personal** output.
-3. Choose **Personal Bulletin** in the editor header. This creates a saved Personal Bulletin scene and selects it for the Personal output.
-4. The initial scene stays mostly open: it places small frames for installed Mission Control, StreamWeaver, and Discord Stream Hub apps when those apps are available, plus a Task Queue component.
-5. Add other sources from the existing app-frame list or the **Bulletin components** list, then move, resize, layer, lock, hide, duplicate, remove, and save them using the normal Overlay Bay editor.
+## Current operational state
 
-The preset uses the existing revision-aware workspace scene persistence and Personal overlay output.
+- Node 1 supervisor: Bulletin server is not launched.
+- Root `hostless.yaml`: the named `apollo-bulletin-resumer` cron is retained for traceability but must remain `paused` while the service is retired.
+- Queue and browser-session source adapters: preserved; no live production persistence or browser session is claimed.
+- Readiness: no production Bulletin readiness claim is valid while the supervisor remains retired.
+- No deployment, credential provisioning, DNS change, or data migration is implied by this documentation.
 
-## Reusable Bulletin components
+Hostless applies embedded cron-job changes only after a successful deployment. A repository change that marks the cron paused is not proof that the live Hostless cron has been paused; the exact Hostless resource state must be inspected separately.
 
-The editor exposes these widget sources under **Bulletin components**:
+## Historical design (not currently running)
 
-- Task Queue — create tasks and inspect/pause/resume/complete them.
-- Active Task — current dispatching, dispatched, and review-waiting work.
-- Review Requests — work waiting for explicit owner review.
-- Activity Log — recent task lifecycle events.
-- Scheduler — scheduled tasks and next run times.
-- Task History — completed and uncertain/failed dispatches.
+The former design used a Node 1 loopback service on port 3210, with SpaceMountain's integrated server proxying `/bulletin/*`. A single Hostless cron job woke once per minute and asked that service to process at most one due task. Task schedules, continuation state, activity, queue state, and browser storage were intended to use the existing shared Turso database rather than a Hostless volume.
 
-Each component is a normal Overlay Bay widget source with its own renderer URL and saved geometry. The task data remains in the Bulletin service; the scene stores only component configuration and layout.
+The former browser console used an isolated Chromium context and visible ChatGPT UI. Its intended safeguards included exact `https://chatgpt.com/c/<id>` conversation targeting, preservation of existing drafts, visible/enabled Send verification, bounded continuation cycles, standalone completion markers, and no automatic retry after an uncertain send. These are source-level design intentions, not current live behavior or verified production guarantees.
 
-Installed app frames are populated from the existing SpaceMountain app registry and use each app's registered launch URL. The task component renderer URLs are served from /bulletin/widgets/<component> and use the existing /bulletin/api/tasks service routes. /bulletin itself is only a small handoff page, not the primary dashboard.
+The old implementation accepted interactive password fallbacks for cron/browser access. Those fallbacks are not an acceptable activation contract. PR #910 contains dormant-source hardening for dedicated cron authentication and durable cron proof, but it is unmerged and does not reactivate the service.
 
-## Hostless
+## Requirements before any future reactivation
 
-Node 1 starts the Bulletin API/renderer on loopback port 3210. SpaceMountain's existing integrated server proxies /bulletin/* to that service. The Personal Overlay output embeds the widget renderers through the existing SPMT output gateway.
+Reactivation must be a separate, explicitly reviewed change that reconciles all of the following before any deployment:
 
-The Node 1 app uses one embedded Hostless cron job, `apollo-bulletin-resumer`, configured in the root `hostless.yaml`. It wakes once per minute and asks the existing Bulletin service to process at most one due task. Hostless owns the schedule and run history; task schedules, continuation state, and activity remain in Turso. Do not create a separate Hostless cron job per task. The cron endpoint is protected by `APOLLO_BULLETIN_CRON_TOKEN`, falling back to the existing `APOLLO_BROWSER_CONTROL_PASSWORD`, and is the only Bulletin route that does not require an interactive Apollo session.
+1. Restore the Bulletin server to the intended Node 1 supervisor and verify loopback port 3210 and the `/bulletin/*` proxy end to end.
+2. Require the canonical SPMT platform-owner identity for every task mutation and browser-control API; an unset owner pin must fail closed.
+3. Require a dedicated `APOLLO_BULLETIN_CRON_TOKEN`; never fall back to browser-control or preview passwords.
+4. Verify the existing Turso credentials have the necessary read/write access without exposing values or changing stored records.
+5. Verify queue, activity, dispatcher lease, pause/stop/review signals, and browser storage survive a process restart.
+6. Verify Chromium is connected to an approved ChatGPT origin and distinguish browser process readiness from an authenticated ChatGPT login.
+7. Persist cron start, heartbeat, success, and failure evidence separately; readiness must require a recent durable successful completion.
+8. Verify task state transitions, dispatch receipts, uncertain-send blocking, completion-marker detection, recurring marker rotation, and restart recovery.
+9. Verify timezone/DST behavior, API authorization, malformed/oversized request handling, mobile keyboard/accessibility behavior, and failure observability.
+10. Pass all required CI checks, inspect the exact Hostless deployment ID through its final state, and perform live endpoint/browser/task verification.
 
-Set `APOLLO_BULLETIN_PUBLIC_URL` to the public Node 1 origin if it differs from the current default. Queue and browser session persistence use the existing shared Turso database, not a Hostless volume. Node 1 accepts `TURSO_DATABASE_URL` or `SHARED_TURSO_DATABASE_URL`, paired with `TURSO_AUTH_TOKEN` or `NODE1_TURSO_AUTH_TOKEN`. The Node 1 process disables its own polling loop when Hostless cron is enabled.
-
-## Deliberate prototype boundary
-
-- The scheduler persists dispatch intent before invoking its adapter and never automatically resends an uncertain dispatch.
-- ChatGPT tasks use the dedicated hosted Chromium browser and the visible signed-in ChatGPT UI. The owner signs in through the phone-accessible `/bulletin/browser` console; the worker accepts only exact `https://chatgpt.com/c/<id>` targets, never overwrites a draft, requires a visible enabled Send control, and waits for an assistant response.
-- ChatGPT tasks use a unique completion marker and a configurable 1–100 cycle limit (default 8). Incomplete responses schedule a continuation after 60 seconds. A completion marker ends the task; a cycle limit or explicit owner-review request pauses it for review. Uncertain sends are never retried automatically.
-- The simulator remains a separate safe test destination and does not exercise real ChatGPT delivery.
-- The existing repo documents the Apollo-native terminal backend as unfinished. No fake terminal frame or second terminal backend is introduced; the existing Mission Control/operations app frame is reusable, but a real terminal panel still needs the missing backend.
-- The open task review URL and task API remain private-development prototype surfaces and require hardening before public exposure.
-- AI response monitoring is limited to visible assistant-response completion and the unique task completion marker; no private ChatGPT endpoints are used.
-
-
-## Dedicated ChatGPT browser console
-
-Node 1 exposes the isolated Chromium browser at `/bulletin/browser`. The browser opens `https://chatgpt.com/` and provides a live screenshot, restricted navigation to ChatGPT/OpenAI sign-in domains, click, and text-entry controls. Its Chromium profile is separate from Lounge and all other application browsers.
-
-Node 1 uses the existing shared Turso database for the queue, activity log, and Playwright browser storage state (cookies, local storage, and IndexedDB). The Chromium working directory is temporary; the authenticated browser storage state is restored from Turso on startup and saved after owner browser interactions and task sends. Node 1 requires `SHARED_TURSO_DATABASE_URL` and `NODE1_TURSO_AUTH_TOKEN`; it fails closed at startup if those are missing. No Hostless persistent volume is required.
-
-
-The Bulletin routes are gated by the signed-in Apollo session at the integrated gateway. The browser console additionally uses the existing owner HTTP Basic credential (`APOLLO_BROWSER_CONTROL_PASSWORD`); it is designed for mobile use and streams a screenshot with tap/text controls, so no desktop browser extension is required. Use username `owner` and the password configured as `APOLLO_BROWSER_CONTROL_PASSWORD`; if that is not set, the service falls back to `APOLLO_PREVIEW_PASSWORD`. If neither secret exists, the console fails closed rather than exposing a logged-in browser publicly.
+Until those requirements are satisfied, keep the service retired and the Hostless cron paused. Do not infer production readiness from source tests, a root health response, a successful upload, or a queued deployment.
