@@ -22,6 +22,17 @@ const MAX_MANIFEST_BYTES = 128 * 1024;
 const CLIENT_DIAGNOSTIC_LIMIT = 24;
 const clientDiagnosticBuckets = new Map<string, { start: number; count: number }>();
 const SHELL_APP_PATHS = new Set(["/apps/commlink", "/apps/stellar-core", "/apps/mission-control"]);
+// Donor StreamWeaver OBS browser-source paths (overlay-runtime STREAMWEAVER_OVERLAYS)
+// mapped to the existing widget renderer. Renderer only: tenant data still
+// rides the opaque /o/<grant> output gateway, never a bare tenant parameter.
+const DONOR_OVERLAY_WIDGETS = new Map<string, Parameters<typeof renderStreamWeaverWidget>[0]>([
+  ["/tts-player", "tts-player"], ["/partner-checkin", "checkin"],
+  ["/pokemon-pack-overlay", "pokemon-pack"], ["/pokemon-collection-overlay", "pokemon-collection"],
+  ["/pokemon-trade-overlay", "pokemon-trade"], ["/gym-battle-overlay", "gym-battle"],
+  ["/gamble-overlay", "gamble"], ["/classic-gamble-overlay", "classic-gamble"],
+  ["/overlay/leaderboard", "leaderboard"], ["/shoutout-player", "shoutout-player"],
+  ["/brb-player", "brb-player"], ["/overlay/avatar", "avatar"],
+]);
 const PROVIDER_ENV_NAMES = Object.freeze([
   "DISCORD_CLIENT_ID", "DISCORD_BOT_TOKEN", "DISCORD_CLIENT_SECRET", "TWITCH_CLIENT_ID", "TWITCH_CLIENT_SECRET", "TWITCH_BOT_OAUTH_TOKEN",
   "KICK_CLIENT_ID", "KICK_CLIENT_SECRET", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET", "FIREBASE_PRIVATE_KEY", "FIREBASE_CLIENT_EMAIL", "FIREBASE_PROJECT_ID",
@@ -134,6 +145,11 @@ export function createSpaceMountainWebHost(options: SpaceMountainWebHostOptions)
           
           return html(response, 200, renderNebulaTagOverlayHtml(true).replaceAll("/v1/nebula-arcade/tag/overlay", "/simulation-rooms/tag"));
         }
+      }
+      const donorOverlayWidget = (request.method === "GET" || request.method === "HEAD") ? DONOR_OVERLAY_WIDGETS.get(url.pathname) : undefined;
+      if (donorOverlayWidget) {
+        if (String(request.headers.accept ?? "").includes("application/json")) return json(response, 200, { schemaVersion: 1, generatedAt: new Date().toISOString(), items: [] });
+        return request.method === "HEAD" ? textResponse(response, 200, "", "text/html; charset=utf-8", "no-store") : html(response, 200, renderStreamWeaverWidget(donorOverlayWidget));
       }
       if (request.method === "GET" && url.pathname === "/simulation-rooms/streamweaver") {
 
