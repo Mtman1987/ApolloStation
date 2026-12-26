@@ -71,7 +71,7 @@ export function createNebulaArcadeLiveHost(options:{databasePath:string;tenantId
     response.end(JSON.stringify({handled:result.handled,reply:result.reply??null,generated:result.generated===true,snapshot:result.state??await mosaic.snapshot(options.tenantId,channel)}));return;
   }
   let rewritten:Buffer|undefined;
-  if(request.method!=="GET"&&request.method!=="HEAD"&&!(url.pathname==='/apps/nebula-arcade'&&url.searchParams.get('action')==='control')){
+  if(request.method!=="GET"&&request.method!=="HEAD"&&!(url.pathname==='/apps/nebula-arcade'&&url.searchParams.get('action')==='control')&&!(url.pathname==='/api/quackverse/art'||(url.pathname.startsWith('/api/quackverse/art/')&&url.pathname!=='/api/quackverse/art/canon'))){
     const actor=await authenticate(request),overlay=url.pathname.includes('overlay-scenes')||url.pathname.includes('game-mixes')||url.searchParams.get('action')==='game-mixes'||url.searchParams.get('action')==='overlay-scenes';
     if(!overlay&&!['/v1/nebula/game-actions','/v1/nebula-arcade/tag/message','/v1/nebula-arcade/tag/rotation'].includes(url.pathname))throw new Error('Unknown arcade mutation');
     if((overlay||url.pathname.endsWith('/rotation'))&&!actor.moderator)throw new Error('Moderator permission required');
