@@ -20,6 +20,7 @@ jobs:
         env:
           HOSTLESS_NODE1_TOKEN: ${{ secrets.HOSTLESS_NODE1_TOKEN }}
           HOSTLESS_NODE2_TOKEN: ${{ secrets.HOSTLESS_NODE2_TOKEN }}
+          HOSTLESS_NODE3_TOKEN: ${{ secrets.HOSTLESS_NODE3_TOKEN }}
         run: |
           set +e
           mkdir -p hostless-diagnostics
@@ -31,6 +32,7 @@ jobs:
         env:
           HOSTLESS_NODE1_TOKEN: ${{ secrets.HOSTLESS_NODE1_TOKEN }}
           HOSTLESS_NODE2_TOKEN: ${{ secrets.HOSTLESS_NODE2_TOKEN }}
+          HOSTLESS_NODE3_TOKEN: ${{ secrets.HOSTLESS_NODE3_TOKEN }}
         run: |
           node --input-type=module <<'NODE'
           import fs from "node:fs";
@@ -38,6 +40,7 @@ jobs:
           const accounts = [
             ["node1", process.env.HOSTLESS_NODE1_TOKEN, "apollo-node-1"],
             ["node2", process.env.HOSTLESS_NODE2_TOKEN, "apollo-node-2"],
+            ["node3", process.env.HOSTLESS_NODE3_TOKEN, "apollo-node-3"],
           ];
           const get = async (token, path) => {
             const res = await fetch(base + path, {
