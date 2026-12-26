@@ -60,6 +60,23 @@ export class SqliteNebulaGameActionStore {
 export function validateNebulaGameAction(gameId: string, actionValue: string, argsValue: readonly string[] = []): { action: string; args: string[] } {
   const game = cleanGame(gameId), action = String(actionValue || "join").trim().toLowerCase(), args = normalizeArgs(argsValue), noArgs = args.length === 0;
   if (["join", "leave", "start", "stop", "status"].includes(action) && noArgs) return { action, args };
+  // Donor hub join-alias words (game-hub JOIN_ALIASES): chat resolves
+  // garden/grow/wars/rain/chain/storm etc. to their game and joins, but the
+  // HTTP gate rejected them, so browser/overlay callers using the advertised
+  // hub words got Unsupported. Alias is kept as the action (chat parity);
+  // handleAction joins for any non-leave action. pack/quackpack/card were
+  // already accepted below. launch is the hub's start alias and normalizes
+  // to start so the streamer/moderator control check still applies.
+  const joinAliases: Record<string, string[]> = {
+    chaosmode: ["chaos"], chatgarden: ["garden", "grow"], chatwars: ["wars"],
+    chickenroyale: ["chicken", "hatch"], colorsymphony: ["symphony", "harmony"],
+    colorwars: ["colors"], dancingparade: ["parade"], emojirain: ["rain"],
+    emojitower: ["tower"], memorylane: ["memory"], petrace: ["pet", "race"],
+    phraseguess: ["phrase"], pixelbattle: ["pixel"], rhythmpulse: ["rhythm"],
+    treasurehunt: ["treasure"], wordchain: ["chain"], wordstorm: ["storm"],
+  };
+  if (noArgs && joinAliases[game]?.includes(action)) return { action, args };
+  if (game === "chickenroyale" && action === "launch" && noArgs) return { action: "start", args };
   if(game==="quackverse"&&["pack","quackpack","collection","deck","decks","savedeck","activatedeck","deletedeck","hand","ready","deploy","move","attack","useability","ability","attachgear","equip","end","pass","npc","togglenpc","reset","endmatch","claimseat","clearseat","loadmockgame","refill-daily","status"].includes(action))return{action,args};
   if(game==="bingo"&&["card","center","reset","edit","generate","share","phrases","status"].includes(action))return{action,args};
   if (game === "tag" && ["tag", "pass", "score", "status"].includes(action)) return { action, args };
