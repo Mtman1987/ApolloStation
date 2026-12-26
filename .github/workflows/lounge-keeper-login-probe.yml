@@ -1,0 +1,38 @@
+name: Lounge keeper-login probe
+
+# Staged proof for the restream-control registration (Commander,
+# 2026-12-26): calls SPMT's keeper-login route on Node 1 with the sealed
+# RESTREAM_CONTROL_CREDENTIAL as the Bearer, exactly as the keeper's
+# bootstrap does. Prints ONLY the HTTP status and the JSON error field —
+# never the response body (a 200 body carries the stored Restream
+# password) and never the credential value.
+# Expected before the Restream sign-in card is filled: 409
+# credential_unavailable (registration, identity, scope and install all
+# pass; only the credential record is missing). Expected after: 200.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Probe keeper-login with the sealed service credential
+        env:
+          SERVICE_CREDENTIAL: ${{ secrets.RESTREAM_CONTROL_CREDENTIAL }}
+          RESTREAM_EMAIL: ${{ secrets.RESTREAM_EMAIL }}
+        run: |
+          body=$(jq -n --arg e "$RESTREAM_EMAIL" '{providerUserId: $e}')
+          code=$(curl -s -o /tmp/keeper-login-resp.json -w '%{http_code}' -X POST https://apollo-node-1.hostless.app/v1/provider-grants/keeper-login -H "Authorization: Bearer $SERVICE_CREDENTIAL" -H 'x-spmt-tenant: spacemountainlive' -H 'content-type: application/json' -d "$body")
+          echo "keeper-login status: $code"
+          echo "keeper-login error: $(jq -r '.error // "none"' /tmp/keeper-login-resp.json)"
+      - name: Control probe with a bogus credential (must be refused)
+        run: |
+          body=$(jq -n '{providerUserId: "probe@example.invalid"}')
+          code=$(curl -s -o /tmp/keeper-login-bogus.json -w '%{http_code}' -X POST https://apollo-node-1.hostless.app/v1/provider-grants/keeper-login -H "Authorization: Bearer bogus-probe-credential-0000000000" -H 'x-spmt-tenant: spacemountainlive' -H 'content-type: application/json' -d "$body")
+          echo "bogus keeper-login status: $code"
+          echo "bogus keeper-login error: $(jq -r '.error // "none"' /tmp/keeper-login-bogus.json)"

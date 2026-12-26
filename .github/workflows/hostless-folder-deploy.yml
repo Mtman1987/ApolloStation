@@ -15,6 +15,11 @@ on:
         type: choice
         options: [node2, node1, node3, keeper, both]
         default: node2
+      keeper_account:
+        description: "Keeper app account: node1 (default) or node2 if Account 1 refuses the small keeper app"
+        type: choice
+        options: [node1, node2]
+        default: node1
   # Default deploy path: the release workflow calls this after its
   # typecheck gate + node-change detection (MT, 2026-12-16).
   workflow_call:
@@ -23,6 +28,10 @@ on:
         description: Which node to deploy (node1, node2, node3, keeper, or both — both never includes the keeper app)
         type: string
         default: node2
+      keeper_account:
+        description: "Keeper app account (node1 default, node2 fallback)"
+        type: string
+        default: node1
 
 permissions:
   contents: read
@@ -96,6 +105,14 @@ jobs:
         run: |
           sed -i 's|^  command:.*|  command: "true"|' hostless.yaml
           grep 'command:' hostless.yaml
+          if [ "${{ matrix.node }}" = "keeper" ]; then
+            # The keeper app reads hostless-keeper.yaml (its saved
+            # hostlessFilePath), not the root hostless.yaml: give it the
+            # same prebuilt treatment so the folder upload does not try
+            # to rebuild on Hostless.
+            sed -i 's|^  command:.*|  command: "true"|' hostless-keeper.yaml
+            grep 'command:' hostless-keeper.yaml
+          fi
           # Lean Tier 2 (2026-12-18): ship only runtime; keep in sync with
           # .dockerignore. scripts/ ships only hostless/ (start/build),
           # build-rtc-browser.mjs (invoked by build-node) and
@@ -150,7 +167,7 @@ jobs:
       - name: Upload to Hostless
         if: (inputs.node == 'both' && matrix.node != 'keeper') || inputs.node == matrix.node
         env:
-          HOSTLESS_TOKEN: ${{ matrix.node == 'node1' && secrets.HOSTLESS_NODE1_TOKEN || matrix.node == 'keeper' && secrets.HOSTLESS_NODE1_TOKEN || matrix.node == 'node3' && secrets.HOSTLESS_NODE3_TOKEN || secrets.HOSTLESS_NODE2_TOKEN }}
+          HOSTLESS_TOKEN: ${{ matrix.node == 'keeper' && inputs.keeper_account == 'node2' && secrets.HOSTLESS_NODE2_TOKEN || matrix.node == 'node1' && secrets.HOSTLESS_NODE1_TOKEN || matrix.node == 'keeper' && secrets.HOSTLESS_NODE1_TOKEN || matrix.node == 'node3' && secrets.HOSTLESS_NODE3_TOKEN || secrets.HOSTLESS_NODE2_TOKEN }}
         run: |
           if [ -z "$HOSTLESS_TOKEN" ]; then
             echo "::error::HOSTLESS_TOKEN secret for ${{ matrix.node }} is not set"
