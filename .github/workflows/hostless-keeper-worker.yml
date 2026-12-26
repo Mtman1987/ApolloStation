@@ -1,0 +1,61 @@
+name: Hostless keeper worker (standalone worker attempt)
+
+# One bounded attempt to place the Lounge keeper as a standalone Hostless
+# worker in the apollo-node-3 project (Commander, 2026-12-26): creating the
+# account's first APP was refused with the first-resource payment-method
+# message on both the CLI and REST roads, and the worker road — a different
+# resource type with its own creation path — has never been tried there.
+# Probe mode only reads the MCP tool schemas and the existing worker list.
+# Create mode makes exactly one workers_create attempt and reports the
+# outcome to issue #775. The keeper starts dormant (monitor mode,
+# automation off) wherever it lands; arming is a separate step.
+
+on:
+  workflow_dispatch:
+    inputs:
+      account:
+        description: "Account whose token to use: node3 (default), node1 or node2"
+        required: true
+        type: choice
+        options: [node3, node1, node2]
+        default: node3
+      mode:
+        description: "probe reads schemas and the worker list only; create makes one creation attempt"
+        required: true
+        type: choice
+        options: [probe, create]
+        default: probe
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  keeper-worker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Probe or create the keeper worker
+        env:
+          HOSTLESS_TOKEN: ${{ inputs.account == 'node1' && secrets.HOSTLESS_NODE1_TOKEN || inputs.account == 'node2' && secrets.HOSTLESS_NODE2_TOKEN || secrets.HOSTLESS_NODE3_TOKEN }}
+          APOLLO_WORKER_MODE: ${{ inputs.mode }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # The keeper's runtime bundle, mapped exactly as hostless-env-sync
+          # maps it for the keeper app: monitor mode, automation off, the
+          # sealed restream-control credential reused as the keeper service
+          # token, Node 1 as the SPMT origin. Values are write-only and are
+          # never printed by the script.
+          APOLLO_RUNTIME_KEEPER_RESTREAM_CONTROL_CREDENTIAL: ${{ secrets.RESTREAM_CONTROL_CREDENTIAL }}
+          APOLLO_RUNTIME_KEEPER_SPMT_KEEPER_SERVICE_TOKEN: ${{ secrets.RESTREAM_CONTROL_CREDENTIAL }}
+          APOLLO_RUNTIME_KEEPER_RESTREAM_WATCHDOG_MODE: "monitor"
+          APOLLO_RUNTIME_KEEPER_RESTREAM_AUTOMATION_ENABLED: "false"
+          APOLLO_RUNTIME_KEEPER_SPMT_ORIGIN: "https://apollo-node-1.hostless.app"
+          APOLLO_RUNTIME_KEEPER_SPMT_TENANT_ID: "spacemountainlive"
+          APOLLO_RUNTIME_KEEPER_RESTREAM_EMAIL: ${{ secrets.RESTREAM_EMAIL }}
+        run: node scripts/hostless/ensure-keeper-worker.mjs
