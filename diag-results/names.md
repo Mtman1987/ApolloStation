@@ -1,6 +1,6 @@
-# tests 2121
+# tests 2125
 # suites 0
-# pass 2081
+# pass 2085
 # fail 39
 # cancelled 0
 # skipped 1
