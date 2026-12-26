@@ -6,12 +6,15 @@
 // DELETE /api/quackverse/art (x-bot-secret) {cardId,variant:'all'}
 // POST /api/quackverse/art/enhance-animate: donor DSH renderer not in Apollo
 // inventory, returns plain 501 instead of pretending success.
+import type { SQLOutputValue } from "node:sqlite";
 export interface QuackverseArtRouteDeps {
   tenantId: string;
   botSecret: string;
   cards: readonly { id: number; name: string; type: string }[];
   art: {
-    list(tenant: string): readonly { cardId: number; variant: string; mime: string; url: string | null; updatedAt: string }[];
+    // The store's list() is built on node:sqlite .all(), which returns generic
+    // rows; the handler narrows each field where the rows are consumed.
+    list(tenant: string): readonly Record<string, SQLOutputValue>[];
     prompt(cardId: number): { card: { id: number; name: string; type: string }; prompt: string; negativePrompt: string };
     put(tenant: string, cardId: number, variant: string, bytes: Uint8Array): unknown;
     delete(tenant: string, cardId: number, variant: string): boolean;
@@ -30,7 +33,13 @@ export function handleQuackverseArtRoute(
   body: Record<string, unknown>,
 ): QuackverseArtRouteResult {
   if (method === "GET" && pathname === "/api/quackverse/art") {
-    const rows = deps.art.list(deps.tenantId);
+    const rows = deps.art.list(deps.tenantId).map((row) => ({
+      cardId: typeof row.cardId === "number" ? row.cardId : Number.NaN,
+      variant: typeof row.variant === "string" ? row.variant : "",
+      mime: typeof row.mime === "string" ? row.mime : "",
+      url: typeof row.url === "string" ? row.url : null,
+      updatedAt: typeof row.updatedAt === "string" ? row.updatedAt : "",
+    }));
     const cards: Record<string, unknown> = {};
     for (const card of deps.cards) {
       const entry = (variant: string) => {
