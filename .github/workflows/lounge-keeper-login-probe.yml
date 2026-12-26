@@ -1,14 +1,17 @@
 name: Lounge keeper-login probe
 
 # Staged proof for the restream-control registration (Commander,
-# 2026-12-26): calls SPMT's keeper-login route on Node 1 with the sealed
-# RESTREAM_CONTROL_CREDENTIAL as the Bearer, exactly as the keeper's
-# bootstrap does. Prints ONLY the HTTP status and the JSON error field —
-# never the response body (a 200 body carries the stored Restream
-# password) and never the credential value.
-# Expected before the Restream sign-in card is filled: 409
-# credential_unavailable (registration, identity, scope and install all
-# pass; only the credential record is missing). Expected after: 200.
+# 2026-12-26): mirrors the keeper bootstrap's own wire contract — the
+# sealed RESTREAM_CONTROL_CREDENTIAL is exchanged at
+# /v1/auth/service-token for a short-lived access token, and that token
+# calls SPMT's keeper-login route on Node 1. Prints ONLY HTTP statuses
+# and JSON error fields — never a response body (a keeper-login 200 body
+# carries the stored Restream password; a service-token 200 body carries
+# the access token) and never the credential value.
+# Expected before the Restream sign-in card is filled: exchange 200,
+# keeper-login 409 credential_unavailable (registration, identity, scope
+# and install all pass; only the credential record is missing).
+# Expected after: keeper-login 200.
 
 on:
   workflow_dispatch:
@@ -21,27 +24,29 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Stage 1 - service-token exchange for the restream-control identity
+      - name: Exchange the sealed credential, then probe keeper-login
         env:
           SERVICE_CREDENTIAL: ${{ secrets.RESTREAM_CONTROL_CREDENTIAL }}
+          RESTREAM_EMAIL: ${{ secrets.RESTREAM_EMAIL }}
         run: |
           echo "sealed credential length: ${#SERVICE_CREDENTIAL}"
           body=$(jq -n --arg c "$SERVICE_CREDENTIAL" '{serviceId: "restream-control", credential: $c}')
           code=$(curl -s -o /tmp/service-token-resp.json -w '%{http_code}' -X POST https://apollo-node-1.hostless.app/v1/auth/service-token -H 'content-type: application/json' -d "$body")
           echo "service-token status: $code"
           echo "service-token error: $(jq -r '.error // "none"' /tmp/service-token-resp.json)"
-      - name: Probe keeper-login with the sealed service credential
-        env:
-          SERVICE_CREDENTIAL: ${{ secrets.RESTREAM_CONTROL_CREDENTIAL }}
-          RESTREAM_EMAIL: ${{ secrets.RESTREAM_EMAIL }}
-        run: |
+          access_token=$(jq -r '.accessToken // ""' /tmp/service-token-resp.json)
+          if [ -z "$access_token" ]; then echo "keeper-login status: skipped (no access token)"; exit 0; fi
           body=$(jq -n --arg e "$RESTREAM_EMAIL" '{providerUserId: $e}')
-          code=$(curl -s -o /tmp/keeper-login-resp.json -w '%{http_code}' -X POST https://apollo-node-1.hostless.app/v1/provider-grants/keeper-login -H "Authorization: Bearer $SERVICE_CREDENTIAL" -H 'x-spmt-tenant: spacemountainlive' -H 'content-type: application/json' -d "$body")
+          code=$(curl -s -o /tmp/keeper-login-resp.json -w '%{http_code}' -X POST https://apollo-node-1.hostless.app/v1/provider-grants/keeper-login -H "Authorization: Bearer $access_token" -H 'x-spmt-tenant: spacemountainlive' -H 'content-type: application/json' -d "$body")
           echo "keeper-login status: $code"
           echo "keeper-login error: $(jq -r '.error // "none"' /tmp/keeper-login-resp.json)"
-      - name: Control probe with a bogus credential (must be refused)
+      - name: Control probes with bogus values (must be refused)
         run: |
+          body=$(jq -n '{serviceId: "restream-control", credential: "bogus-probe-credential-0000000000"}')
+          code=$(curl -s -o /tmp/bogus-exchange.json -w '%{http_code}' -X POST https://apollo-node-1.hostless.app/v1/auth/service-token -H 'content-type: application/json' -d "$body")
+          echo "bogus service-token status: $code"
+          echo "bogus service-token error: $(jq -r '.error // "none"' /tmp/bogus-exchange.json)"
           body=$(jq -n '{providerUserId: "probe@example.invalid"}')
-          code=$(curl -s -o /tmp/keeper-login-bogus.json -w '%{http_code}' -X POST https://apollo-node-1.hostless.app/v1/provider-grants/keeper-login -H "Authorization: Bearer bogus-probe-credential-0000000000" -H 'x-spmt-tenant: spacemountainlive' -H 'content-type: application/json' -d "$body")
+          code=$(curl -s -o /tmp/bogus-login.json -w '%{http_code}' -X POST https://apollo-node-1.hostless.app/v1/provider-grants/keeper-login -H "Authorization: Bearer bogus-probe-token-0000000000" -H 'x-spmt-tenant: spacemountainlive' -H 'content-type: application/json' -d "$body")
           echo "bogus keeper-login status: $code"
-          echo "bogus keeper-login error: $(jq -r '.error // "none"' /tmp/keeper-login-bogus.json)"
+          echo "bogus keeper-login error: $(jq -r '.error // "none"' /tmp/bogus-login.json)"
