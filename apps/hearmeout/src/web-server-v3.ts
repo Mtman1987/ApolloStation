@@ -38,7 +38,7 @@ import { HearMeOutLiveLoungeRuntime } from "./live-lounge-runtime.js";
 import { HearMeOutSpotlightBridge } from "./spotlight-media-bridge.js";
 import { createHearMeOutWatchRuntimeFromEnvironment, type HearMeOutWatchRuntime } from "./watch-runtime.js";
 import { handleMediaProxyRoute } from "./media-proxy-routes.js";
-import { CREW_TABLE_ROOM_ID, CREW_TABLE_SEATS, crewSeatDisplayName, crewSeatForPrincipal, crewSeatForServiceId } from "./crew-table.js";
+import { CREW_TABLE_ROOM_ID, CREW_TABLE_SEATS, crewSeatDisplayName, crewSeatForPrincipal, crewSeatForServiceId, ensureCrewTableRoom } from "./crew-table.js";
 import { GUEST_COOKIE, guestConfigFrom, handleGuestAuthRoute, readCookie, verifyGuestCookieValue } from "./guest-session.js";
 import { TWITCH_SESSION_COOKIE, handleTwitchLoginRoute, twitchLoginConfigFrom, verifyTwitchSessionCookie } from "./twitch-login.js";
 import { getXtreamStatus, getXtreamStreamUrl } from "./xtream-provider.js";
@@ -365,6 +365,7 @@ async function handleApi(request:IncomingMessage,response:ServerResponse,url:URL
     if(roomFeed){if(request.method!=="GET")return sendJson(response,405,{error:"method_not_allowed"});const roomId=decodeURIComponent(roomFeed[1]!);requireMembership(rooms,principal,roomId);if(!broadcast)return sendJson(response,503,{error:"The room broadcast worker is not configured yet"});return await broadcast.serve(principal.tenantId,roomId,roomFeed[2] as "music"|"movie",roomFeed[3]!,response);}
     if(request.method==="GET"&&url.pathname==="/api/hearmeout/rooms")return sendJson(response,200,{rooms:rooms.listRooms(principal).map(room=>roomSummary(rooms,principal,room))});
     if(request.method==="POST"&&url.pathname==="/api/hearmeout/rooms"){requireSameOrigin(request);const body=await readJson(request),name=requiredText(body.name,"name",120),privacy=body.privacy==="private"?"private":"public",password=privacy==="private"&&typeof body.password==="string"&&body.password?body.password:undefined;const room=rooms.createRoom(principal,{roomId:makeRoomId(name),name,privacy,...(password?{password}:{}),operationId:`web-create:${principal.userId}:${randomBytes(8).toString("hex")}`});return sendJson(response,201,room);}
+    if(request.method==="POST"&&url.pathname==="/api/hearmeout/crew-table/provision"){requireSameOrigin(request);if(!principal.roles.includes("admin"))throw Object.assign(new Error("Crew Table provisioning requires an SPMT admin"),{status:403});const room=ensureCrewTableRoom(rooms,principal);return sendJson(response,200,{room});}
     if(request.method==="GET"&&url.pathname==="/api/hearmeout/assistant")return sendJson(response,200,await spmtJson(request,spmtOrigin,principal.tenantId,"/v1/assistants/community"));
     const bridgeRoute=url.pathname.match(/^\/api\/hearmeout\/rooms\/([^/]+)\/bridge$/);
     if(bridgeRoute){
