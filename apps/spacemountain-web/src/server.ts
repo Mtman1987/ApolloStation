@@ -43,6 +43,7 @@ const ASSETS = new Map<string, { file: string; type: string }>([
   ["/assets/sdk/index.js", { file: resolve(REPOSITORY_ROOT, "packages/sdk/dist/index.js"), type: "text/javascript; charset=utf-8" }],
   ["/assets/sdk/xp.js", { file: resolve(REPOSITORY_ROOT, "packages/sdk/dist/xp.js"), type: "text/javascript; charset=utf-8" }],
   ["/assets/sdk/suite-actions.js", { file: resolve(REPOSITORY_ROOT, "packages/sdk/dist/suite-actions.js"), type: "text/javascript; charset=utf-8" }],
+  ["/assets/sdk/provider-identity.js", { file: resolve(REPOSITORY_ROOT, "packages/sdk/dist/provider-identity.js"), type: "text/javascript; charset=utf-8" }],
   ["/assets/ui/community-calendar.js", { file: resolve(REPOSITORY_ROOT, "packages/ui/dist/community-calendar.js"), type: "text/javascript; charset=utf-8" }],
   ["/assets/ui/index.js", { file: resolve(REPOSITORY_ROOT, "packages/ui/dist/index.js"), type: "text/javascript; charset=utf-8" }],
   ["/assets/spacemountain/index.js", { file: resolve(REPOSITORY_ROOT, "apps/spacemountain/dist/index.js"), type: "text/javascript; charset=utf-8" }],

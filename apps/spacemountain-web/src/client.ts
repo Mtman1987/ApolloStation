@@ -1,5 +1,6 @@
 import type { SpaceMountainShellSnapshotV1 } from "@spmt/spacemountain";
 import { SpmtApiError, SpmtClient } from "@spmt/sdk";
+import { saveRestreamLogin } from "@spmt/sdk/provider-identity";
 import type { AppCatalogRegistrationV1, OperationsLogV1 } from "@spmt/contracts";
 import { SpaceMountainShellController, buildAppFrameTarget, type SpaceMountainAppCardV1 } from "@spmt/spacemountain";
 import { SpaceMountainShellUi } from "@spmt/spacemountain/ui";
@@ -360,6 +361,7 @@ async function loadShell() {
       onDeleteStellarData: () => void deleteStellarData(),
       onMarkNotificationRead: (notification) => void markNotificationRead(notification),
       onUnlinkProvider: (link) => void unlinkProvider(link),
+      onSaveRestreamLogin: (input) => saveRestreamLoginCard(input),
       onSaveWorkspace: (expectedRevision, patch) => saveWorkspace(expectedRevision, patch),
       onPrepareCoderLog: (log) => void prepareCoderLog(log),
       onPrepareCoderPrompt: (appId, prompt) => void prepareCoderPrompt(appId, prompt),
@@ -800,6 +802,18 @@ async function unlinkProvider(link: Record<string, unknown>) {
     await loadShell();
     setStatus(`${provider} account unlinked from this SPMT identity.`, "ready");
   } catch (error) { setStatus(message(error), "error"); }
+}
+
+async function saveRestreamLoginCard(input: { email: string; password: string; totpSecret?: string }) {
+  const principal = requirePrincipal();
+  const tenantId = principal.tenantIds[0]!;
+  setStatus("Saving the Restream sign-in…", "working");
+  try {
+    await saveRestreamLogin(spmt, tenantId, input);
+    await loadShell();
+    setStatus("Restream sign-in saved. The Lounge keeper will use it the next time it starts.", "ready");
+    return true;
+  } catch (error) { setStatus(message(error), "error"); return false; }
 }
 
 async function saveWorkspace(expectedRevision: number, patch: Record<string, unknown>) {

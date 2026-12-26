@@ -154,6 +154,19 @@ test("Account owns personal identity, Workspace owns shared UI, and apps own pro
   assert.doesNotMatch(base, /Advanced controls by owning app/);
 });
 
+test("Account carries the owner-gated Restream keeper sign-in card", () => {
+  assert.match(base, /data-restream-login-form/);
+  assert.match(base, /data-restream-login-status/);
+  assert.match(base, /onSaveRestreamLogin/);
+  assert.match(base, /this\.snapshot\.restreamLogin/);
+  assert.match(base, /The Lounge keeper sign-in/);
+  assert.match(base, /stored encrypted, are never shown again after you save/);
+  assert.match(base, /name="email" type="email"/);
+  assert.match(base, /name="password" type="password"/);
+  assert.match(base, /name="totpSecret" type="text"/);
+  assert.match(base, /Save Restream sign-in/);
+});
+
 test("Overlay Bay retains donor editor controls and all source families", () => {
   for (const kind of ["web","image","text","camera","screen","xbox","alert","links","ticker","weather","nebula"]) assert.match(`${overlayScenes}\n${overlay}`, new RegExp(`\\"${kind}\\"|${kind}`));
   for (const feature of [/data-ob-resize/, /data-ob-front/, /data-ob-back/, /data-ob-copy/, /data-ob-remove/, /data-ob-test-alert/, /data-ob-field="opacity"/, /data-ob-field="interactive"/, /data-ob-field="locked"/, /data-ob-game/, /data-ob-game-style/]) assert.match(overlay, feature);
