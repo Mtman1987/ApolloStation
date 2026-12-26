@@ -1,4 +1,5 @@
 import { renderAvatarStudioPage } from "./avatar-studio.js";
+import { handleCardPackOverlay } from "./card-pack-overlay-page.js";
 import {streamWeaverTikTokBrowserJs} from "./tiktok-client.js";
 import {streamWeaverCheckinRoleBrowserJs} from "./checkin-role-client.js";
 import {streamWeaverPokemonCatalogBrowserJs} from "./pokemon-catalog-client.js";
@@ -83,6 +84,17 @@ export function createStreamWeaverWebServer(options: StreamWeaverWebServerOption
   const localGpuQueue=new LocalGpuQueueWeb({...(options.fetchImpl?{fetchImpl:options.fetchImpl}:{})});
   const secureChoice=options.databasePath?new StreamWeaverSecureChoiceWeb({databasePath:options.databasePath,spmtOrigin:options.spmtOrigin,publicOrigin:options.publicOrigin??process.env.STREAMWEAVER_PUBLIC_ORIGIN??options.spmtOrigin}):undefined;
   return createProductAppWebServer({ descriptor: STREAMWEAVER_WEB_DESCRIPTOR, trustedParentOrigins, port: options.port, host: options.host, buildSha: options.buildSha, extraCss: STREAMWEAVER_CONTROL_CSS + STREAMWEAVER_FLOW_CSS, browserJs: appSurfaceBrowserJs(SURFACE) + streamWeaverBrowserJs() + streamWeaverPublicPersonaBrowserJs() + streamWeaverMediaBrowserJs() + streamWeaverResearchBrowserJs() + streamWeaverAssetsBrowserJs() + streamWeaverAssistantBrowserJs() + streamWeaverPrivateAssistantBrowserJs() + streamWeaverPublicMemoryBrowserJs() + streamWeaverGenerationBrowserJs() + streamWeaverChatDeskBrowserJs() + streamWeaverPokemonBrowserJs() + streamWeaverPokemonCatalogBrowserJs() + streamWeaverOperationsBrowserJs() + streamWeaverCheckinRoleBrowserJs() + streamWeaverPointsRateBrowserJs() + streamWeaverTikTokBrowserJs(), handleApi: async (request, response, url) => {
+    if (request.method === "GET" && ["/overlay/card-pack", "/apps/streamweaver/overlay/card-pack"].includes(url.pathname)) {
+      const overlay = handleCardPackOverlay(url.searchParams.get("event"), url.searchParams.get("capture") === "1");
+      if (!overlay) {
+        response.writeHead(400, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
+        response.end(JSON.stringify({ error: "card_pack_event_invalid" }));
+        return true;
+      }
+      response.writeHead(200, { "content-type": overlay.contentType, "cache-control": "no-store", "referrer-policy": "no-referrer", "x-content-type-options": "nosniff" });
+      response.end(overlay.body);
+      return true;
+    }
     if (request.method === "GET" && ["/local-gpu/app.js", "/apps/streamweaver/local-gpu/app.js"].includes(url.pathname)) {
       response.writeHead(200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-content-type-options": "nosniff" });
       response.end(LOCAL_GPU_TEST_JS);

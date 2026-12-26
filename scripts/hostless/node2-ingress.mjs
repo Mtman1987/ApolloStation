@@ -5,6 +5,11 @@ import { pathToFileURL } from 'node:url';
 
 export function isNebulaPath(path) {
   if (path === '/api/quackverse/art' || path.startsWith('/api/quackverse/art/')) return true;
+  // The donor card-pack overlay page is StreamWeaver's, not Nebula's: the
+  // renderUrl both card-pack lanes build is /overlay/card-pack on Node 2,
+  // and the generic /overlay/* Nebula rule below sent it to Nebula, which
+  // 404'd it. Exact path only; every other /overlay/* stays Nebula's.
+  if (path === '/overlay/card-pack') return false;
   return /^\/(?:apps\/nebula-arcade(?:\/|$)|api\/nebula-arcade(?:\/|$)|v1\/nebula(?:-arcade)?(?:\/|$)|assets\/nebula(?:-[^/]+)?(?:\/.*|$)|overlay(?:\/|$)|mosaic(?:-overlay)?$|health\/nebula-arcade$)/.test(path);
 }
 
