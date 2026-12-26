@@ -9,6 +9,7 @@ import { PollinationsStreamWeaverImageProvider, CloudflareStreamWeaverImageProvi
 import { NebulaArcadeProviderRuntime, loadNebulaArcadeProviderConfig, type NebulaArcadeProviderConfigV1, type NebulaDiscordDashboardEgressV1 } from "@spmt/nebula-arcade";
 import { ChatGatewayRuntime, SqliteChatGatewayStore, createShadowChatProviderSenders, type ChatGatewayConsumerV1, type ChatProviderSenderV1 } from "./index.js";
 import { createLoungeCommandConsumer } from "./lounge-commands.js";
+import { LoungeSongUnavailableRoute, startLoungeSongUnavailableServer } from "./lounge-song-unavailable-route.js";
 import { ChatProviderConnectionSupervisor, SHARED_DISCORD_CONNECTION_ID, SqliteProviderConnectionStore, type ProviderConnectionConfigV1, type ProviderGrantResultV1 } from "./connection-supervisor.js";
 import { createFirstPartyChatProviderAdapters } from "./provider-drivers.js";
 import { SpmtChatProviderGrantSource } from "./spmt-provider-grants.js";
@@ -206,6 +207,7 @@ export class SupervisedChatGatewayService {
   private readonly connectionStore: SqliteProviderConnectionStore;
   private readonly supervisor: ChatProviderConnectionSupervisor;
   private readonly gateway: ChatGatewayRuntime;
+  private readonly songUnavailableServer?: import("node:http").Server;
   private readonly tenants: string[];
   private readonly getAccessToken: () => Promise<string>;
   private readonly getStreamWeaverAccessToken?: () => Promise<string>;
@@ -500,6 +502,16 @@ export class SupervisedChatGatewayService {
         : consumer);
     this.gateway = new ChatGatewayRuntime(this.chatStore, routedConsumers, senders, observers,async mutation=>{await client.mutateCommlinkLiveChat(mutation.tenantId,mutation);await client.publishEvent(mutation.tenantId,"spmt.chat.message.mutated.v1",{schemaVersion:1,provider:mutation.provider,connectionId:mutation.connectionId,channelId:mutation.channelId,messageId:mutation.messageId,operation:mutation.operation,occurredAt:mutation.occurredAt},`chat-mutation:${mutation.provider}:${mutation.connectionId}:${mutation.channelId}:${mutation.messageId}:${mutation.operation}:${mutation.occurredAt}`);});
     connectedGateway = this.gateway;
+    // Donor lounge song-unavailable notice receiver (loopback only; the
+    // integrated Node 2 host proxies the exact donor path here).
+    const songUnavailableSecret = (process.env.HEARMEOUT_WORKER_CREDENTIAL ?? "").trim();
+    if (songUnavailableSecret) {
+      this.songUnavailableServer = startLoungeSongUnavailableServer(new LoungeSongUnavailableRoute({
+        secret: songUnavailableSecret,
+        connections: options.connections,
+        send: (message) => this.gateway.send(message),
+      }), Number(process.env.LOUNGE_SONG_UNAVAILABLE_PORT ?? 3217));
+    }
     const spmtGrantSource = new SpmtChatProviderGrantSource(client, options.operationMode === "read-only" ? { requiredScopes: { twitch: ["chat:read", "chat:edit"], discord: ["gateway", "messages:write"], kick: ["chat:read"] } } : {});
     const grantSource = {
       getGrant: async (connection: ProviderConnectionConfigV1) => {
@@ -708,7 +720,7 @@ export class SupervisedChatGatewayService {
       }
     }
   }
-  async close() { await this.tiktok?.close();await this.supervisor.stop(); this.discordDmAssistant?.close(); await this.nebulaArcade?.close(); await this.streamweaver?.close(); await this.generationSettings?.close();this.streamweaverAvatarSettings?.close(); this.connectionStore.close(); this.chatStore.close(); }
+  async close() { this.songUnavailableServer?.close(); await this.tiktok?.close();await this.supervisor.stop(); this.discordDmAssistant?.close(); await this.nebulaArcade?.close(); await this.streamweaver?.close(); await this.generationSettings?.close();this.streamweaverAvatarSettings?.close(); this.connectionStore.close(); this.chatStore.close(); }
 }
 
 export function isSharedSpaceMountainDiscordConnection(connection: ProviderConnectionConfigV1) {
