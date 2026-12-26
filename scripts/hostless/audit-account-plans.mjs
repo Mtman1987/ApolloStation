@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 /**
- * Read-only Hostless account/cohort and allowance audit for Apollo's two nodes.
+ * Read-only Hostless account/cohort and allowance audit for Apollo's three nodes.
  * Never prints credentials or environment-variable values.
  */
 const api = (process.env.HOSTLESS_API_URL || "https://api.hostless.cloud/v1").replace(/\/$/, "");
 const accounts = [
   ["node1", process.env.HOSTLESS_NODE1_TOKEN],
   ["node2", process.env.HOSTLESS_NODE2_TOKEN],
+  ["node3", process.env.HOSTLESS_NODE3_TOKEN],
 ];
 const today = new Date();
 const startDate = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1)).toISOString().slice(0, 10);
@@ -67,7 +68,7 @@ async function get(token, path, label, optional = false) {
 }
 const reports = [];
 for (const [node, token] of accounts) {
-  if (!token) throw new Error("Missing HOSTLESS_NODE" + (node === "node1" ? "1" : "2") + "_TOKEN.");
+  if (!token) throw new Error("Missing HOSTLESS_" + node.toUpperCase() + "_TOKEN.");
   const identityResult = await get(token, "/api-keys/current", node + " API-key identity");
   const identity = safeIdentity(identityResult.data);
   const billing = await get(token, "/billing/breakdown?startDate=" + startDate + "&endDate=" + endDate, node + " billing breakdown", true);
@@ -112,7 +113,7 @@ for (const [node, token] of accounts) {
     },
   });
 }
-const [one, two] = reports;
+const [one, two, three] = reports;
 const sameAccount = Boolean(one.credential.accountId && two.credential.accountId &&
   one.credential.accountId === two.credential.accountId);
 const samePrefix = one.credential.prefix && two.credential.prefix &&
@@ -122,6 +123,9 @@ const result = {
   readOnly: true,
   generatedAt: new Date().toISOString(),
   distinctAccountsConfirmed: one.credential.accountId && two.credential.accountId ? !sameAccount : null,
+  node3AccountDistinct: three?.credential.accountId
+    ? three.credential.accountId !== one.credential.accountId && three.credential.accountId !== two.credential.accountId
+    : null,
   sameCredentialPrefix: Boolean(samePrefix),
   reports,
 };
