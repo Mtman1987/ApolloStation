@@ -10,7 +10,7 @@ export function renderSpaceMountainPage(nonce: string, buildSha: string, candida
   <meta name="description" content="SPMT ecosystem home, with its Shipyard app catalog, workspace, and connected community services.">
   <title>SPMT Account · SpaceMountain</title>
   <link rel="stylesheet" href="/assets/web/spmt-auth.css">
-  <script type="importmap" nonce="${nonce}">{"imports":{"@spmt/contracts":"/assets/contracts/index.js","@spmt/contracts/human-reference":"/assets/contracts/human-reference.js","@spmt/embed":"/assets/embed/index.js","@spmt/sdk":"/assets/sdk/index.js","@spmt/ui":"/assets/ui/index.js","@spmt/ui/community-calendar":"/assets/ui/community-calendar.js","@spmt/spacemountain":"/assets/spacemountain/index.js","@spmt/spacemountain/ui":"/assets/spacemountain/shell-ui.js"}}</script>
+  <script type="importmap" nonce="${nonce}">{"imports":{"@spmt/contracts":"/assets/contracts/index.js","@spmt/contracts/human-reference":"/assets/contracts/human-reference.js","@spmt/embed":"/assets/embed/index.js","@spmt/sdk":"/assets/sdk/index.js","@spmt/sdk/provider-identity":"/assets/sdk/provider-identity.js","@spmt/ui":"/assets/ui/index.js","@spmt/ui/community-calendar":"/assets/ui/community-calendar.js","@spmt/spacemountain":"/assets/spacemountain/index.js","@spmt/spacemountain/ui":"/assets/spacemountain/shell-ui.js"}}</script>
   <script nonce="${nonce}">
     // Install before the application module so even module parse/load failures are reported.
     (() => {
