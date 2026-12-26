@@ -1,0 +1,57 @@
+[
+  {
+    "id": "game-1",
+    "slug": "cosmic-quiz",
+    "name": "Cosmic Quiz",
+    "status": "Active",
+    "players": 150,
+    "createdAt": "2024-05-20",
+    "coverImageId": "game-cover-1",
+    "assetIds": [],
+    "description": "A space-themed trivia game where viewers compete to answer questions about the cosmos. The faster they answer, the more points they get.",
+    "prompt": "A detailed prompt for Cosmic Quiz would go here.",
+    "script": "// The script for Cosmic Quiz would go here."
+  },
+  {
+    "id": "game-2",
+    "slug": "cybernetic-survivor",
+    "name": "Cybernetic Survivor",
+    "status": "Active",
+    "players": 230,
+    "createdAt": "2024-05-15",
+    "coverImageId": "game-cover-2",
+    "assetIds": [
+      "cyber-sprite-1",
+      "cyber-map-1"
+    ],
+    "description": "In a dystopian future, the streamer is a cyborg trying to survive. The chat votes on which action to take next: scavenge for parts, fight rogue drones, or hide in the shadows.",
+    "prompt": "Create a stream game called \"Cybernetic Survivor\". In a dystopian future, the streamer is a cyborg trying to survive. The chat votes on which action to take next. The game should have three primary actions the chat can vote on: !vote scavenge, !vote fight, !vote hide. After a voting period of 30 seconds, the action with the most votes is chosen. The game should track the streamer's health and energy levels. Each action should have different outcomes, some positive, some negative, which affect health and energy. The bot should announce the start of voting, the end of voting, the winning action, and the outcome.",
+    "script": "\n// Bot state\nlet health = 100;\nlet energy = 100;\nlet inGame = false;\n\n// A real implementation would use a proper bot object.\nconst bot = {\n  on: (event, callback) => { \n    // This is a mock. In a real scenario, this would register an event listener.\n    console.log(`Bot is listening for ${event}`);\n  },\n  say: (channel, message) => {\n    // This is a mock. In a real scenario, this would send a message to the chat.\n    console.log(`[BOT] -> #${channel}: ${message}`);\n  },\n  removeListener: (event, callback) => {\n    // This is a mock. In a real scenario, this would unregister an event listener.\n     console.log(`Bot stopped listening for ${event}`);\n  }\n};\n\n// Listen for the !start command to begin the game\nbot.on('chat', (channel, userstate, message) => {\n  if (message === '!start' && !inGame) {\n    inGame = true;\n    bot.say(channel, 'Cybernetic Survivor begins! Your health: 100, energy: 100. What is your first move? Vote now: !vote scavenge, !vote fight, or !vote hide.');\n    startVoting(channel);\n  }\n});\n\nfunction startVoting(channel) {\n  const votes = { scavenge: 0, fight: 0, hide: 0 };\n  const voters = new Set();\n\n  const voteCollector = (channel, userstate, message) => {\n    const vote = message.split(' ')[1];\n    if (message.startsWith('!vote') && votes.hasOwnProperty(vote) && !voters.has(userstate['user-id'])) {\n      votes[vote]++;\n      voters.add(userstate['user-id']);\n    }\n  };\n\n  bot.on('chat', voteCollector);\n\n  setTimeout(() => {\n    bot.removeListener('chat', voteCollector);\n    const winningAction = Object.keys(votes).reduce((a, b) => votes[a] > votes[b] ? a : b);\n    executeAction(channel, winningAction);\n  }, 30000); // 30 second voting window\n}\n\nfunction executeAction(channel, action) {\n  let outcome = '';\n  // ... game logic for each action ...\n  switch (action) {\n    case 'scavenge':\n      energy -= 10;\n      health += 5;\n      outcome = 'You scavenge and find a spare battery. (+5 Health, -10 Energy)';\n      break;\n    case 'fight':\n      energy -= 20;\n      health -= 15;\n      outcome = 'You fought a rogue drone and took some damage. (-15 Health, -20 Energy)';\n      break;\n    case 'hide':\n      energy -= 5;\n      outcome = 'You hide in the shadows, conserving energy. (-5 Energy)';\n      break;\n  }\n\n  bot.say(channel, `The votes are in! You chose to ${action}. ${outcome}`);\n  bot.say(channel, `Your status: Health: ${health}, Energy: ${energy}`);\n\n  if (health <= 0) {\n    bot.say(channel, 'Your systems have failed. Game Over.');\n    inGame = false;\n  } else {\n    bot.say(channel, 'What is your next move? Vote now: !vote scavenge, !vote fight, or !vote hide.');\n    startVoting(channel);\n  }\n}\n"
+  },
+  {
+    "id": "game-3",
+    "slug": "dragons-hoard",
+    "name": "Dragon's Hoard",
+    "status": "Draft",
+    "players": 0,
+    "createdAt": "2024-05-10",
+    "coverImageId": "game-cover-3",
+    "assetIds": [],
+    "description": "A cooperative game where viewers help a dragon protect its treasure from pesky adventurers. Viewers can suggest actions like breathing fire, setting traps, or roaring loudly.",
+    "prompt": "",
+    "script": ""
+  },
+  {
+    "id": "game-13",
+    "slug": "cosmic-stream-bingo",
+    "name": "Cosmic stream bingo",
+    "status": "Draft",
+    "players": 0,
+    "createdAt": "2026-01-30",
+    "coverImageId": "game-cover-1",
+    "assetIds": [],
+    "description": "Stream bingo! Pay attention and dont miss it, a bingo game for chat that rewards active viewers of stream.",
+    "prompt": "",
+    "script": "import * as tmi from 'tmi.js';interface BingoSquare {phrase: string;coordinate: string;isCovered: boolean;claimedBy?: string;}type BingoCard = BingoSquare[][];interface GameState {card: BingoCard;phrasesMap: Map<string, BingoSquare>;coordinatesMap: Map<string, BingoSquare>;playerScores: Map<string, number>;isGameActive: boolean;phrasePool: string[];streamerUsername: string;}const CHAT_MESSAGE_MAX_LENGTH = 450;const POINTS_PER_CLAIM = 10;const BINGO_BONUS_POINTS = 500;const STREAMER_REJECTION_COMMAND = '!unclaim';let gameState: GameState = {card: [],phrasesMap: new Map(),coordinatesMap: new Map(),playerScores: new Map(),isGameActive: false,phrasePool: [\"technical difficulties\", \"thanks for the sub!\", \"oops, wrong button\",\"my mic is muted\", \"chat is too fast\", \"mod abuse\",\"raid train!\", \"first try!\", \"lag spike\",\"who asked?\", \"it's not a bug, it's a feature\", \"streamer dies\",\"new follower alert\", \"emote spam\", \"poggers moment\",\"don't backseat\", \"just chatting time\", \"clip that!\",\"controller died\", \"headset adjustment\", \"eating on stream\",\"dog/cat on camera\", \"wrong game\", \"reading chat in silence\",\"thanks for the bits!\", \"surprise guest\", \"playing with chat\",\"hype train activated\", \"don't forget to like and subscribe\"],streamerUsername: \"your_streamer_name\"};const generateCoordinates = (): string[] => {const coords: string[] = [];const cols = ['A', 'B', 'C', 'D', 'E'];for (let r = 1; r <= 5; r++) {for (let c = 0; c < 5; c++) {coords.push(`${cols[c]}${r}`);}}return coords;};const shuffleArray = <T>(array: T[]): T[] => {for (let i = array.length - 1; i > 0; i--) {const j = Math.floor(Math.random() * (i + 1));[array[i], array[j]] = [array[j], array[i]];}return array;};const getUniqueRandomPhrases = (pool: string[], count: number): string[] => {const shuffled = shuffleArray([...pool]);return shuffled.slice(0, count);};function generateNewCard(phrasePool: string[]): void {const REQUIRED_PHRASES = 25;if (phrasePool.length < REQUIRED_PHRASES) {throw new Error(`Phrase pool must contain at least ${REQUIRED_PHRASES} unique phrases to generate a card. Found ${phrasePool.length}.`);}const selectedPhrases = getUniqueRandomPhrases(phrasePool, REQUIRED_PHRASES);const coords = generateCoordinates();const newCard: BingoCard = [];gameState.phrasesMap.clear();gameState.coordinatesMap.clear();let phraseIndex = 0;for (let r = 0; r < 5; r++) {newCard[r] = [];for (let c = 0; c < 5; c++) {const coordinate = coords[phraseIndex];const phrase = selectedPhrases[phraseIndex];const square: BingoSquare = {phrase: phrase,coordinate: coordinate,isCovered: false};newCard[r][c] = square;gameState.phrasesMap.set(phrase.toLowerCase(), square);gameState.coordinatesMap.set(coordinate.toLowerCase(), square);phraseIndex++;}}gameState.card = newCard;}function findSquare(identifier: string): BingoSquare | undefined {identifier = identifier.toLowerCase();if (gameState.coordinatesMap.has(identifier)) {return gameState.coordinatesMap.get(identifier);}return gameState.phrasesMap.get(identifier);}function claimSquare(identifier: string, chatterUsername: string): { success: boolean; message: string; bingoAchieved: boolean } {if (!gameState.isGameActive) {return { success: false, message: \"Bingo game is not active! Streamer needs to start a new game with !newbingo.\", bingoAchieved: false };}const square = findSquare(identifier);if (!square) {return { success: false, message: `\"${identifier}\" is not a valid coordinate or phrase on the bingo card.`, bingoAchieved: false };}if (square.isCovered) {return { success: false, message: `The square \"${square.coordinate}: ${square.phrase}\" is already covered by ${square.claimedBy}.`, bingoAchieved: false };}square.isCovered = true;square.claimedBy = chatterUsername;const currentScore = gameState.playerScores.get(chatterUsername) || 0;gameState.playerScores.set(chatterUsername, currentScore + POINTS_PER_CLAIM);let bingoAchieved = checkForBingo(gameState.card);let message = `${chatterUsername} claimed \"${square.coordinate}: ${square.phrase}\"! Points awarded.`;if (bingoAchieved) {const scoreAfterBonus = (gameState.playerScores.get(chatterUsername) || 0) + BINGO_BONUS_POINTS;gameState.playerScores.set(chatterUsername, scoreAfterBonus);message += ` BINGO! ${chatterUsername} gets an extra ${BINGO_BONUS_POINTS} points!`;if (typeof platform !== 'undefined' && platform.showOnOverlay) {platform.showOnOverlay({ type: 'bingo_winner', winner: chatterUsername, points: BINGO_BONUS_POINTS });}}return {success: true,message: message,bingoAchieved: bingoAchieved};}function unclaimSquare(identifier: string, callerUsername: string): { success: boolean; message: string } {if (callerUsername !== gameState.streamerUsername) {return { success: false, message: \"Only the streamer can unclaim squares.\" };}const square = findSquare(identifier);if (!square) {return { success: false, message: `\"${identifier}\" is not a valid coordinate or phrase on the bingo card.` };}if (!square.isCovered) {return { success: false, message: `The square \"${square.coordinate}: ${square.phrase}\" is not currently covered.` };}const originalClaimer = square.claimedBy;square.isCovered = false;square.claimedBy = undefined;if (originalClaimer && originalClaimer !== gameState.streamerUsername) {const currentScore = gameState.playerScores.get(originalClaimer) || 0;gameState.playerScores.set(originalClaimer, Math.max(0, currentScore - POINTS_PER_CLAIM));}return { success: true, message: `Square \"${square.coordinate}: ${square.phrase}\" has been unclaimed by ${callerUsername}.` };}function checkForBingo(card: BingoCard): boolean {const checkLine = (line: BingoSquare[]) => line.every(square => square.isCovered);for (let r = 0; r < 5; r++) {if (checkLine(card[r])) return true;}for (let c = 0; c < 5; c++) {const column = card.map(row => row[c]);if (checkLine(column)) return true;}const diag1 = [card[0][0], card[1][1], card[2][2], card[3][3], card[4][4]];if (checkLine(diag1)) return true;const diag2 = [card[0][4], card[1][3], card[2][2], card[3][1], card[4][0]];if (checkLine(diag2)) return true;return false;}"
+  }
+]

@@ -1,0 +1,35 @@
+
+[
+  {
+    "name": "date-fns",
+    "description": "Provides the most comprehensive, yet simple and consistent toolset for manipulating JavaScript dates in a browser & Node.js."
+  },
+  {
+    "name": "lodash",
+    "description": "A modern JavaScript utility library delivering modularity, performance & extras."
+  },
+  {
+    "name": "chance",
+    "description": "A minimalist generator of random strings, numbers, etc. to help reduce some monotony."
+  },
+  {
+    "name": "uuid",
+    "description": "For the creation of robust, unique identifiers. Useful for tracking players, sessions, or items."
+  },
+  {
+    "name": "shuffle-array",
+    "description": "A tiny, fast, and predictable ES6 module to shuffle a deck of cards or any array."
+  },
+  {
+    "name": "he",
+    "description": "A robust HTML entity encoder/decoder. A security essential for safely handling user input in overlays."
+  },
+  {
+    "name": "cowsay",
+    "description": "A configurable talking cow in ASCII art. Great for fun bot responses."
+  },
+  {
+    "name": "figlet",
+    "description": "Create large ASCII text from ordinary text. Perfect for creating dramatic announcements or titles."
+  }
+]
