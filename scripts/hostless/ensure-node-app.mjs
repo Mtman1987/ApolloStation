@@ -234,13 +234,17 @@ const node = nodes[nodeKey];
 const projectsResponse = await request("/projects");
 let projects = rows(projectsResponse, ["projects", "data", "items"]);
 if (!projects) fail("Hostless /projects returned an unexpected response shape; refusing to guess.");
-if (projects.length === 0) {
-  // A brand-new node account (Node 3, MT 2026-12-26) starts with no project
-  // at all. The node tokens carry the account owner's full permissions, so
-  // the project is created with the token here — the same CLI road
-  // deploy-private-preview.mjs already uses — instead of sending a person
-  // to the dashboard. Accounts that already hold a project never reach this.
-  console.log(`Hostless account for ${nodeKey} has no project yet. Creating ${node.app} with this node's token.`);
+if (!projects.some((candidate) => normalize(nameOf(candidate)) === normalize(node.app))) {
+  // The canonical project does not exist on this account yet (Node 3's
+  // account held other projects but no apollo-node-3, verified live
+  // 2026-12-26). The node tokens carry the account owner's full
+  // permissions (MT, 2026-12-26), so the project is created with the
+  // token here — the same CLI road deploy-private-preview.mjs already
+  // uses — instead of sending a person to the dashboard. Existing
+  // projects are never renamed, reused by guess, or deleted; the names
+  // found are logged (names only, never values) as the evidence.
+  console.log(`Hostless projects visible to the ${nodeKey} token: ${projects.map((candidate) => nameOf(candidate) || "(unnamed)").join(", ") || "none"}.`);
+  console.log(`No project named ${node.app} yet. Creating it with this node's token.`);
   runCli(["create", "project", node.app, "--yes", "--json"], `Create Hostless project ${node.app}`);
   const afterCreate = await request("/projects");
   projects = rows(afterCreate, ["projects", "data", "items"]);
