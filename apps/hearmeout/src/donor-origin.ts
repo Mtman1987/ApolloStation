@@ -1,6 +1,8 @@
-// Single source for the donor HearMeOut origin. The default keeps today's
-// behaviour; HEARMEOUT_DONOR_ORIGIN can repoint it. Validation stays fail-closed.
-export const HEARMEOUT_DONOR_DEFAULT_ORIGIN='https://hearmeout-main.fly.dev';
+// Single source for the HearMeOut origin. Donor-to-live: the default is the
+// Apollo HearMeOut origin on Hostless Node 2 (the retired Fly donor host
+// returns an empty reply); HEARMEOUT_DONOR_ORIGIN can still repoint it.
+// Validation stays fail-closed.
+export const HEARMEOUT_DONOR_DEFAULT_ORIGIN='https://apollo-node-2.hostless.app';
 
 export function configuredDonorOrigin(environment:Record<string,string|undefined>=process.env):string{
   const value=environment.HEARMEOUT_DONOR_ORIGIN;
