@@ -1,0 +1,485 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { randomUUID } from "node:crypto";
+import {
+  formatCompactPointAmount,
+  type StreamWeaverEconomyStoreV1,
+} from "../economy.js";
+import { synthesizeDmVoice } from "../dm-voice.js";
+import type { StreamWeaverPokemonStore } from "../pokemon-store.js";
+import type { Action, SubAction } from "./types.js";
+
+export { formatCompactPointAmount };
+
+/**
+ * Apollo host bindings for the restored donor automation engine.
+ *
+ * The donor engine's services reached into the donor Next.js app (its points
+ * service, its Twitch service, its internal HTTP API). Apollo has the same
+ * capabilities in different clothes — the StreamWeaver economy store, the
+ * StreamWeaver Pokémon store, SPMT-granted Twitch moderation, and the chat
+ * gateway egress — so this module keeps the donor's exact function surface
+ * and implements it on Apollo's services. The per-message execution context
+ * (tenant, platform, chatter identity, and the egress-bound chat sender)
+ * travels in AsyncLocalStorage, the same way the donor's request scope did.
+ */
+
+export interface AutomationExecutionContextV1 {
+  tenantId: string;
+  platform?: string;
+  /** Display/username of the chatter who triggered the automation. */
+  username?: string;
+  /** Resolved economy identity for that chatter, when known. */
+  userId?: string;
+  /** Sends a chat message back through the triggering connection's egress. */
+  sendChat?: (text: string) => Promise<boolean>;
+}
+
+const executionContext = new AsyncLocalStorage<AutomationExecutionContextV1>();
+
+export function runWithAutomationContext<T>(
+  context: AutomationExecutionContextV1,
+  run: () => Promise<T>,
+): Promise<T> {
+  return executionContext.run(context, run);
+}
+
+export function currentAutomationContext():
+  | AutomationExecutionContextV1
+  | undefined {
+  return executionContext.getStore();
+}
+
+export interface AutomationTwitchModerationRequest {
+  operation: "ban" | "timeout" | "unban";
+  userName: string;
+  durationSeconds?: number;
+  reason?: string;
+  tenantId: string;
+}
+
+export interface AutomationHostServices {
+  economy?: StreamWeaverEconomyStoreV1;
+  pokemon?: StreamWeaverPokemonStore;
+  /** Resolves a saved action by id for the donor's Run Action sub-action. */
+  actionById?: (
+    tenantId: string,
+    actionId: string,
+  ) => { subActions?: SubAction[] } | undefined;
+  /** Lists a tenant's automation commands for the donor's command-list helper. */
+  commandsList?: (
+    tenantId: string,
+  ) => Array<{ command: string; enabled: boolean }>;
+  /** Performs Twitch moderation through the tenant's SPMT provider grant. */
+  twitchModeration?: (
+    request: AutomationTwitchModerationRequest,
+  ) => Promise<boolean>;
+  /** Sends a Discord message through the connected Discord service. */
+  discordSend?: (channelId: string, message: string) => Promise<void>;
+  /** The tenant's configured bot name, for `{{BOT_NAME}}` command triggers. */
+  botName?: (tenantId: string) => string | undefined;
+  /** The tenant's OBS configuration section (scene-name mappings). */
+  obsConfig?: (tenantId: string) => Record<string, unknown>;
+}
+
+let services: AutomationHostServices = {};
+
+export function bindAutomationHostServices(
+  next: AutomationHostServices,
+): void {
+  services = { ...services, ...next };
+}
+
+function requireTenant(explicit?: string): string {
+  const tenantId =
+    explicit ?? currentAutomationContext()?.tenantId ?? "default";
+  return tenantId;
+}
+
+/** The economy identity for a donor username: the triggering chatter resolves
+ * to their linked identity; anyone else is keyed by the name the donor used. */
+function resolveEconomyUserId(user: string, explicitTenant?: string): string {
+  const context = currentAutomationContext();
+  if (
+    context &&
+    context.userId &&
+    context.username &&
+    context.username.toLowerCase() === user.toLowerCase() &&
+    (explicitTenant === undefined || explicitTenant === context.tenantId)
+  ) {
+    return context.userId;
+  }
+  return user;
+}
+
+function requireEconomy(): StreamWeaverEconomyStoreV1 {
+  if (!services.economy) {
+    throw new Error("Automation economy is not bound in this process");
+  }
+  return services.economy;
+}
+
+export interface AutomationPointsResult {
+  points: number;
+  pointsDisplay: string;
+  totalEarned: number;
+  /** Donor level formula (src/services/points.ts): one level per 100 points. */
+  level: number;
+}
+
+function pointsResult(
+  wallet: ReturnType<StreamWeaverEconomyStoreV1["getWallet"]>,
+): AutomationPointsResult {
+  return {
+    points: wallet.balance,
+    pointsDisplay: formatCompactPointAmount(wallet.balance),
+    totalEarned: wallet.totalEarned,
+    level: Math.max(1, Math.floor(wallet.balance / 100) + 1),
+  };
+}
+
+export async function getPoints(
+  user: string,
+  options?: { tenantId?: string; username?: string },
+): Promise<AutomationPointsResult> {
+  const economy = requireEconomy();
+  const wallet = economy.getWallet(
+    requireTenant(options?.tenantId),
+    resolveEconomyUserId(user, options?.tenantId),
+  );
+  return pointsResult(wallet);
+}
+
+export async function addPoints(
+  user: string,
+  amount: bigint | number,
+  _reason?: string,
+  options?: { tenantId?: string; username?: string },
+): Promise<AutomationPointsResult> {
+  const economy = requireEconomy();
+  const wallet = economy.adjustBalance(
+    requireTenant(options?.tenantId),
+    resolveEconomyUserId(user, options?.tenantId),
+    Math.trunc(Number(amount)),
+    Number(amount) > 0,
+  );
+  return pointsResult(wallet);
+}
+
+export async function setPoints(
+  user: string,
+  amount: bigint | number,
+  options?: { tenantId?: string; username?: string },
+): Promise<AutomationPointsResult> {
+  const economy = requireEconomy();
+  const wallet = economy.setBalance(
+    requireTenant(options?.tenantId),
+    resolveEconomyUserId(user, options?.tenantId),
+    Math.trunc(Number(amount)),
+  );
+  return pointsResult(wallet);
+}
+
+export async function getLeaderboard(
+  limit = 10,
+  tenantId?: string,
+): Promise<
+  Array<{ user: string; points: number; pointsDisplay: string; rank: number }>
+> {
+  const economy = requireEconomy();
+  return economy
+    .listLeaderboard(requireTenant(tenantId), Math.max(1, Math.trunc(limit)))
+    .map((entry) => ({
+      user: entry.userId,
+      points: entry.balance,
+      pointsDisplay: formatCompactPointAmount(entry.balance),
+      rank: entry.rank,
+    }));
+}
+
+/** Donor `sendChatMessage`: replies go out through the chat gateway egress
+ * bound to the connection that triggered the automation. */
+export async function sendChatMessage(
+  text: string,
+  _as: string = "bot",
+  _channel?: string,
+  _tenantId?: string,
+): Promise<boolean> {
+  const context = currentAutomationContext();
+  if (!context?.sendChat) {
+    console.warn(
+      "[Automation] sendChatMessage called without a bound chat egress",
+    );
+    return false;
+  }
+  try {
+    return await context.sendChat(String(text));
+  } catch (error) {
+    console.error("[Automation] sendChatMessage failed:", error);
+    return false;
+  }
+}
+
+/** Donor `generateTTS`: Apollo's strict-free DM voice synthesis, returned as
+ * the data URI the donor's voice-reply sub-action broadcasts to the overlay. */
+export async function generateTTS(
+  text: string,
+  _voice?: string,
+  _tenantId?: string,
+  _options?: { requireActiveConsumer?: boolean },
+): Promise<string> {
+  const clip = await synthesizeDmVoice(text);
+  return `data:${clip.contentType};base64,${clip.bytes.toString("base64")}`;
+}
+
+export async function banUser(
+  userName: string,
+  reason?: string,
+  tenantId?: string,
+): Promise<boolean> {
+  if (!services.twitchModeration) return false;
+  return services.twitchModeration({
+    operation: "ban",
+    userName,
+    ...(reason ? { reason } : {}),
+    tenantId: requireTenant(tenantId),
+  });
+}
+
+export async function timeoutUser(
+  userName: string,
+  durationSeconds?: number,
+  reason?: string,
+  tenantId?: string,
+): Promise<boolean> {
+  if (!services.twitchModeration) return false;
+  return services.twitchModeration({
+    operation: "timeout",
+    userName,
+    ...(durationSeconds !== undefined ? { durationSeconds } : {}),
+    ...(reason ? { reason } : {}),
+    tenantId: requireTenant(tenantId),
+  });
+}
+
+export async function unbanUser(
+  userName: string,
+  tenantId?: string,
+): Promise<boolean> {
+  if (!services.twitchModeration) return false;
+  return services.twitchModeration({
+    operation: "unban",
+    userName,
+    tenantId: requireTenant(tenantId),
+  });
+}
+
+export async function sendDiscordMessage(
+  channelId: string,
+  message: string,
+): Promise<void> {
+  if (!services.discordSend) {
+    throw new Error(
+      "Discord message sending is not connected to the Apollo automation host",
+    );
+  }
+  await services.discordSend(channelId, message);
+}
+
+/** Donor local-config stand-ins: Apollo keeps OBS scene mappings in the
+ * tenant's bound configuration; an unconfigured tenant gets the donor's
+ * empty-section default. */
+export async function initializeLocalConfig(): Promise<void> {}
+
+export async function getConfigSection(
+  section: string,
+): Promise<Record<string, any>> {
+  if (section === "obs") {
+    const context = currentAutomationContext();
+    return services.obsConfig?.(context?.tenantId ?? "default") ?? { scenes: {} };
+  }
+  return {};
+}
+
+/** The donor's audio sink was a browser media element; the server runtime
+ * has no local playback device, so applying a saved sink is a no-op here —
+ * playback sub-actions that need a device run on the overlay/companion. */
+export async function applySavedSink(_audio: unknown): Promise<void> {}
+
+export function getAIConfig(tenantId?: string): { botName: string } {
+  const context = currentAutomationContext();
+  const resolvedTenant = tenantId ?? context?.tenantId ?? "default";
+  return { botName: services.botName?.(resolvedTenant) ?? "AI Bot" };
+}
+
+export async function getActionById(
+  actionId: string,
+  tenantId?: string,
+): Promise<{ subActions?: SubAction[] } | undefined> {
+  return services.actionById?.(requireTenant(tenantId), actionId);
+}
+
+/* ------------------------------------------------------------------ */
+/* Pokémon: the donor reached its own HTTP API for pack opening and    */
+/* collection reads; Apollo serves the same operations from the        */
+/* StreamWeaver Pokémon store.                                         */
+/* ------------------------------------------------------------------ */
+
+export interface PokemonCard {
+  id?: string;
+  name: string;
+  number?: string;
+  rarity?: string;
+  hp?: number | string;
+  types?: string[];
+  setCode?: string;
+  imageUrl?: string;
+  [key: string]: unknown;
+}
+
+function pokemonActor(username: string): {
+  id: string;
+  displayName: string;
+  owner: boolean;
+} {
+  return {
+    id: resolveEconomyUserId(username),
+    displayName: username,
+    owner: false,
+  };
+}
+
+function requirePokemon(): StreamWeaverPokemonStore {
+  if (!services.pokemon) {
+    throw new Error("Automation Pokémon store is not bound in this process");
+  }
+  return services.pokemon;
+}
+
+export async function openPokemonPackForUser(
+  username: string,
+  tenantId?: string,
+  setCode?: string,
+): Promise<{ cards: PokemonCard[]; setName: string } | null> {
+  try {
+    const store = requirePokemon();
+    const result = store.act(requireTenant(tenantId), pokemonActor(username), {
+      action: "open",
+      requestId: randomUUID(),
+      ...(setCode ? { set: setCode } : {}),
+    }) as { pack?: { pack?: PokemonCard[]; setName?: string } };
+    const pack = result.pack;
+    if (!pack || !Array.isArray(pack.pack)) return null;
+    return { cards: pack.pack, setName: pack.setName ?? "Pokemon" };
+  } catch (error) {
+    console.error("[Automation] Pokémon pack open failed:", error);
+    return null;
+  }
+}
+
+export async function getPokemonCollectionForUser(
+  username: string,
+  tenantId?: string,
+): Promise<{ cards: PokemonCard[]; packs: number } | null> {
+  try {
+    const store = requirePokemon();
+    const result = store.act(requireTenant(tenantId), pokemonActor(username), {
+      action: "collection",
+      requestId: randomUUID(),
+    }) as {
+      collection?: { cards?: PokemonCard[]; packsOpened?: number };
+    };
+    const collection = result.collection;
+    if (!collection) return null;
+    return {
+      cards: collection.cards ?? [],
+      packs: collection.packsOpened ?? 0,
+    };
+  } catch (error) {
+    console.error("[Automation] Pokémon collection read failed:", error);
+    return null;
+  }
+}
+
+export async function openBoosterPack(
+  setCode: string,
+  username: string,
+): Promise<{ pack: PokemonCard[]; setName: string } | null> {
+  const opened = await openPokemonPackForUser(
+    username,
+    currentAutomationContext()?.tenantId,
+    setCode,
+  );
+  if (!opened) return null;
+  return { pack: opened.cards, setName: opened.setName };
+}
+
+export async function loadSetData(setCode: string): Promise<PokemonCard[]> {
+  const store = requirePokemon();
+  const tenantId = requireTenant(undefined);
+  const actor = pokemonActor("automation-catalog");
+  const cards: PokemonCard[] = [];
+  let offset = 0;
+  for (;;) {
+    const page = store.pokedex(tenantId, actor, "", offset, 100) as {
+      cards: Array<PokemonCard & { setCode?: string }>;
+      total: number;
+      nextOffset: number | null;
+    };
+    for (const card of page.cards) {
+      if (card.setCode === setCode) {
+        cards.push({ ...card, id: `${setCode}-${card.number ?? ""}` });
+      }
+    }
+    if (page.nextOffset === null || page.nextOffset <= offset) break;
+    offset = page.nextOffset;
+  }
+  return cards;
+}
+
+export async function getPokemonUserStats(
+  username: string,
+  tenantId?: string,
+): Promise<{
+  cardCollection: string[];
+  totalCards: number;
+  rareCards: number;
+}> {
+  const collection = await getPokemonCollectionForUser(username, tenantId);
+  const cards = collection?.cards ?? [];
+  return {
+    cardCollection: cards.map(
+      (card) => `${card.setCode ?? ""}-${card.number ?? ""}`,
+    ),
+    totalCards: cards.length,
+    rareCards: cards.filter((card) =>
+      String(card.rarity ?? "").toLowerCase().includes("rare"),
+    ).length,
+  };
+}
+
+export async function initiatePokemonTrade(
+  username: string,
+  targetUser: string,
+  tenantId?: string,
+): Promise<boolean> {
+  try {
+    const store = requirePokemon();
+    store.act(requireTenant(tenantId), pokemonActor(username), {
+      action: "trade",
+      requestId: randomUUID(),
+      userId: resolveEconomyUserId(targetUser, tenantId),
+    });
+    return true;
+  } catch (error) {
+    console.error("[Automation] Pokémon trade initiation failed:", error);
+    return false;
+  }
+}
+
+export async function getAllAutomationCommands(
+  tenantId?: string,
+): Promise<Array<{ command: string; enabled: boolean }>> {
+  return services.commandsList?.(requireTenant(tenantId)) ?? [];
+}
+
+export type { Action };
