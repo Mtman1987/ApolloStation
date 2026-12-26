@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { createHash } from "node:crypto";
 import { createServer as createNetServer } from "node:net";
 import WebSocket from "ws";
-import { createNode2Ingress, isHearMeOutPath, isNebulaPath } from "../scripts/hostless/node2-ingress.mjs";
+import { createNode2Ingress, isHearMeOutPath, isLoungeSongUnavailablePath, isNebulaPath } from "../scripts/hostless/node2-ingress.mjs";
 
 test("Nebula ingress matcher includes app, API, and browser assets", () => {
   for (const path of ["/apps/nebula-arcade", "/api/nebula-arcade/health", "/v1/nebula/game-actions", "/assets/nebula-game-mix.js", "/assets/nebula/logo.svg"]) assert.equal(isNebulaPath(path), true, path);
@@ -105,4 +105,59 @@ test("Node 2 ingress tunnels authenticated HearMeOut RTC WebSocket upgrades", { 
     ingress.close();
     upstream.close();
   }
+});
+
+test("Lounge song-unavailable matcher is the exact donor path only", () => {
+  assert.equal(isLoungeSongUnavailablePath("/api/internal/hearmeout/lounge-song-unavailable"), true);
+  assert.equal(isHearMeOutPath("/api/internal/hearmeout/lounge-song-unavailable"), false);
+  for (const path of ["/api/internal/hearmeout/lounge-song-unavailable/", "/api/internal/hearmeout/lounge-song-unavailable/extra", "/api/internal/hearmeout", "/api/hearmeout/lounge-song-unavailable", "/api/internal/watch/search", "/health/ready"]) {
+    assert.equal(isLoungeSongUnavailablePath(path), false, path);
+  }
+});
+
+test("Node 2 ingress forwards the Lounge song-unavailable POST to the Chat Gateway loopback receiver", async (t) => {
+  const seen = [];
+  const gateway = createServer((req, res) => {
+    let body = "";
+    req.on("data", chunk => body += chunk);
+    req.on("end", () => {
+      seen.push({ method: req.method, url: req.url, authorization: req.headers.authorization, body });
+      res.writeHead(401, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "worker_authorization_failed" }));
+    });
+  });
+  gateway.listen(0, "127.0.0.1");
+  await once(gateway, "listening");
+  const streamweaver = createServer((req, res) => {
+    res.writeHead(404, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: "not_found", message: "Unknown StreamWeaver route" }));
+  });
+  streamweaver.listen(0, "127.0.0.1");
+  await once(streamweaver, "listening");
+  const ingress = createNode2Ingress({ loungeSongPort: gateway.address().port, streamweaverPort: streamweaver.address().port, hearMeOutPort: 1, nebulaPort: 2, movieNightPort: 3 });
+  ingress.listen(0, "127.0.0.1");
+  await once(ingress, "listening");
+  t.after(async () => {
+    await new Promise(resolve => ingress.close(resolve));
+    await new Promise(resolve => gateway.close(resolve));
+    await new Promise(resolve => streamweaver.close(resolve));
+  });
+  const port = ingress.address().port;
+  const post = (path, headers, payload) => new Promise((resolve, reject) => {
+    const req = request({ host: "127.0.0.1", port, path, method: "POST", headers }, response => {
+      let body = "";
+      response.setEncoding("utf8");
+      response.on("data", chunk => body += chunk);
+      response.on("end", () => resolve({ status: response.statusCode, body: JSON.parse(body) }));
+    });
+    req.on("error", reject);
+    req.end(payload);
+  });
+  const refused = await post("/api/internal/hearmeout/lounge-song-unavailable", { authorization: "Bearer wrong", "content-type": "application/json" }, JSON.stringify({ title: "Some Song" }));
+  assert.equal(refused.status, 401);
+  assert.deepEqual(refused.body, { error: "worker_authorization_failed" });
+  assert.deepEqual(seen, [{ method: "POST", url: "/api/internal/hearmeout/lounge-song-unavailable", authorization: "Bearer wrong", body: JSON.stringify({ title: "Some Song" }) }]);
+  const other = await post("/api/internal/hearmeout/other", {}, "");
+  assert.equal(other.status, 404);
+  assert.equal(other.body.message, "Unknown StreamWeaver route");
 });

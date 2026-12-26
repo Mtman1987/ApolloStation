@@ -24,6 +24,15 @@ export function isHearMeOutPath(path) {
     path === '/api/discord/interactions';
 }
 
+// The HearMeOut legacy worker reports a Lounge song it could not prepare to
+// this exact donor path, owned by the Chat Gateway loopback receiver. It
+// matches no app predicate, so without this rule it fell through to
+// StreamWeaver and 404'd ("Unknown StreamWeaver route") — PR #922's receiver
+// merged and deployed but was unreachable until the ingress named the path.
+export function isLoungeSongUnavailablePath(path) {
+  return path === '/api/internal/hearmeout/lounge-song-unavailable';
+}
+
 export function isMovieNightPath(path) {
   return path === '/movie-night' || path.startsWith('/movie-night/') ||
     path === '/api/movie-night' || path.startsWith('/api/movie-night/') || path === '/health/movie-night';
@@ -85,7 +94,7 @@ export function discordActivityHeaders(headers) {
   out['permissions-policy'] = 'camera=(self), microphone=(self), autoplay=(self), display-capture=(self)';
   return out;
 }
-export function createNode2Ingress({ streamweaverPort = 3202, nebulaPort = 3100, hearMeOutPort = 3203, movieNightPort = 3204, healthUpstreamTimeoutMs = 10000, spmtOrigin = process.env.SPMT_ORIGIN || 'https://apollo-node-1.hostless.app', shellOrigin = process.env.APOLLO_SHELL_ORIGIN || 'https://apollo-node-1.hostless.app' } = {}) {
+export function createNode2Ingress({ streamweaverPort = 3202, nebulaPort = 3100, hearMeOutPort = 3203, movieNightPort = 3204, loungeSongPort = 3217, healthUpstreamTimeoutMs = 10000, spmtOrigin = process.env.SPMT_ORIGIN || 'https://apollo-node-1.hostless.app', shellOrigin = process.env.APOLLO_SHELL_ORIGIN || 'https://apollo-node-1.hostless.app' } = {}) {
   const server = createServer((req, res) => {
     const url = new URL(req.url || '/', 'http://localhost');
     const shellAppId = (req.method === 'GET' || req.method === 'HEAD') ? shellRedirectAppId(url.pathname, url.searchParams, req.headers.accept) : null;
@@ -118,16 +127,17 @@ export function createNode2Ingress({ streamweaverPort = 3202, nebulaPort = 3100,
         return;
       }
     }
-    const hearMeOut = isHearMeOutPath(url.pathname);
-    const movieNight = !hearMeOut && isMovieNightPath(url.pathname);
-    const nebula = !hearMeOut && !movieNight && isNebulaPath(url.pathname);
+    const loungeSong = isLoungeSongUnavailablePath(url.pathname);
+    const hearMeOut = !loungeSong && isHearMeOutPath(url.pathname);
+    const movieNight = !hearMeOut && !loungeSong && isMovieNightPath(url.pathname);
+    const nebula = !hearMeOut && !movieNight && !loungeSong && isNebulaPath(url.pathname);
     const path = url.pathname === '/health/nebula-arcade' || url.pathname === '/health/hearmeout' ? '/health/ready' + url.search : req.url;
-    const port = hearMeOut ? hearMeOutPort : movieNight ? movieNightPort : nebula ? nebulaPort : streamweaverPort;
+    const port = loungeSong ? loungeSongPort : hearMeOut ? hearMeOutPort : movieNight ? movieNightPort : nebula ? nebulaPort : streamweaverPort;
     const upstream = httpRequest({ hostname: '127.0.0.1', port, path, method: req.method, headers: req.headers }, reply => {
       res.writeHead(reply.statusCode || 502, isDiscordActivityRequest(url) ? discordActivityHeaders(reply.headers) : reply.headers);
       reply.pipe(res);
     });
-    const appId = hearMeOut ? 'hearmeout' : movieNight ? 'movie-night' : nebula ? 'nebula-arcade' : 'streamweaver';
+    const appId = loungeSong ? 'chat-gateway' : hearMeOut ? 'hearmeout' : movieNight ? 'movie-night' : nebula ? 'nebula-arcade' : 'streamweaver';
     upstream.on('error', () => {
       if (!res.headersSent) {
         res.writeHead(503, { 'content-type': 'application/json', 'cache-control': 'no-store' });
@@ -167,7 +177,7 @@ export function createNode2Ingress({ streamweaverPort = 3202, nebulaPort = 3100,
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const server = createNode2Ingress({ streamweaverPort: Number(process.env.STREAMWEAVER_WEB_PORT || 3202), nebulaPort: Number(process.env.NEBULA_ARCADE_PORT || 3100), hearMeOutPort: Number(process.env.HEARMEOUT_WEB_PORT || 3203), movieNightPort: Number(process.env.MOVIE_NIGHT_PORT || 3204) });
+  const server = createNode2Ingress({ streamweaverPort: Number(process.env.STREAMWEAVER_WEB_PORT || 3202), nebulaPort: Number(process.env.NEBULA_ARCADE_PORT || 3100), hearMeOutPort: Number(process.env.HEARMEOUT_WEB_PORT || 3203), movieNightPort: Number(process.env.MOVIE_NIGHT_PORT || 3204), loungeSongPort: Number(process.env.LOUNGE_SONG_UNAVAILABLE_PORT || 3217) });
   server.listen(Number(process.env.PORT || 8000), '0.0.0.0');
   for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => server.close());
 }
