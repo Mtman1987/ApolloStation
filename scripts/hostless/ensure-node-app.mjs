@@ -17,6 +17,27 @@ const nodes = {
   keeper: { label: "Lounge keeper (Restream control) — standalone app on Account 1", app: "apollo-keeper" },
 };
 
+// Apps created through the Hostless API with an explicit webProcess size
+// instead of the CLI's create. The CLI's POST /apps body carries no size
+// at all (read from the v0.1.9 CLI bundle for PR #931), so a CLI-created
+// app starts at the platform default of 0.1 vCPU / 256 MB whether or not
+// that still fits the account's free pool. keeper: Account 1's free
+// remainder beside Node 1 (0.49 / 896 of the shared 0.5 / 1024 pool) is
+// 0.01 / 128, and creation at the default was refused on allowance
+// (runs 51950001466 and 51975376464); the API road at the remainder size
+// is what placed apollo-keeper (env-sync run 51984971347). node3: the
+// standard node size, 0.49 / 896, inside Account 3's entirely empty free
+// pool. Node 3's only earlier creation attempt went through the CLI road
+// (env-sync run 51960686942) and was refused with the first-resource
+// payment-method message; whether that rule also binds the API road is
+// answered by driving node3 creation through this same API body.
+// hostlessFilePath points later folder deployments at the app file that
+// carries the same size, so a deploy never re-sizes the app by accident.
+const apiCreatedApps = {
+  keeper: { maxCpu: 0.01, minMemory: 128, maxMemory: 128, hostlessFilePath: "hostless-keeper.yaml" },
+  node3: { maxCpu: 0.49, minMemory: 896, maxMemory: 896, hostlessFilePath: "hostless.yaml" },
+};
+
 function fail(message) {
   console.error(`::error::${message}`);
   process.exit(1);
@@ -86,6 +107,19 @@ function idOf(value) {
 
 function nameOf(value) {
   return value?.name ?? value?.projectName ?? value?.appName ?? value?.slug ?? "";
+}
+
+function sizeFieldsOf(value, prefix = "", out = {}, depth = 0) {
+  // Collect the numeric size fields (CPU / memory) wherever the Hostless
+  // API nests them in an app record, so a size read-back can be reported
+  // without assuming one exact response shape. Names and numbers only.
+  if (!value || typeof value !== "object" || depth > 5) return out;
+  for (const [key, item] of Object.entries(value)) {
+    const path = prefix ? `${prefix}.${key}` : key;
+    if (typeof item === "number" && /(cpu|memory|mem)/i.test(key)) out[path] = item;
+    else if (item && typeof item === "object" && !Array.isArray(item)) sizeFieldsOf(item, path, out, depth + 1);
+  }
+  return out;
 }
 
 function normalize(value) {
@@ -294,23 +328,14 @@ if (matching.length > 1) fail(`Multiple apps named ${node.app} exist in project 
 
 if (matching.length === 0) {
   console.log(`App ${node.app} does not exist. Creating it; Hostless may start an initial deployment automatically.`);
-  if (nodeKey === "keeper") {
-    // The keeper is created through the API, not the CLI (Commander,
-    // 2026-12-26). The CLI's create carries no size at all: its POST
-    // /apps body is name/project/git/container fields only (read from
-    // the v0.1.9 CLI bundle), so a CLI-created app starts at the
-    // platform default of 0.1 vCPU / 256 MB. That default no longer
-    // fits Account 1 — what changed since November is the pool: Node 1
-    // now holds 0.49 vCPU / 896 MB of the shared 0.5 / 1024 free pool,
-    // leaving 0.01 / 128, and creation at the default was refused on
-    // allowance twice (runs 51950001466 and 51975376464). The API body
-    // below is the CLI's own create body plus the two fields that make
-    // the small size possible: webProcess set to the pool remainder
-    // (the documented scaling ranges allow maxCpu 0.01 and maxMemory
-    // 128; the repo's own cron job already runs at that size), and
-    // hostlessFilePath pointing at the keeper's own hostless-keeper.yaml
-    // so later folder deployments keep the small size instead of
-    // applying the root hostless.yaml's 0.49 / 896.
+  const apiCreation = apiCreatedApps[nodeKey];
+  if (apiCreation) {
+    // Created through the API, not the CLI (Commander, 2026-12-26): the
+    // API body is the CLI's own create body plus the two fields that make
+    // an explicit size possible — webProcess set to this app's size from
+    // apiCreatedApps above, and hostlessFilePath pointing at the app file
+    // carrying that same size, so later folder deployments keep it
+    // instead of applying another file's size.
     const created = await postJson("/apps", {
       name: node.app,
       projectId: String(projectId),
@@ -321,12 +346,12 @@ if (matching.length === 0) {
       containerPort: 8000,
       dockerFilePath: "Dockerfile",
       buildSystem: "auto",
-      hostlessFilePath: "hostless-keeper.yaml",
-      webProcess: { minReplicas: 1, maxReplicas: 1, maxCpu: 0.01, minMemory: 128, maxMemory: 128 },
-    }, `Create ${node.app} through the Hostless API at 0.01 vCPU / 128 MB`);
+      hostlessFilePath: apiCreation.hostlessFilePath,
+      webProcess: { minReplicas: 1, maxReplicas: 1, maxCpu: apiCreation.maxCpu, minMemory: apiCreation.minMemory, maxMemory: apiCreation.maxMemory },
+    }, `Create ${node.app} through the Hostless API at ${apiCreation.maxCpu} vCPU / ${apiCreation.maxMemory} MB`);
     const createdName = created?.name ?? created?.app?.name ?? node.app;
     const createdId = created?._id ?? created?.id ?? created?.app?._id ?? created?.app?.id ?? "unknown";
-    console.log(`Hostless API created ${createdName} (id ${createdId}) at the requested small size.`);
+    console.log(`Hostless API created ${createdName} (id ${createdId}) at the requested size (${apiCreation.maxCpu} vCPU / ${apiCreation.maxMemory} MB).`);
     const confirmResponse = await request(`/projects/${encodeURIComponent(projectId)}/apps`);
     const confirmApps = rows(confirmResponse, ["apps", "data", "items"]);
     if (!confirmApps || !confirmApps.some((app) => normalize(nameOf(app)) === normalize(node.app))) {
@@ -338,6 +363,23 @@ if (matching.length === 0) {
       `Create ${node.app}`,
     );
   }
+}
+if (process.env.APOLLO_CREATE_ONLY === "1") {
+  // Create-only mode (bounded diagnostics): the app exists at this point —
+  // either it already did, or the creation above just made it. Read it
+  // back, report its recorded size fields, and stop: no runtime secrets
+  // are synchronized and no deployment is triggered in this mode. The
+  // summary is also emitted as a workflow notice so the run's outcome is
+  // readable from the check run's annotations.
+  const confirmResponse = await request(`/projects/${encodeURIComponent(projectId)}/apps`);
+  const confirmApps = rows(confirmResponse, ["apps", "data", "items"]);
+  const found = (confirmApps ?? []).filter((app) => normalize(nameOf(app)) === normalize(node.app));
+  if (found.length !== 1) fail(`Create-only read-back expected exactly one app named ${node.app} in project ${projectId}; found ${found.length}.`);
+  const summary = { createOnly: true, node: nodeKey, app: node.app, appId: idOf(found[0]), createdThisRun: matching.length === 0, sizeFields: sizeFieldsOf(found[0]) };
+  console.log(JSON.stringify(summary));
+  console.log(`::notice::${JSON.stringify(summary)}`);
+  console.log(`Create-only mode: ${node.app} verified in project ${projectId}; no secrets synchronized, no deployment triggered.`);
+  process.exit(0);
 }
 // Preserve existing Nebula tenant/channel/runtime settings when Actions has no replacement values.\n// Runtime sync below only updates explicitly supplied non-empty values.
 if (nodeKey === "node2" && !process.env.SPMT_ORIGIN && process.env.APOLLO_SYNC_ONLY !== "1") {
