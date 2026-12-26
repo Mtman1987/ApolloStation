@@ -331,6 +331,62 @@ test("the provider-link start re-anchors to the canonical host when the browser 
   }
 });
 
+test("password login heals a stale profile tenant list from ownership so the owner can link providers for their own tenant", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "spmt-provider-link-heal-"));
+  const providerFetch = async (input) => {
+    throw new Error(`Unexpected provider request: ${String(input)}`);
+  };
+  const service = createSpmtService({ runtimeMode: "production",
+    databasePath: join(directory, "spmt.sqlite"),
+    webhookKey: Buffer.alloc(32, 9),
+    host: "127.0.0.1",
+    port: 0,
+    publicBaseUrl: "https://spmt.test",
+    fetchImpl: providerFetch,
+    providerOAuthClients: {
+      twitch: { clientId: "twitch-client", clientSecret: "twitch-secret" },
+      discord: { clientId: "discord-client", clientSecret: "discord-secret" },
+    },
+  });
+  try {
+    await service.listen();
+    const address = service.server.address();
+    assert.ok(address && typeof address !== "string");
+    const base = `http://127.0.0.1:${address.port}`;
+    // The recovery-shaped state: the tenant exists and is owned by the user,
+    // but the profile's stored tenantIds never learned about it, so a session
+    // issued straight from the profile is rejected for the owner's own tenant.
+    service.authority.ensureUser("usr_stale_owner");
+    service.data.registerUser({ userId: "usr_stale_owner", username: "staleowner", displayName: "Stale Owner", password: "correct horse battery staple", tenantIds: [] });
+    service.control.registerTenant({ tenantId: "tenant_owned_custom", ownerUserId: "usr_stale_owner", displayName: "Owned" });
+    service.authority.ensureUser("usr_other_owner");
+    service.control.registerTenant({ tenantId: "tenant_someone_elses", ownerUserId: "usr_other_owner", displayName: "Not Yours" });
+
+    const login = await fetch(`${base}/v1/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: "staleowner", password: "correct horse battery staple" }) });
+    assert.equal(login.status, 200);
+    const sessionCookie = cookiePair(login.headers.get("set-cookie"));
+    assert.match(sessionCookie, /^spmt_token=<redacted>
+
+    // The healed session carries the owned tenant...
+    const session = await (await fetch(`${base}/v1/session`, { headers: { cookie: sessionCookie } })).json();
+    assert.ok(session.tenantIds.includes("tenant_owned_custom"), `session tenantIds: ${JSON.stringify(session.tenantIds)}`);
+    // ...and the profile itself is repaired, not just this one session.
+    assert.ok(service.data.getProfile("usr_stale_owner").tenantIds.includes("tenant_owned_custom"));
+
+    // The Link Twitch road now reaches Twitch for the owner's own tenant.
+    const start = await fetch(`${base}/v1/identity/providers/twitch/start?tenantId=tenant_owned_custom`, { headers: { cookie: sessionCookie }, redirect: "manual" });
+    assert.equal(start.status, 302);
+    assert.equal(new URL(start.headers.get("location")).hostname, "id.twitch.tv");
+
+    // The heal adds ownership only: a tenant owned by someone else still refuses.
+    const foreign = await fetch(`${base}/v1/identity/providers/twitch/start?tenantId=tenant_someone_elses`, { headers: { cookie: sessionCookie }, redirect: "manual" });
+    assert.equal(foreign.status, 500);
+  } finally {
+    await service.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 function requestWithHost(value, host) {
   const target = new URL(value);
   return new Promise((resolve, reject) => {
