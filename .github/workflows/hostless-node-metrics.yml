@@ -1,0 +1,38 @@
+name: Hostless node metrics read
+
+# Read-only measurement: the two nodes' real memory and CPU use from the
+# Hostless metrics API, reported to issue #775. Exists because the keeper's
+# armed home on Account 2 must be sized by Node 2's measured peak, and the
+# runtime-log diagnostics road stopped carrying metrics sections.
+
+on:
+  workflow_dispatch:
+    inputs:
+      window_hours:
+        description: "How many hours back to measure"
+        required: true
+        type: string
+        default: "168"
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  metrics:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Read node metrics
+        env:
+          HOSTLESS_NODE1_TOKEN: ${{ secrets.HOSTLESS_NODE1_TOKEN }}
+          HOSTLESS_NODE2_TOKEN: ${{ secrets.HOSTLESS_NODE2_TOKEN }}
+          WINDOW_HOURS: ${{ inputs.window_hours }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/hostless/read-node-metrics.mjs
