@@ -12,7 +12,7 @@ import { HearMeOutRoomBroadcast } from '../apps/hearmeout/dist/room-broadcast.js
 import { SqliteHearMeOutRoomMediaRuntime } from '../apps/hearmeout/dist/room-media-core.js';
 
 const id = 'aqz-KE-bpKQ', owner = { tenantId: 'owner-tenant', userId: 'owner', displayName: 'Owner', roles: ['admin'] };
-const remoteOrigin = 'https://hmo-dj-worker.fly.dev', path = `/watch/youtube/hls/${id}/index.m3u8`, authorization = 'Bearer prepared-worker-test-credential';
+const remoteOrigin = 'http://127.0.0.1:3215', path = `/watch/youtube/hls/${id}/index.m3u8`, authorization = 'Bearer prepared-worker-test-credential';
 
 test('prepared-media failures identify the failing worker stage without exposing provider response details',async()=>{
  for(const [status,body,code,message] of [[401,'Unauthorized','worker-auth',/service access/],[502,'No YouTube video stream resolved https://r1.googlevideo.com/v?token=secret','video-unavailable',/video stream/],[502,'HTTP Error 403 Forbidden Bearer secret','provider-denied',/YouTube refused/],[503,'private debug output','worker-http',/HTTP 503/]]){
