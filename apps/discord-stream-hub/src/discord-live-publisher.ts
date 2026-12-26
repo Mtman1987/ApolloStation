@@ -150,11 +150,19 @@ export class DshDiscordLivePublisher implements DshLiveActionPublisherV1 {
       let tracked=this.state.get(tenant,"guest-shoutout",id);
       const remove=async()=>{if(!tracked)return;guests.renew(tenant,id,owner);await this.api.deleteMessage(tenant,tracked.channelId,tracked.messageId).catch(error=>{if(!(error instanceof DshDiscordError)||error.status!==404)throw error;});this.state.remove(tenant,"guest-shoutout",id);tracked=undefined;};
       if(current.state!=="active"){await remove();return;}
-      const brand=await this.branding.getBranding(tenant),payload=buildDshGuestShoutout(current,brand.embedTemplates);
+      const brand=await this.branding.getBranding(tenant);
+      // Generated-media delivery (donor manual shoutouts): reuse the same clip-GIF
+      // rotation and role-banner sources member shoutouts use. A media failure
+      // must never block the shoutout itself, matching upsertShoutout.
+      const member:DshLiveMemberV1={canonicalUserId:current.canonicalUserId??current.id,discordUserId:"",twitchLogin:current.twitchLogin,displayName:current.displayName,group:current.group,shoutoutChannelId:current.channelId};
+      let imageUrl:string|undefined,bannerUrl:string|undefined;
+      if(current.stream){try{imageUrl=await this.media?.getImage({tenantId:tenant,member,stream:current.stream});}catch{}try{bannerUrl=await this.banners?.getBannerUrl({tenantId:tenant,member});}catch{}}
+      const payload=buildDshGuestShoutout(current,brand.embedTemplates,{...(imageUrl?{imageUrl}:{}),...(bannerUrl?{bannerUrl}:{})});
       if(tracked&&tracked.channelId!==current.channelId)await remove();
       if(tracked){guests.renew(tenant,id,owner);try{await this.api.editMessage(tenant,tracked.channelId,tracked.messageId,payload);}catch(error){if(!(error instanceof DshDiscordError)||error.status!==404)throw error;this.state.remove(tenant,"guest-shoutout",id);tracked=undefined;}}
       if(!tracked){guests.renew(tenant,id,owner);const messageId=await this.api.createMessage(tenant,current.channelId,payload);tracked={tenantId:tenant,kind:"guest-shoutout",key:id,channelId:current.channelId,messageId,updatedAt:this.now()};}
       guests.renew(tenant,id,owner);this.state.put({...tracked,updatedAt:this.now()});
+      guests.recordMediaDelivery(tenant,id,current.generation,current.revision,{hasGif:Boolean(imageUrl),hasBanner:Boolean(bannerUrl)},this.now());
       // A removal committed while Discord was replying must not leave an orphan behind.
       if(guests.get(tenant,id)?.state!=="active")await remove();
     }finally{guests.release(tenant,id,owner);}

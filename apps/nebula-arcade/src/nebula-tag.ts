@@ -159,9 +159,15 @@ export interface NebulaTagRotationRulesV1 {
   rotateAfterMs: number;
   forceRandomAfterMs: number;
   freeForAllReminderMs: number;
+  /** Donor: at/after this age the forced assignment is silent (no broadcast). */
+  staleSilentAfterMs?: number;
+  /** Donor: minimum gap before re-announcing a null/free-for-all state. */
+  nullStateCooldownMs?: number;
 }
 
 export interface NebulaTagRotationPlanV1 {
+  /** True when the donor schedule suppresses the announcement (stale state, 6h+). */
+  silent?: boolean;
   action: "none" | "assign" | "free-for-all";
   reason: "not-due" | "no-players" | "initial-assignment" | "active-holder-timeout" | "inactive-holder-timeout" | "forced-timeout" | "free-for-all-reminder" | "no-eligible-player";
   command?: NebulaTagCommandV1;
@@ -180,7 +186,57 @@ export const DEFAULT_NEBULA_TAG_ROTATION_RULES: NebulaTagRotationRulesV1 = {
   rotateAfterMs: 40 * 60 * 1_000,
   forceRandomAfterMs: 5 * 60 * 60 * 1_000,
   freeForAllReminderMs: 60 * 60 * 1_000,
+  staleSilentAfterMs: 6 * 60 * 60 * 1_000,
+  nullStateCooldownMs: 30 * 60 * 1_000,
 };
+
+/** Donor periodic schedule check cadence (bot.js setInterval 240000). */
+export const NEBULA_TAG_SCHEDULE_CHECK_MS = 4 * 60 * 1_000;
+
+export type NebulaTagScheduleDecisionV1 =
+  | { action: "none"; reason: "not-due" | "cooldown" | "no-players"; silent: boolean }
+  | { action: "assign"; reason: "initial-assignment" | "active-holder-timeout" | "forced-timeout"; silent: boolean }
+  | { action: "free-for-all"; reason: "inactive-holder-timeout" | "free-for-all-reminder" | "null-state-reminder" | "no-eligible-player"; silent: boolean };
+
+/**
+ * Pure donor schedule evaluation (GAME_COMMANDS.md auto-rotate table + bot.js
+ * cooldowns): rotate an active holder after rotateAfterMs, free-for-all an
+ * inactive holder, force a random assignment at forceRandomAfterMs, stay
+ * silent once the state is stale, and re-announce a null/free-for-all state
+ * only after the null-state cooldown. planNebulaTagRotation executes the
+ * assign/free-for-all outcomes; this decides timing/announcement only.
+ */
+export function evaluateNebulaTagSchedule(
+  stateValue: NebulaTagStateV1,
+  input: { now: string; liveUserIds?: string[]; lastAnnouncedAt?: string | null; rules?: NebulaTagRotationRulesV1 },
+): NebulaTagScheduleDecisionV1 {
+  const state = assertNebulaTagStateV1(stateValue);
+  const nowMs = Date.parse(input.now);
+  if (!Number.isFinite(nowMs)) throw new Error("now must be an ISO timestamp");
+  const rules = input.rules ?? DEFAULT_NEBULA_TAG_ROTATION_RULES;
+  const staleSilentAfterMs = rules.staleSilentAfterMs ?? DEFAULT_NEBULA_TAG_ROTATION_RULES.staleSilentAfterMs!;
+  const nullStateCooldownMs = rules.nullStateCooldownMs ?? DEFAULT_NEBULA_TAG_ROTATION_RULES.nullStateCooldownMs!;
+  const players = Object.values(state.players).filter((player) => player.eligible !== false);
+  if (!players.length) return { action: "none", reason: "no-players", silent: true };
+  const elapsed = state.lastTagAt ? nowMs - Date.parse(state.lastTagAt) : Number.POSITIVE_INFINITY;
+  const silent = elapsed >= staleSilentAfterMs;
+  if (!state.currentItUserId) {
+    if (!state.lastTagAt) return { action: "assign", reason: "initial-assignment", silent: false };
+    const announcedMs = input.lastAnnouncedAt ? Date.parse(input.lastAnnouncedAt) : Number.NaN;
+    const sinceAnnounce = Number.isFinite(announcedMs) ? nowMs - announcedMs : elapsed;
+    if (sinceAnnounce < nullStateCooldownMs) return { action: "none", reason: "cooldown", silent: true };
+    if (elapsed < rules.freeForAllReminderMs) return { action: "free-for-all", reason: "null-state-reminder", silent };
+    return { action: "free-for-all", reason: "free-for-all-reminder", silent };
+  }
+  if (elapsed < rules.rotateAfterMs) return { action: "none", reason: "not-due", silent: true };
+  if (elapsed >= rules.forceRandomAfterMs) return { action: "assign", reason: "forced-timeout", silent };
+  const current = state.players[state.currentItUserId];
+  const live = new Set(input.liveUserIds ?? []);
+  const holderActive = Boolean(current) && (live.has(current!.userId) || nowMs - Date.parse(current!.lastActiveAt) < rules.rotateAfterMs);
+  return holderActive
+    ? { action: "assign", reason: "active-holder-timeout", silent }
+    : { action: "free-for-all", reason: "inactive-holder-timeout", silent };
+}
 
 export type NebulaTagParsedCommandV1 =
   | { kind: "join" | "leave" | "status" | "score" | "rank" | "players" | "sleep" | "wake" | "toggle-away" | "rules" | "help" | "info" | "trigger-ffa" }
@@ -313,24 +369,43 @@ export function assertNebulaTagStateV1(value: unknown, tenantId?: string): Nebul
   return normalized;
 }
 
+/** Exact donor Tag command-word aliases (bot.js, Discord chat route, GAME_COMMANDS.md).
+ * Canonical words map to themselves; every other donor spelling resolves here and nowhere else. */
+export const NEBULA_TAG_COMMAND_ALIASES: Readonly<Record<string, string>> = Object.freeze({
+  join: "join", leave: "leave", tag: "tag", pass: "pass", givepass: "givepass",
+  status: "status", whosit: "status", score: "score", stats: "score", rank: "rank",
+  players: "players", more: "more", live: "live", sleep: "sleep", wake: "wake", away: "away",
+  rules: "rules", help: "help", commands: "help", info: "info",
+  support: "support", ticket: "support", doctor: "support",
+  mod: "mod", admin: "mod", mute: "mute", unmute: "unmute", kick: "kick",
+  optout: "optout", "opt-out": "optout", pinrank: "pinrank",
+  discord: "discord", twitch: "twitch", setit: "setit", "set-it": "setit", it: "setit",
+  ffa: "ffa", freeforall: "ffa", "free-for-all": "ffa",
+});
+
+/** Donor namespace words that prefix a Tag action (legacy compound spelling, or `taggame`). */
+export const NEBULA_TAG_NAMESPACE_WORDS: ReadonlySet<string> = new Set([["chat", "tag"].join(""), "taggame"]);
+
+export function resolveNebulaTagCommandAlias(word: string): string | null {
+  return NEBULA_TAG_COMMAND_ALIASES[String(word ?? "").trim().toLowerCase()] ?? null;
+}
+
 export function parseNebulaTagCommandText(message: string): NebulaTagParsedCommandV1 | null {
   const parsed = parseNebulaMessage(message);
   if (!parsed || (parsed.gameId && parsed.gameId !== "tag")) return null;
   if (!parsed.gameId && ["help","commands","rules"].includes(parsed.command)) return null;
-  const name = parsed.command === "commands" ? "help" : parsed.command;
+  const name = resolveNebulaTagCommandAlias(parsed.command) ?? parsed.command;
   if (!name) return null;
   if (["join", "leave", "status", "score", "rank", "players", "sleep", "wake", "rules", "help", "info"].includes(name)) {
     return ["join","leave","status","score","rank","players","sleep","wake","rules","help","info"].includes(name) ? { kind: name as "join"|"leave"|"status"|"score"|"rank"|"players"|"sleep"|"wake"|"rules"|"help"|"info" } : null;
   }
-  if (name === "whosit") return { kind: "status" };
-  if (name === "stats") return { kind: "score" };
   if (name === "away") return { kind: "toggle-away" };
-  if (name === "tag" || name === "pass" || name === "givepass" || name === "setit" || name === "it") {
+  if (name === "tag" || name === "pass" || name === "givepass" || name === "setit") {
     const targetUsername = normalizeUsername(parsed.args[0] ?? "");
     if (!targetUsername) return null;
-    return { kind: name === "givepass" ? "grant-pass" : name === "setit" || name === "it" ? "set-it" : name, targetUsername };
+    return { kind: name === "givepass" ? "grant-pass" : name === "setit" ? "set-it" : name, targetUsername };
   }
-  if (name === "ffa" || name === "freeforall" || name === "free-for-all") return { kind: "trigger-ffa" };
+  if (name === "ffa") return { kind: "trigger-ffa" };
   return null;
 }
 
@@ -441,11 +516,12 @@ export function planNebulaTagRotation(
   if (!current && state.lastTagAt) {
     return { action: "free-for-all", reason: "free-for-all-reminder", command: { ...commandBase, kind: "trigger-ffa" } };
   }
+  const silent = elapsed >= (rules.staleSilentAfterMs ?? DEFAULT_NEBULA_TAG_ROTATION_RULES.staleSilentAfterMs!);
   if ((forced || holderActive) && pool.length) {
     const target = chooseRotationPlayer(pool, input.random);
-    return { action: "assign", reason: forced ? "forced-timeout" : "active-holder-timeout", command: { ...commandBase, kind: "set-it", targetUserId: target.userId } };
+    return { action: "assign", reason: forced ? "forced-timeout" : "active-holder-timeout", silent, command: { ...commandBase, kind: "set-it", targetUserId: target.userId } };
   }
-  return { action: "free-for-all", reason: pool.length ? "inactive-holder-timeout" : "no-eligible-player", command: { ...commandBase, kind: "trigger-ffa" } };
+  return { action: "free-for-all", reason: pool.length ? "inactive-holder-timeout" : "no-eligible-player", silent, command: { ...commandBase, kind: "trigger-ffa" } };
 }
 
 function chooseRotationPlayer(players: NebulaTagPlayerStateV1[], random: (() => number) | undefined): NebulaTagPlayerStateV1 {
@@ -799,6 +875,61 @@ export function getNebulaTagLeaderboard(state: NebulaTagStateV1): NebulaTagPlaye
   return Object.values(state.players)
     .map((player) => structuredClone(player))
     .sort((left, right) => right.score - left.score || right.tagsMade - left.tagsMade || left.username.localeCompare(right.username));
+}
+
+/** Donor provider-event pass rewards (bot.js EventSub/TMI handlers): one pass
+ * per qualifying support event, wallet cap enforced by grant-pass itself. */
+export const NEBULA_TAG_CHEER_PASS_MIN_BITS = 100;
+export const NEBULA_TAG_RAID_REWARD_DEDUPE_MS = 2 * 60 * 1_000;
+
+export type NebulaTagProviderRewardKindV1 = "follow" | "subscription" | "resub" | "gift-subscriptions" | "cheer" | "raid";
+
+export interface NebulaTagProviderRewardInputV1 {
+  kind: string;
+  /** Bits for cheer, gifted count for gift-subscriptions, viewers for raid. */
+  amount?: number;
+  channelId: string;
+  userId: string;
+  /** Raid only: donor requires the raider to have been live recently. */
+  recentlyLive?: boolean;
+  /** Gifted subscription notices are covered by the gifter event, not the recipient. */
+  isGift?: boolean;
+  occurredAt: string;
+  /** Last reward time for the same dedupeKey, when the caller tracks it. */
+  lastRewardAt?: string | null;
+}
+
+export interface NebulaTagProviderRewardDecisionV1 {
+  grantPass: boolean;
+  kind: NebulaTagProviderRewardKindV1 | null;
+  reason: string;
+  dedupeKey: string;
+}
+
+const PROVIDER_REWARD_KINDS: Readonly<Record<string, NebulaTagProviderRewardKindV1>> = Object.freeze({
+  follow: "follow",
+  subscription: "subscription", subscribe: "subscription",
+  resub: "resub", "subscription-message": "resub",
+  "gift-subscriptions": "gift-subscriptions", gift_sub: "gift-subscriptions", submysterygift: "gift-subscriptions",
+  cheer: "cheer", raid: "raid",
+});
+
+export function evaluateNebulaTagProviderReward(input: NebulaTagProviderRewardInputV1): NebulaTagProviderRewardDecisionV1 {
+  const kind = PROVIDER_REWARD_KINDS[String(input.kind ?? "").trim().toLowerCase()] ?? null;
+  const channel = String(input.channelId ?? "").trim().toLowerCase().replace(/^#/, "");
+  const dedupeKey = `nebula-tag-provider-reward:${kind ?? "unknown"}:${channel}:${String(input.userId ?? "").trim().toLowerCase()}`;
+  const deny = (reason: string): NebulaTagProviderRewardDecisionV1 => ({ grantPass: false, kind, reason, dedupeKey });
+  if (!kind) return deny("unsupported-event");
+  if (!channel || !String(input.userId ?? "").trim()) return deny("missing-identity");
+  if (kind === "subscription" && input.isGift) return deny("gift-recipient-covered-by-gifter");
+  if (kind === "cheer" && !(Number(input.amount) >= NEBULA_TAG_CHEER_PASS_MIN_BITS)) return deny("cheer-below-100-bits");
+  if (kind === "raid") {
+    if (!input.recentlyLive) return deny("raider-not-recently-live");
+    const occurredMs = Date.parse(input.occurredAt);
+    const lastMs = input.lastRewardAt ? Date.parse(input.lastRewardAt) : Number.NaN;
+    if (Number.isFinite(occurredMs) && Number.isFinite(lastMs) && occurredMs - lastMs <= NEBULA_TAG_RAID_REWARD_DEDUPE_MS) return deny("duplicate-raid-reward");
+  }
+  return { grantPass: true, kind, reason: `provider-${kind}`, dedupeKey };
 }
 
 export function crownXpReward(place: number): number {

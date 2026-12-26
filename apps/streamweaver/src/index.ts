@@ -75,6 +75,8 @@ export * from "./cloudflare-image-provider.js";
 export * from "./pollinations-image-provider.js";
 
 export * from "./tts-text.js";
+export * from "./kokoro-tts.js";
+export * from "./reward-runtime.js";
 export * from "./private-dm-controls.js";
 export * from "./dm-lane-router.js";
 export * from "./dm-image-gallery.js";

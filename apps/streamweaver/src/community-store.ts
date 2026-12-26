@@ -9,6 +9,23 @@ export const STREAM_EVENT_AWARDS=["twitch:follow","twitch:subscribe","twitch:res
 export interface StreamEventAward {event:string;points:number;perUnit:boolean;enabled:boolean;}
 export interface StreamEventBinding { event:string; command:string; enabled:boolean; }
 export interface StreamPresentationSettings { welcomeEnabled:boolean; welcomeSession:string; welcomeText:string; brbMode:"broadcaster"|"viewer"; welcomeShoutout?:boolean;shoutoutMode?:"full"|"overlay"|"chat"; }
+/**
+ * Versioned, checksummed snapshot of one tenant's community state (partners,
+ * redeems, awards, bindings, settings, check-ins, watchtime, welcomes,
+ * outbox and stream tasks) for migration, restart recovery and restore.
+ * Ride state and economy wallets live in their own stores and are not
+ * included; restore never touches another tenant's rows.
+ */
+export interface StreamWeaverTenantStateSnapshotV1 {
+  schemaVersion:1; kind:"streamweaver.community-tenant-state"; tenantId:string; exportedAt:string;
+  config:Array<{kind:string;id:string;body:string}>;
+  checkins:Array<{request:string;actor:string;partner:string;source:string;createdAt:string}>;
+  watchtime:Array<{provider:string;userId:string;username:string;minutes:number;lastBucket:number}>;
+  welcomed:Array<{session:string;provider:string;userId:string}>;
+  outbox:Array<{id:string;type:string;body:string;sent:number}>;
+  tasks:Array<{id:string;body:string;state:string;error:string|null;nextAt:number}>;
+  checksum:string;
+}
 export class StreamWeaverCommunityStore {
   readonly rides:StreamWeaverRideStore|AsyncStreamWeaverRideStore;
   private readonly rideReady:Promise<void>;
@@ -138,6 +155,47 @@ export class StreamWeaverCommunityStore {
   watchLeaders(tenant:string){return this.db.prepare("SELECT username,SUM(minutes) AS minutes FROM sw_watchtime WHERE tenant=? GROUP BY provider,user_id ORDER BY minutes DESC LIMIT 10").all(tenant);}
   enqueue(tenant:string,key:string,type:string,payload:Record<string,unknown>){this.db.prepare("INSERT OR IGNORE INTO sw_community_outbox(tenant,id,type,body) VALUES(?,?,?,?)").run(tenant,createHash("sha256").update(key).digest("hex"),type,JSON.stringify(payload));}
   async flush(publish:(tenant:string,type:string,payload:Record<string,unknown>,key:string)=>Promise<unknown>){for(const row of this.db.prepare("SELECT tenant,id,type,body FROM sw_community_outbox WHERE sent=0 LIMIT 100").all()){await publish(String(row.tenant),String(row.type),JSON.parse(String(row.body)),`community:${row.id}`);this.db.prepare("UPDATE sw_community_outbox SET sent=1 WHERE tenant=? AND id=?").run(String(row.tenant),String(row.id));}}
+  snapshotTenantState(tenant:string):StreamWeaverTenantStateSnapshotV1{
+    const rows=<T,>(sql:string)=>this.db.prepare(sql).all(tenant) as unknown as T[];
+    const snapshot:Omit<StreamWeaverTenantStateSnapshotV1,"checksum">={
+      schemaVersion:1,kind:"streamweaver.community-tenant-state",tenantId:tenant,exportedAt:new Date().toISOString(),
+      config:rows("SELECT kind,id,body FROM sw_community_config WHERE tenant=? ORDER BY kind,id"),
+      checkins:rows("SELECT request,actor,partner,source,created_at AS createdAt FROM sw_checkins WHERE tenant=? ORDER BY request"),
+      watchtime:rows("SELECT provider,user_id AS userId,username,minutes,last_bucket AS lastBucket FROM sw_watchtime WHERE tenant=? ORDER BY provider,user_id"),
+      welcomed:rows("SELECT session,provider,user_id AS userId FROM sw_welcomed WHERE tenant=? ORDER BY session,provider,user_id"),
+      outbox:rows("SELECT id,type,body,sent FROM sw_community_outbox WHERE tenant=? ORDER BY id"),
+      tasks:rows("SELECT id,body,state,error,next_at AS nextAt FROM sw_stream_tasks WHERE tenant=? ORDER BY id"),
+    };
+    return {...snapshot,checksum:tenantStateChecksum(snapshot)};
+  }
+  /**
+   * Restore a snapshot into this store. The destination tenant must be empty
+   * unless replace is explicit, so a migration cannot silently overwrite
+   * live state or replay another tenant's outbox. The whole restore is one
+   * transaction: a bad snapshot changes nothing.
+   */
+  restoreTenantState(snapshot:StreamWeaverTenantStateSnapshotV1,options:{replace?:boolean}={}):{tenantId:string;config:number;checkins:number;watchtime:number;welcomed:number;outbox:number;tasks:number}{
+    if(!snapshot||snapshot.schemaVersion!==1||snapshot.kind!=="streamweaver.community-tenant-state"||typeof snapshot.tenantId!=="string"||!snapshot.tenantId)throw new Error("Tenant state snapshot is not a supported StreamWeaver snapshot");
+    const {checksum,...unsigned}=snapshot;
+    if(typeof checksum!=="string"||tenantStateChecksum(unsigned)!==checksum)throw new Error("Tenant state snapshot checksum does not match; it was not restored");
+    for(const key of ["config","checkins","watchtime","welcomed","outbox","tasks"] as const)if(!Array.isArray(snapshot[key]))throw new Error(`Tenant state snapshot is missing ${key}`);
+    const tenant=snapshot.tenantId;
+    this.db.exec("BEGIN IMMEDIATE");try{
+      const existing=["sw_community_config","sw_checkins","sw_watchtime","sw_welcomed","sw_community_outbox","sw_stream_tasks"]
+        .reduce((total,table)=>total+Number(this.db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE tenant=?`).get(tenant)!.n),0);
+      if(existing&&options.replace!==true)throw new Error(`Tenant ${tenant} already has community state; pass replace to overwrite it`);
+      for(const table of ["sw_community_config","sw_checkins","sw_watchtime","sw_welcomed","sw_community_outbox","sw_stream_tasks"])
+        this.db.prepare(`DELETE FROM ${table} WHERE tenant=?`).run(tenant);
+      for(const row of snapshot.config)this.db.prepare("INSERT INTO sw_community_config VALUES(?,?,?,?)").run(tenant,String(row.kind),String(row.id),String(row.body));
+      for(const row of snapshot.checkins)this.db.prepare("INSERT INTO sw_checkins VALUES(?,?,?,?,?,?)").run(tenant,String(row.request),String(row.actor),String(row.partner),String(row.source),String(row.createdAt));
+      for(const row of snapshot.watchtime)this.db.prepare("INSERT INTO sw_watchtime VALUES(?,?,?,?,?,?)").run(tenant,String(row.provider),String(row.userId),String(row.username),Number(row.minutes),Number(row.lastBucket));
+      for(const row of snapshot.welcomed)this.db.prepare("INSERT INTO sw_welcomed VALUES(?,?,?,?)").run(tenant,String(row.session),String(row.provider),String(row.userId));
+      for(const row of snapshot.outbox)this.db.prepare("INSERT INTO sw_community_outbox VALUES(?,?,?,?,?)").run(tenant,String(row.id),String(row.type),String(row.body),Number(row.sent)?1:0);
+      for(const row of snapshot.tasks)this.db.prepare("INSERT INTO sw_stream_tasks VALUES(?,?,?,?,?,?)").run(tenant,String(row.id),String(row.body),String(row.state),row.error==null?null:String(row.error),Number(row.nextAt));
+      this.db.exec("COMMIT");
+    }catch(error){this.db.exec("ROLLBACK");throw error;}
+    return {tenantId:tenant,config:snapshot.config.length,checkins:snapshot.checkins.length,watchtime:snapshot.watchtime.length,welcomed:snapshot.welcomed.length,outbox:snapshot.outbox.length,tasks:snapshot.tasks.length};
+  }
   close(){if(this.rides instanceof AsyncStreamWeaverRideStore)return this.rideReady.then(()=>this.rides.close()).then(()=>this.db.close());this.rides.close();this.db.close();}
   requestTask(tenant:string,key:string,body:Record<string,unknown>){if(!key||key.length>500||key.includes("\0"))throw new Error("Stream request identifier is required");const hash=createHash("sha256").update(key).digest("hex"),old=this.db.prepare("SELECT body FROM sw_stream_tasks WHERE tenant=? AND id=?").get(tenant,hash);if(old&&String(old.body)!==JSON.stringify(body))throw new Error("Stream request identifier was used for another action");this.db.prepare("INSERT OR IGNORE INTO sw_stream_tasks(tenant,id,body) VALUES(?,?,?)").run(tenant,hash,JSON.stringify(body));return {requestId:hash};}
   pendingTasks(){return this.db.prepare("SELECT tenant,id,body FROM sw_stream_tasks WHERE state='pending' AND next_at<=? ORDER BY rowid LIMIT 10").all(Date.now()).map(r=>({tenant:String(r.tenant),id:String(r.id),body:JSON.parse(String(r.body)) as Record<string,unknown>}));}
@@ -149,6 +207,15 @@ export class StreamWeaverCommunityStore {
   stopProgram(tenant:string){this.db.prepare("DELETE FROM sw_community_config WHERE tenant=? AND kind='brb-program'").run(tenant);this.db.prepare("UPDATE sw_stream_tasks SET state='cancelled' WHERE tenant=? AND state='pending' AND json_extract(body,'$.action')='brb-start'").run(tenant);}
   private list<T>(tenant:string,kind:string):T[]{return this.db.prepare("SELECT body FROM sw_community_config WHERE tenant=? AND kind=? ORDER BY id").all(tenant,kind).map(r=>JSON.parse(String(r.body)));}
   private save(tenant:string,kind:string,key:string,value:unknown){this.db.prepare("INSERT INTO sw_community_config VALUES(?,?,?,?) ON CONFLICT(tenant,kind,id) DO UPDATE SET body=excluded.body").run(tenant,kind,key,JSON.stringify(value));}
+}
+function tenantStateChecksum(snapshot:Omit<StreamWeaverTenantStateSnapshotV1,"checksum">):string{
+  // exportedAt is metadata, not state: excluding it keeps the checksum a
+  // pure function of the tenant rows being migrated.
+  const {exportedAt:_exportedAt,...state}=snapshot;
+  const canonical=(value:unknown):string=>Array.isArray(value)?`[${value.map(canonical).join(",")}]`
+    :value&&typeof value==="object"?`{${Object.entries(value as Record<string,unknown>).sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>`${JSON.stringify(k)}:${canonical(v)}`).join(",")}}`
+    :JSON.stringify(value)??"null";
+  return createHash("sha256").update(canonical(state)).digest("hex");
 }
 function id(v:unknown){if(typeof v!=="string"||!/^[A-Za-z0-9_.:-]{1,200}$/.test(v))throw new Error("Identifier is invalid");return v;}
 function text(v:unknown,max:number){if(typeof v!=="string"||!v.trim()||v.length>max||v.includes("\0"))throw new Error("Text is missing or too long");return v.trim();}

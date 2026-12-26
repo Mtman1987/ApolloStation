@@ -5,6 +5,7 @@ import {
   recordNebulaGameWin,
   type NebulaGameRuntimeStateV1,
 } from "./game-runtime.js";
+import { BINGO_WINNING_LINES } from "./bingo-game.js";
 
 export const NEBULA_SHARED_BINGO_CLAIM_WINDOW_MS = 15_000;
 export const NEBULA_SHARED_BINGO_CLAIM_POINTS = 5;
@@ -36,11 +37,7 @@ export type NebulaSharedBingoStateV1 = {
   updatedAt: string;
 };
 
-const WINNING_LINES = [
-  [0,1,2,3,4],[5,6,7,8,9],[10,11,12,13,14],[15,16,17,18,19],[20,21,22,23,24],
-  [0,5,10,15,20],[1,6,11,16,21],[2,7,12,17,22],[3,8,13,18,23],[4,9,14,19,24],
-  [0,6,12,18,24],[4,8,12,16,20],
-];
+const WINNING_LINES = BINGO_WINNING_LINES;
 const DISALLOWED_PHRASE = /\b(?:fuck|shit|bitch|cunt|nigg|fagg|rape|porn|sex)\w*\b/i;
 
 function coordinateAt(index: number) { return `${String.fromCharCode(65 + index % 5)}${Math.floor(index / 5) + 1}`; }
@@ -119,10 +116,11 @@ function winningLine(game:NebulaSharedBingoStateV1) {
   const line=WINNING_LINES.find(indices=>indices.every(index=>game.squares[index]?.status==="chat"));
   return line?.map(index=>game.squares[index]!.coordinate)??null;
 }
-function completeIfWon(runtime:NebulaGameRuntimeStateV1,game:NebulaSharedBingoStateV1,channel:string,now:number) {
+function completeIfWon(runtime:NebulaGameRuntimeStateV1,game:NebulaSharedBingoStateV1,channel:string,now:number,completingPlayerId?:string) {
   const line=winningLine(game);
   if(!line||game.completedAt)return{won:false,winningLine:line};
   game.completedAt=new Date(now).toISOString();game.winningLine=line;
+  const completer=completingPlayerId?runtime.players[completingPlayerId]?.joinedGames.bingo:undefined;if(completer)completer.wins+=1;
   for(const playerId of Object.keys(game.participants)){
     const player=runtime.players[playerId];if(!player)continue;
     const membership=player.joinedGames.bingo;if(membership)membership.score+=NEBULA_SHARED_BINGO_PARTICIPATION_BONUS;
@@ -145,7 +143,7 @@ export function claimNebulaSharedBingoSquare(runtime:NebulaGameRuntimeStateV1,ga
   const points=replacement?NEBULA_SHARED_BINGO_RECLAIM_POINTS:NEBULA_SHARED_BINGO_CLAIM_POINTS;
   if(joined.membership){joined.membership.score+=points;joined.membership.lastActiveAt=new Date(now).toISOString();}participant(game,joined.player).actions+=1;
   awardNebulaGamePoints(runtime,joined.player,points,replacement?"Bingo square reclaimed":"Bingo phrase claimed",{gameId:"bingo",channel:input.channel},new Date(now));
-  const completion=completeIfWon(runtime,game,cleanChannel(input.channel),now);game.updatedAt=new Date(now).toISOString();
+  const completion=completeIfWon(runtime,game,cleanChannel(input.channel),now,joined.player.id);game.updatedAt=new Date(now).toISOString();
   return{changed:true,outcome:"claimed" as const,coordinate:parsed.coordinate,points,...completion,blocked:settled.blocked};
 }
 
@@ -176,7 +174,7 @@ export function buyNebulaSharedBingoStellaFlip(runtime:NebulaGameRuntimeStateV1,
   if(joined.player.gamePointsBalance<NEBULA_SHARED_BINGO_STELLA_FLIP_COST)return{changed:settled.changed,outcome:"insufficient" as const,balance:joined.player.gamePointsBalance,cost:NEBULA_SHARED_BINGO_STELLA_FLIP_COST};
   spendNebulaGamePoints(runtime,joined.player,NEBULA_SHARED_BINGO_STELLA_FLIP_COST,"Flip Stella Bingo square",new Date(now));
   square.status="chat";square.claimedBy=joined.player.id;participant(game,joined.player).actions+=1;
-  const completion=completeIfWon(runtime,game,cleanChannel(input.channel),now);game.updatedAt=new Date(now).toISOString();
+  const completion=completeIfWon(runtime,game,cleanChannel(input.channel),now,joined.player.id);game.updatedAt=new Date(now).toISOString();
   return{changed:true,outcome:"flipped" as const,coordinate:parsed.coordinate,cost:NEBULA_SHARED_BINGO_STELLA_FLIP_COST,...completion};
 }
 
@@ -189,7 +187,7 @@ export function buyNebulaSharedBingoCenterFree(runtime:NebulaGameRuntimeStateV1,
   if(joined.player.gamePointsBalance<NEBULA_SHARED_BINGO_CENTER_FREE_COST)return{changed:settled.changed,outcome:"insufficient" as const,balance:joined.player.gamePointsBalance,cost:NEBULA_SHARED_BINGO_CENTER_FREE_COST};
   spendNebulaGamePoints(runtime,joined.player,NEBULA_SHARED_BINGO_CENTER_FREE_COST,"Buy shared Bingo center free space",new Date(now));
   square.status="chat";square.claimedBy=joined.player.id;delete square.claimUntil;participant(game,joined.player).actions+=1;
-  const completion=completeIfWon(runtime,game,cleanChannel(input.channel),now);game.updatedAt=new Date(now).toISOString();
+  const completion=completeIfWon(runtime,game,cleanChannel(input.channel),now,joined.player.id);game.updatedAt=new Date(now).toISOString();
   return{changed:true,outcome:"freed" as const,coordinate:square.coordinate,cost:NEBULA_SHARED_BINGO_CENTER_FREE_COST,...completion};
 }
 

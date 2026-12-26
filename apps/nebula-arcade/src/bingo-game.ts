@@ -80,13 +80,14 @@ export function claimPersonalBingoSquare(state: BingoStateV1, playerKey: string,
   if (square === BINGO_CENTER_INDEX && !board.centerPhrase.trim()) throw new Error("Choose a personal Bingo phrase before claiming the center square.");
   const key = String(square);
   if(board.covered[key])throw new Error("That Bingo square is already claimed.");
-  if(claim.channel && Object.values(board.covered).some(item=>item.channel===claim.channel))throw new Error("This stream has already contributed a square to your card. Claim your next square in another participating stream.");
+  const claimChannel = normalizeBingoClaimChannel(claim.channel ?? claim.streamerChannel);
+  if(claimChannel && Object.values(board.covered).some(item=>normalizeBingoClaimChannel(item.channel ?? item.streamerChannel)===claimChannel))throw new Error("This stream has already contributed a square to your card. Claim your next square in another participating stream.");
   const previouslyWon=Boolean(board.wonAt);
   board.covered[key] = { ...claim, claimedAt: claim.claimedAt ?? now.toISOString() };
   board.updatedAt = now.toISOString();
   const won = hasBingo(board.covered);
   if (won && !board.wonAt) board.wonAt = now.toISOString();
-  return { board, square, newlyWon: won && !previouslyWon, won };
+  return { board, square, newlyWon: won && !previouslyWon, won, winningLine: bingoWinningLine(board.covered) };
 }
 
 export function resetPersonalBingoProgress(state: BingoStateV1, now = new Date()): void {
@@ -98,11 +99,27 @@ export function resetPersonalBingoProgress(state: BingoStateV1, now = new Date()
   }
 }
 
+/** Donor Bingo winning patterns: 5 rows, 5 columns, both diagonals. No
+ * four-corners/blackout variant exists in the donor; do not invent one. */
+export const BINGO_WINNING_LINES: readonly (readonly number[])[] = Object.freeze([
+  [0, 1, 2, 3, 4], [5, 6, 7, 8, 9], [10, 11, 12, 13, 14], [15, 16, 17, 18, 19], [20, 21, 22, 23, 24],
+  [0, 5, 10, 15, 20], [1, 6, 11, 16, 21], [2, 7, 12, 17, 22], [3, 8, 13, 18, 23], [4, 9, 14, 19, 24],
+  [0, 6, 12, 18, 24], [4, 8, 12, 16, 20],
+].map((line) => Object.freeze(line)));
+
+/** First completed donor pattern (row, then column, then diagonal order), or null. */
+export function bingoWinningLine(covered: Record<string, unknown>): readonly number[] | null {
+  const claimed = new Set(Object.keys(covered || {}).map(Number).filter((square) => Number.isInteger(square) && square >= 0 && square < BINGO_CARD_SIZE));
+  return BINGO_WINNING_LINES.find((line) => line.every((square) => claimed.has(square))) ?? null;
+}
+
 export function hasBingo(covered: Record<string, unknown>): boolean {
-  const claimed = new Set(Object.keys(covered || {}).map(Number).filter(Number.isInteger));
-  for (let row = 0; row < 5; row += 1) if ([0, 1, 2, 3, 4].map((offset) => row * 5 + offset).every((square) => claimed.has(square))) return true;
-  for (let col = 0; col < 5; col += 1) if ([0, 1, 2, 3, 4].map((offset) => col + offset * 5).every((square) => claimed.has(square))) return true;
-  return [0, 6, 12, 18, 24].every((square) => claimed.has(square)) || [4, 8, 12, 16, 20].every((square) => claimed.has(square));
+  return bingoWinningLine(covered) !== null;
+}
+
+/** Donor claim channel identity: trimmed, lowercased, leading # stripped. */
+export function normalizeBingoClaimChannel(value: unknown): string {
+  return String(value ?? "").trim().toLowerCase().replace(/^#/, "");
 }
 
 export function bingoCardStats(stateInput: BingoStateV1) {

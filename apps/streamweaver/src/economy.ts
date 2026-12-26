@@ -56,6 +56,8 @@ export interface StreamWeaverEconomyStoreV1 {
   putGlobalJackpotAt(timestamp: number): void;
   getReceipt(tenantId: string, operationId: string): StreamWeaverEconomyReceiptV1 | undefined;
   putReceipt(tenantId: string, receipt: StreamWeaverEconomyReceiptV1): void;
+  /** Optional: list one tenant's receipts (oldest first) for restart reconciliation. */
+  listReceipts?(tenantId: string, kind?: StreamWeaverEconomyReceiptV1["kind"], limit?: number): StreamWeaverEconomyReceiptV1[];
   getWallet(tenantId: string, userId: string): StreamWeaverCurrencyWalletV1;
   adjustBalance(tenantId: string, userId: string, delta: number, lifetimeEligible?: boolean): StreamWeaverCurrencyWalletV1;
   setBalance(tenantId: string, userId: string, target: number): StreamWeaverCurrencyWalletV1;
@@ -88,6 +90,14 @@ export class MemoryStreamWeaverEconomyStore implements StreamWeaverEconomyStoreV
   putGlobalJackpotAt(timestamp: number) { this.jackpotAt = timestamp; }
   getReceipt(tenantId: string, operationId: string) { const value = this.receipts.get(`${tenantId}:${operationId}`); return value ? structuredClone(value) : undefined; }
   putReceipt(tenantId: string, receipt: StreamWeaverEconomyReceiptV1) { this.receipts.set(`${tenantId}:${receipt.operationId}`, structuredClone(receipt)); }
+  listReceipts(tenantId: string, kind?: StreamWeaverEconomyReceiptV1["kind"], limit = 100) {
+    const prefix = `${tenantId}:`;
+    return [...this.receipts.entries()]
+      .filter(([key, receipt]) => key.startsWith(prefix) && (!kind || receipt.kind === kind))
+      .map(([, receipt]) => structuredClone(receipt))
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.operationId.localeCompare(b.operationId))
+      .slice(0, Math.max(1, Math.min(500, Math.floor(limit) || 100)));
+  }
   getWallet(tenantId: string, userId: string) { return structuredClone(this.wallets.get(walletKey(tenantId, userId)) ?? emptyWallet(tenantId, userId)); }
   adjustBalance(tenantId: string, userId: string, deltaInput: number, lifetimeEligible = false) {
     const delta = safeDelta(deltaInput, "delta");
@@ -168,6 +178,16 @@ CREATE TABLE IF NOT EXISTS streamweaver_currency_exchange(tenant_id TEXT NOT NUL
   getCooldown(t:string,u:string){return Number(this.read(`cooldown:${t}:${u}`)?.timestamp??0);} putCooldown(t:string,u:string,x:number){this.write(`cooldown:${t}:${u}`,{timestamp:x});}
   getGlobalJackpotAt(){return Number(this.read("global:jackpot")?.timestamp??0);} putGlobalJackpotAt(x:number){this.write("global:jackpot",{timestamp:x});}
   getReceipt(t:string,o:string){return this.read(`receipt:${t}:${o}`) as StreamWeaverEconomyReceiptV1|undefined;} putReceipt(t:string,r:StreamWeaverEconomyReceiptV1){this.write(`receipt:${t}:${r.operationId}`,r);}
+  listReceipts(t:string,kind?:StreamWeaverEconomyReceiptV1["kind"],limit=100){
+    const prefix=`receipt:${t}:`,bounded=Math.max(1,Math.min(500,Math.floor(limit)||100));
+    // substr comparison, not LIKE, so tenant ids containing % or _ cannot
+    // widen the scan into another tenant's receipts.
+    const rows=this.db.prepare("SELECT body FROM streamweaver_economy_state WHERE substr(state_key,1,?)=? ORDER BY state_key").all(prefix.length,prefix) as Array<{body:string}>;
+    return rows.map(r=>JSON.parse(r.body) as StreamWeaverEconomyReceiptV1)
+      .filter(r=>!kind||r.kind===kind)
+      .sort((a,b)=>a.createdAt.localeCompare(b.createdAt)||a.operationId.localeCompare(b.operationId))
+      .slice(0,bounded);
+  }
   getWallet(tenantIdInput:string,userIdInput:string){const tenantId=requireText(tenantIdInput,"tenantId"),userId=requireText(userIdInput,"userId");const r=this.db.prepare("SELECT balance,total_earned FROM streamweaver_currency_wallet WHERE tenant_id=? AND user_id=?").get(tenantId,userId) as {balance:number;total_earned:number}|undefined;return r?{tenantId,userId,balance:Number(r.balance),totalEarned:Number(r.total_earned)}:emptyWallet(tenantId,userId);}
   adjustBalance(t:string,u:string,d:number,l=false){return this.tx(()=>{const c=this.getWallet(t,u),delta=safeDelta(d,"delta"),n={...c,balance:safeNonNegative(c.balance+delta,"balance"),totalEarned:c.totalEarned+(l&&delta>0?delta:0)};this.upsert(n);return n;});}
   setBalance(t:string,u:string,target:number){return this.tx(()=>{const c=this.getWallet(t,u),n={...c,balance:safeNonNegative(target,"target")};this.upsert(n);return n;});}

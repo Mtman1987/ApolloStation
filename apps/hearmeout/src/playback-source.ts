@@ -19,7 +19,15 @@ export class HearMeOutPlaybackSource {
     const url = new URL(value, location.href);
     const source = /^\/v1\/media\/public\/[A-Za-z0-9_-]{43}$/.test(url.pathname) ? url.pathname : url.href;
     const playlist = isHls || /\.m3u8$/i.test(url.pathname);
-    if (playlist && Hls.isSupported()) {
+    const plan = hearMeOutDecodingPlan({ pathname: url.pathname, isHls: playlist, hlsJsSupported: Hls.isSupported(), canPlayType: mime => this.media.canPlayType(mime) });
+    if (plan === 'unsupported') {
+      this.failed = true;
+      this.report(Error(playlist
+        ? 'This browser cannot play HLS streams. Open this room in a browser with media streaming support.'
+        : 'This browser cannot decode this media format. Retry or choose another source; the queue is preserved.'));
+      return;
+    }
+    if (plan === 'hls-js') {
       const hls = this.hls = new Hls({
         enableWorker: true, backBufferLength: 60, maxBufferLength: 90, maxMaxBufferLength: 120,
         manifestLoadPolicy: { default: { maxTimeToFirstByteMs: 15000, maxLoadTimeMs: 20000,
@@ -49,7 +57,6 @@ export class HearMeOutPlaybackSource {
       });
       hls.loadSource(source); hls.attachMedia(this.media);
     } else {
-      if (playlist && !this.media.canPlayType('application/vnd.apple.mpegurl')) { this.failed = true; this.report(Error('This browser cannot play HLS streams. Open this room in a browser with media streaming support.')); return; }
       this.media.src = source;
       const tracks = (this.media as HTMLMediaElement & { audioTracks?: NativeTracks }).audioTracks;
       if (tracks) { this.nativeChanged = () => this.tracks(Array.from({ length: tracks.length }, (_, index) => ({ index, name: tracks[index]!.label || tracks[index]!.language || `Audio ${index + 1}` })), Array.from({ length: tracks.length }, (_, i) => i).find(i => tracks[i]!.enabled) ?? 0); tracks.addEventListener('addtrack', this.nativeChanged); tracks.addEventListener('change', this.nativeChanged); this.nativeChanged(); }
@@ -92,6 +99,39 @@ export class HearMeOutPlaybackSource {
     if (tracks && index < tracks.length) for (let i = 0; i < tracks.length; i++) tracks[i]!.enabled = i === index;
   }
   private resetRecoveryAttempts() { this.networkRecoveryAttempts = 0; this.mediaRecoveryAttempts = 0; }
+}
+export type HearMeOutDecodingPlan = 'hls-js' | 'native-hls' | 'native-file' | 'unsupported';
+
+const hearMeOutContainerTypes: Record<string, string> = {
+  mp4: 'video/mp4', m4v: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime',
+  mkv: 'video/x-matroska', avi: 'video/x-msvideo', ts: 'video/mp2t',
+  mp3: 'audio/mpeg', m4a: 'audio/mp4', ogg: 'audio/ogg', wav: 'audio/wav',
+  flac: 'audio/flac', aac: 'audio/aac',
+};
+
+/**
+ * How this browser can decode a configured-provider source. HLS prefers
+ * hls.js (MSE) and falls back to native HLS (Safari); a direct file whose
+ * container the browser flatly cannot decode is reported up front instead
+ * of failing silently in the element. Extensionless provider URLs are
+ * still attempted natively, as before, since only the element can judge
+ * what the provider actually serves.
+ */
+export function hearMeOutDecodingPlan(input: {
+  pathname: string;
+  isHls?: boolean;
+  hlsJsSupported: boolean;
+  canPlayType: (mime: string) => string;
+}): HearMeOutDecodingPlan {
+  if (input.isHls || /\.m3u8$/i.test(input.pathname)) {
+    if (input.hlsJsSupported) return 'hls-js';
+    return input.canPlayType('application/vnd.apple.mpegurl') || input.canPlayType('application/x-mpegURL')
+      ? 'native-hls' : 'unsupported';
+  }
+  const extension = /\.([A-Za-z0-9]{2,5})$/.exec(input.pathname)?.[1]?.toLowerCase();
+  const mime = extension ? hearMeOutContainerTypes[extension] : undefined;
+  if (mime && !input.canPlayType(mime)) return 'unsupported';
+  return 'native-file';
 }
 export function hearMeOutHlsRecoveryAction(type: string, attempts: number): 'retry-network' | 'recover-media' | 'stop' {
   if (type === Hls.ErrorTypes.NETWORK_ERROR && attempts < 6) return 'retry-network';

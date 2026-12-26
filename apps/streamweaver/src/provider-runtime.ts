@@ -10,7 +10,7 @@ import { SqliteStreamWeaverShoutoutStore, STREAMWEAVER_KNOWN_BOTS } from "./shou
 import { StreamWeaverPresentationRuntime } from "./stream-presentation-runtime.js";
 import { StreamWeaverAdminEconomy } from "./economy-admin.js";
 import { StreamWeaverAutomationConsumer } from "./automation/automation-consumer.js";
-import { StreamRewardRequestError } from "./reward-runtime.js";
+import { StreamRewardRequestError, StreamWeaverRewardRuntime } from "./reward-runtime.js";
 import { StreamWeaverTwitchEventSub, type StreamWeaverTwitchEvent } from "./twitch-eventsub.js";
 import { STREAMWEAVER_DONOR_COMMANDS } from "./donor-command-catalog.js";
 import { StreamWeaverCommunityStore } from "./community-store.js";
@@ -337,7 +337,23 @@ export class StreamWeaverProviderRuntime {
   }
   consumerIds() { return this.consumers.map((consumer) => consumer.id); }
   setBotShare(tenantId: string, enabled: boolean) { this.relayStore.setBotShare(tenantId, enabled); }
-  async reconcile(limit = 100) { await this.botActionRepliesReady; if(this.options.allowProviderWrites===true&&!this.options.simulation)await this.botActionReplies.flush(this.options.client,message=>this.options.egress.send(message),message=>Boolean(this.options.connections?.some(connection=>connection.desired&&connection.tenantId===message.tenantId&&connection.provider===message.provider&&connection.channelId===message.channelId&&connection.connectionId===message.connectionId)),limit,(...args)=>this.options.client.publishEvent(...args)); await this.reconcileProviderEvents(); await this.presentation?.runOnce(); await this.stellaLoungeHost?.runOnce(); await this.community.flush((tenant,type,payload,key)=>this.options.client.publishEvent(tenant,type,payload,key)); await this.pokemon.flush((tenant,type,payload,key)=>this.options.client.publishEvent(tenant,type,payload,key)); await this.socialReactionReady;const social=await this.socialReactionReconciler.runOnce(Math.min(limit,50));const translations=await this.translationRuntime.reconcile(Math.min(limit,50));const replies=await this.replies.runOnce(undefined, limit);const flows=await this.installedFlows.reconcile(limit);const secureChoices=await this.secureChoices.flushOutbox(message=>this.options.egress.send(message),limit);return {...replies,flows,secureChoices,social,translations}; }
+  async reconcile(limit = 100) { await this.botActionRepliesReady; if(this.options.allowProviderWrites===true&&!this.options.simulation)await this.botActionReplies.flush(this.options.client,message=>this.options.egress.send(message),message=>Boolean(this.options.connections?.some(connection=>connection.desired&&connection.tenantId===message.tenantId&&connection.provider===message.provider&&connection.channelId===message.channelId&&connection.connectionId===message.connectionId)),limit,(...args)=>this.options.client.publishEvent(...args)); await this.reconcileProviderEvents(); await this.presentation?.runOnce(); await this.stellaLoungeHost?.runOnce(); await this.community.flush((tenant,type,payload,key)=>this.options.client.publishEvent(tenant,type,payload,key)); await this.pokemon.flush((tenant,type,payload,key)=>this.options.client.publishEvent(tenant,type,payload,key)); await this.socialReactionReady;const social=await this.socialReactionReconciler.runOnce(Math.min(limit,50));const translations=await this.translationRuntime.reconcile(Math.min(limit,50));const replies=await this.replies.runOnce(undefined, limit);const flows=await this.installedFlows.reconcile(limit);const secureChoices=await this.secureChoices.flushOutbox(message=>this.options.egress.send(message),limit);const rewards=await this.reconcilePendingRewards(limit);return {...replies,flows,secureChoices,social,translations,rewards}; }
+  // Pending SPMT rewards settle after a restart without waiting for the
+  // viewer to retry the same request. Spending XP is a provider write, so
+  // this follows the same gate as other provider writes and never runs in
+  // simulation.
+  private async reconcilePendingRewards(limit:number){
+    const totals={attempted:0,completed:0,rejected:0,stillPending:0,skippedRecent:0};
+    if(this.options.allowProviderWrites!==true||this.options.simulation)return totals;
+    const runtime=new StreamWeaverRewardRuntime(this.economy,this.options.client);
+    for(const tenantId of this.community.configuredTenants()){
+      if(totals.attempted>=limit)break;
+      const result=await runtime.reconcilePending(tenantId,{limit:Math.min(25,limit-totals.attempted)}).catch(()=>undefined);
+      if(!result)continue;
+      totals.attempted+=result.attempted;totals.completed+=result.completed;totals.rejected+=result.rejected;totals.stillPending+=result.stillPending;totals.skippedRecent+=result.skippedRecent;
+    }
+    return totals;
+  }
   private async reconcileProviderEvents(){
     if(this.options.allowProviderWrites!==true)return;
     const tenants=this.community.configuredTenants();

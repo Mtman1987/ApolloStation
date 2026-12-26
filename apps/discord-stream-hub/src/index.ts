@@ -25,6 +25,7 @@ export * from "./applications.js";
 export * from "./discord-application-interactions.js";
 export * from "./shoutout-groups.js";
 export * from "./clip-gif-library.js";
+export * from "./guest-shoutouts.js";
 export * from "./clip-acquisition.js";
 export * from "./nebula-gameplay.js";
 export * from "./nebula-gameplay-renderer.js";
