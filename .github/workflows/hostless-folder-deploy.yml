@@ -90,6 +90,8 @@ jobs:
             # blew the Hostless upload limit. The voice worker installs
             # them lazily to /tmp on first bridge start.
             test -f services/hearmeout-voice/server.mjs
+            test -f services/hearmeout-voice/prepared-media.mjs
+            test -f apps/hearmeout/legacy-worker/src/browser-media-cache.js
           fi
           # Node 3 is the keeper's own node, and the standalone keeper
           # app (Account 1) carries the same payload: same restream-control
