@@ -13,10 +13,10 @@ test("Nebula ingress matcher includes app, API, and browser assets", () => {
 });
 
 test("HearMeOut ingress matcher is limited to its app, API, and health paths", () => {
-  for (const path of ["/apps/hearmeout", "/apps/hearmeout/room/abc", "/api/hearmeout/rooms", "/api/hearmeout/rtc", "/api/watch/search", "/api/internal/watch/search", "/health/hearmeout"]) {
+  for (const path of ["/apps/hearmeout", "/apps/hearmeout/room/abc", "/api/hearmeout/rooms", "/api/hearmeout/rtc", "/api/watch/search", "/api/internal/watch/search", "/health/hearmeout", "/api/internal/lounge/media"]) {
     assert.equal(isHearMeOutPath(path), true, path);
   }
-  for (const path of ["/", "/api/streamweaver", "/api/nebula-arcade", "/api/internal/lounge/media", "/health/ready", "/hearmeout"]) {
+  for (const path of ["/", "/api/streamweaver", "/api/nebula-arcade", "/api/internal/lounge/media/extra", "/api/internal/lounge", "/health/ready", "/hearmeout"]) {
     assert.equal(isHearMeOutPath(path), false, path);
   }
 });
@@ -160,4 +160,30 @@ test("Node 2 ingress forwards the Lounge song-unavailable POST to the Chat Gatew
   const other = await post("/api/internal/hearmeout/other", {}, "");
   assert.equal(other.status, 404);
   assert.equal(other.body.message, "Unknown StreamWeaver route");
+});
+
+test("Node 2 ingress forwards the donor Lounge media session to HearMeOut, not StreamWeaver", async (t) => {
+  const seen = [];
+  const hearMeOut = createServer((req, res) => {
+    seen.push({ method: req.method, url: req.url, authorization: req.headers.authorization });
+    res.writeHead(401, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: "unauthorized" }));
+  });
+  const streamweaver = createServer((req, res) => { res.writeHead(404); res.end("Unknown StreamWeaver route"); });
+  hearMeOut.listen(0, "127.0.0.1"); streamweaver.listen(0, "127.0.0.1");
+  await Promise.all([once(hearMeOut, "listening"), once(streamweaver, "listening")]);
+  const ingress = createNode2Ingress({ hearMeOutPort: hearMeOut.address().port, streamweaverPort: streamweaver.address().port, nebulaPort: 2, movieNightPort: 3, loungeSongPort: 4 });
+  ingress.listen(0, "127.0.0.1");
+  await once(ingress, "listening");
+  t.after(async () => {
+    await new Promise(resolve => ingress.close(resolve));
+    await new Promise(resolve => hearMeOut.close(resolve));
+    await new Promise(resolve => streamweaver.close(resolve));
+  });
+  const status = await new Promise((resolve, reject) => {
+    const req = request({ host: "127.0.0.1", port: ingress.address().port, path: "/api/internal/lounge/media", method: "GET" }, res => { res.resume(); res.on("end", () => resolve(res.statusCode)); });
+    req.on("error", reject); req.end();
+  });
+  assert.equal(status, 401);
+  assert.deepEqual(seen, [{ method: "GET", url: "/api/internal/lounge/media", authorization: undefined }]);
 });

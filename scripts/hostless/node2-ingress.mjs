@@ -21,6 +21,12 @@ export function isHearMeOutPath(path) {
     path === '/activity' || path === '/activity-lite' || path === '/watch' ||
     path === '/lounge-media/player' || path === '/spotlight-media' || path.startsWith('/spotlight-media/') ||
     path === '/api/spotlight-media' || path.startsWith('/api/spotlight-media/') ||
+    // Donor Lounge media session (PR #920): HearMeOut serves the exact
+    // GET/POST /api/internal/lounge/media handler and the donor bridge
+    // calls it on this Node 2 origin; without this exact path it fell
+    // through to StreamWeaver and 404'd ("Unknown StreamWeaver route").
+    // Exact only: subpaths stay unrouted, handler enforces service auth.
+    path === '/api/internal/lounge/media' ||
     path === '/api/discord/interactions';
 }
 
