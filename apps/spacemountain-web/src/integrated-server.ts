@@ -84,7 +84,9 @@ export function createIntegratedSpaceMountainWebHost(options:IntegratedSpaceMoun
       // does the Apollo account page's own sign-in form on apollo-node-1.hostless.app. Allow
       // exactly that one cross-origin post through the guard — the service
       // enforces the same origin allowlist before setting any session cookie.
-      const entranceAuthRequest=request.method==='POST'&&url.pathname==='/v1/auth/browser-login'&&['https://spacemountain.live','https://www.spacemountain.live','https://spmt.live','https://www.spmt.live','https://apollo-node-1.hostless.app'].includes(request.headers.origin??'');
+      // HTTP entrance variants stay allowed so a lapsed Pages certificate
+      // cannot lock sign-in out; the form itself still posts to HTTPS Node 1.
+      const entranceAuthRequest=request.method==='POST'&&url.pathname==='/v1/auth/browser-login'&&['https://spacemountain.live','http://spacemountain.live','https://www.spacemountain.live','http://www.spacemountain.live','https://spmt.live','http://spmt.live','https://www.spmt.live','http://www.spmt.live','https://apollo-node-1.hostless.app'].includes(request.headers.origin??'');
       // The static Lounge scene shell (spacemountain.live/lounge-scene/) is
       // decoupled from Node deploys; its panels report music/Stella advance
       // cross-origin. Those two lanes are unauthenticated by design (they can
