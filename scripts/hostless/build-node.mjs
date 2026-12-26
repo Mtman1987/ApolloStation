@@ -10,6 +10,9 @@ const NODE_APPS = {
   // Node 3 runs only the plain-JavaScript restream-control keeper service;
   // there is nothing TypeScript to compile for it.
   node3: [],
+  // The standalone keeper app (Account 1) is the same plain-JavaScript
+  // restream-control payload as Node 3; nothing TypeScript to compile.
+  keeper: [],
 };
 const ALL_APPS = [...new Set([...NODE_APPS.node1, ...NODE_APPS.node2])];
 const role = process.env.APOLLO_NODE_ROLE?.trim();

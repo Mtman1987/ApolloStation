@@ -14,6 +14,7 @@ const nodes = {
   node1: { label: "Node 1 — SPMT authority / SpaceMountain / OverlayBay", app: "apollo-node-1" },
   node2: { label: "Node 2 — Chat Gateway / StreamWeaver / Nebula / HearMeOut", app: "apollo-node-2" },
   node3: { label: "Node 3 — Lounge keeper (Restream control)", app: "apollo-node-3" },
+  keeper: { label: "Lounge keeper (Restream control) — standalone app on Account 1", app: "apollo-keeper" },
 };
 
 function fail(message) {
@@ -21,7 +22,7 @@ function fail(message) {
   process.exit(1);
 }
 
-if (!nodes[nodeKey]) fail("Pass node1, node2 or node3; this deployment uses three nodes.");
+if (!nodes[nodeKey]) fail("Pass node1, node2, node3 or keeper; this deployment uses three nodes plus the standalone keeper app.");
 if (!token) fail("HOSTLESS_TOKEN is not set.");
 if (!commit) fail("No commit SHA was supplied.");
 

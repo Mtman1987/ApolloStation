@@ -60,3 +60,40 @@ test("browser automation has one Playwright runtime and no Puppeteer package dep
   assert.equal(workerLock.includes('"node_modules/puppeteer"'), false);
   assert.equal(rootLock.includes('"node_modules/puppeteer"'), false);
 });
+
+test("standalone keeper app is wired as its own dormant role on Account 1", async () => {
+  const [keeperLauncher, pkg, launcher, ensure, build, folderDeploy, envSync] = await Promise.all([
+    read("scripts/hostless/start-keeper.mjs"),
+    read("package.json"),
+    read("scripts/hostless/start-node.mjs"),
+    read("scripts/hostless/ensure-node-app.mjs"),
+    read("scripts/hostless/build-node.mjs"),
+    read(".github/workflows/hostless-folder-deploy.yml"),
+    read(".github/workflows/hostless-env-sync.yml"),
+  ]);
+  // Role-pinned launcher + package script, same pattern as the node wrappers.
+  assert.match(keeperLauncher, /APOLLO_NODE_ROLE\s*=\s*"keeper"/);
+  assert.match(pkg, /"hostless:keeper":\s*"node scripts\/hostless\/start-keeper\.mjs"/);
+  // ensure-node-app can create/select the apollo-keeper project+app.
+  assert.match(ensure, /keeper:\s*\{\s*label: "Lounge keeper \(Restream control\) — standalone app on Account 1",\s*app: "apollo-keeper"\s*\}/);
+  // Supervisor composes the keeper role and dispatches to it.
+  assert.match(launcher, /if \(role === "keeper"\)/);
+  assert.match(launcher, /scripts\/hostless\/keeper-ingress\.mjs/);
+  assert.match(launcher, /\(\{ node1, node2, node3, keeper \}\)\[role\]/);
+  // Keeper payload is plain JavaScript only: no TypeScript apps to build.
+  assert.match(build, /keeper: \[\]/);
+  // Folder deploy can target the keeper app explicitly (never via "both")
+  // and uploads with Account 1's token, because the app lives there.
+  assert.match(folderDeploy, /- node: keeper\s*\n\s*app: apollo-keeper/);
+  assert.match(folderDeploy, /matrix\.node == 'keeper' && secrets\.HOSTLESS_NODE1_TOKEN/);
+  assert.match(folderDeploy, /inputs\.node == 'both' && matrix\.node != 'keeper'/);
+  // Env sync targets Account 1 for keeper and maps only the dormant set:
+  // monitor switches pinned off, fetch origin pointed at Node 1, and the
+  // SPMT keeper service token deliberately unmapped (Commander's step).
+  assert.match(envSync, /inputs\.node == 'keeper' && secrets\.HOSTLESS_NODE1_TOKEN/);
+  assert.match(envSync, /APOLLO_RUNTIME_KEEPER_RESTREAM_WATCHDOG_MODE: "monitor"/);
+  assert.match(envSync, /APOLLO_RUNTIME_KEEPER_RESTREAM_AUTOMATION_ENABLED: "false"/);
+  assert.match(envSync, /APOLLO_RUNTIME_KEEPER_SPMT_ORIGIN: "https:\/\/apollo-node-1\.hostless\.app"/);
+  assert.equal(envSync.includes("APOLLO_RUNTIME_KEEPER_SPMT_KEEPER_SERVICE_TOKEN"), false);
+  assert.equal(envSync.includes("APOLLO_RUNTIME_KEEPER_RESTREAM_PASSWORD"), false);
+});
