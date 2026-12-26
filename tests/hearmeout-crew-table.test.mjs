@@ -259,3 +259,30 @@ test('read receipts are separate per-seat records with a waiting state', async (
   assert.equal(byUser3['service:athena'].lastReadMessageId, 'msg-r1');
   assert.equal(byUser3['service:stella'].state, 'waiting');
 });
+
+test('provisioning route admits the crew seats beside the admin, and refuses everyone else', async (t) => {
+  const path = await fixture(t);
+  const auth = await stubSpmt();
+  const host = createHearMeOutWebServer({ spmtOrigin: 'http://127.0.0.1:' + auth.address().port, databasePath: path, port: 0, crewTable: { tenantId: 'crew', ownerUserId: 'mt-owner', ownerDisplayName: 'MT' } });
+  await host.listen();
+  t.after(async () => { await host.close(); await new Promise((resolve) => auth.close(resolve)); });
+  const base = 'http://127.0.0.1:' + host.server.address().port;
+  const provisionPath = '/api/hearmeout/crew-table/provision';
+  // Each crew seat can call the route the table exists for. The ensure runs
+  // under the configured owner principal, so the room is MT's no matter
+  // which seat calls — and it stays exactly one room across every call.
+  for (const asSeat of [asAthena, asStella, asHermes]) {
+    const response = await post(base, provisionPath, asSeat(), {});
+    assert.equal(response.status, 200, await response.clone().text());
+    const room = (await response.json()).room;
+    assert.equal(room.roomId, CREW_TABLE_ROOM_ID);
+    assert.equal(room.ownerUserId, 'mt-owner');
+  }
+  // The admin road is unchanged.
+  assert.equal((await post(base, provisionPath, asOwner(), {})).status, 200);
+  // A signed-in non-member, a non-seat service identity, and an unknown
+  // token are all still refused before any provisioning happens.
+  assert.equal((await post(base, provisionPath, asOutsider(), {})).status, 403);
+  assert.equal((await post(base, provisionPath, bearer('streamweaver-token'), {})).status, 403);
+  assert.equal((await post(base, provisionPath, bearer('bogus-token'), {})).status, 401);
+});
