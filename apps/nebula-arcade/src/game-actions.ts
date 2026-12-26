@@ -65,6 +65,13 @@ export function validateNebulaGameAction(gameId: string, actionValue: string, ar
   if (game === "tag" && ["tag", "pass", "score", "status"].includes(action)) return { action, args };
   if (game === "bingo" && action === "phrases" && noArgs) return { action, args };
   if (game === "bingo" && action === "claim" && args.length === 1 && /^([1-9]|1\d|2[0-5])$/.test(args[0]!)) return { action, args };
+  // Shared live board (donor Bingo): tabletop-runtime already executes these,
+  // but the HTTP action gate rejected them, so browser/overlay callers could
+  // never reach shared/suggest/flip/free. Coordinate shape mirrors
+  // parseNebulaSharedBingoCoordinate (A1-E5); suggest needs a phrase.
+  if (game === "bingo" && ["shared", "flip"].includes(action) && args.length === 1 && /^[a-e][1-5]$/i.test(args[0]!)) return { action, args: [args[0]!.toUpperCase()] };
+  if (game === "bingo" && action === "suggest" && args.length >= 2 && /^[a-e][1-5]$/i.test(args[0]!)) return { action, args: [args[0]!.toUpperCase(), ...args.slice(1)] };
+  if (game === "bingo" && ["free", "shared-status"].includes(action) && noArgs) return { action, args };
   if (game === "chaosmode" && ["explode", "glitch", "portal", "shake"].includes(action) && noArgs) return { action, args };
   if ((game === "chatwars" || game === "colorwars") && ["red", "blue", "green", "yellow"].includes(action) && noArgs) return { action, args };
   if (game === "dancingparade" && action === "dance" && noArgs) return { action, args };
