@@ -23,7 +23,39 @@ const { spawn } = require('node:child_process');
 const { join } = require('node:path');
 
 const KEEPER_LOGIN_PATH = '/v1/provider-grants/keeper-login';
+const SERVICE_TOKEN_PATH = '/v1/auth/service-token';
+const SERVICE_ID = 'restream-control';
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+// SPMT's keeper-login route authorizes access tokens, not the raw service
+// credential: the sealed credential (SPMT_KEEPER_SERVICE_TOKEN) is first
+// exchanged at /v1/auth/service-token for a short-lived access token — the
+// contract every other first-party service consumer follows — and that
+// token is what the keeper-login call presents. (Before 2026-12-26 the
+// bootstrap presented the credential itself and the route refused it:
+// the two halves of the keeper build did not fit at this seam.)
+async function exchangeServiceToken({ origin, serviceToken, fetchImpl = fetch, timeoutMs = 20000 } = {}) {
+  const base = String(origin || '').replace(/\/+$/, '');
+  if (!base) throw new Error('SPMT origin is not configured for the keeper login fetch');
+  if (!serviceToken) throw new Error('SPMT keeper service token is not configured');
+  let response;
+  try {
+    response = await fetchImpl(base + SERVICE_TOKEN_PATH, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ serviceId: SERVICE_ID, credential: serviceToken }),
+      signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(timeoutMs) : undefined,
+    });
+  } catch {
+    throw new Error('SPMT service-token exchange could not be completed');
+  }
+  if (!response.ok) throw new Error('SPMT service-token exchange answered ' + response.status);
+  const body = await response.json().catch(() => null);
+  if (!body || typeof body.accessToken !== 'string' || !body.accessToken) {
+    throw new Error('SPMT service-token exchange response was not a usable token');
+  }
+  return body.accessToken;
+}
 
 // One bounded fetch of the login triple. Errors carry only the HTTP status
 // or a shape verdict — never a response body, never a value.
@@ -33,12 +65,13 @@ async function fetchKeeperLogin({ origin, serviceToken, tenantId, email, fetchIm
   if (!serviceToken) throw new Error('SPMT keeper service token is not configured');
   if (!tenantId) throw new Error('SPMT tenant is not configured for the keeper login fetch');
   if (!email) throw new Error('Restream account email is not configured for the keeper login fetch');
+  const accessToken = await exchangeServiceToken({ origin, serviceToken, fetchImpl, timeoutMs });
   let response;
   try {
     response = await fetchImpl(base + KEEPER_LOGIN_PATH, {
       method: 'POST',
       headers: {
-        authorization: 'Bearer ' + serviceToken,
+        authorization: 'Bearer ' + accessToken,
         'x-spmt-tenant': tenantId,
         'content-type': 'application/json',
       },
@@ -132,4 +165,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { KEEPER_LOGIN_PATH, fetchKeeperLogin, envForKeeper, startKeeper };
+module.exports = { KEEPER_LOGIN_PATH, SERVICE_TOKEN_PATH, SERVICE_ID, exchangeServiceToken, fetchKeeperLogin, envForKeeper, startKeeper };
