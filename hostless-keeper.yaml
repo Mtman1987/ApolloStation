@@ -1,0 +1,30 @@
+# The Lounge keeper's own Hostless app file (apollo-keeper, Account 1).
+# The keeper app is created with hostlessFilePath pointing here (see
+# scripts/hostless/ensure-node-app.mjs), so folder deployments of the
+# keeper apply THIS file, never the root hostless.yaml: the root file
+# requests 0.49 vCPU / 896 MB, which is Node 1's size and does not fit
+# beside it in Account 1's shared 0.5 vCPU / 1024 MB free pool. The
+# keeper's dormant payload (start-node supervisor in monitor mode:
+# keeper-ingress + watchdog monitor) fits the pool remainder of
+# 0.01 vCPU / 128 MB — the same size the repo's cron job runs at.
+# No cron_jobs key: the keeper must never inherit the root file's
+# apollo-bulletin-resumer cron job.
+build:
+  system: auto
+  min_cpu: 1
+  max_cpu: 4
+  min_memory: 1024
+  max_memory: 4096
+  command: "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=true npm ci --prefer-offline --no-audit --no-fund --no-progress && node scripts/hostless/build-node.mjs"
+working_directory: /
+build_context_directory: /
+start_command: "node scripts/hostless/start-node.mjs"
+health_check:
+  type: http
+  http_path: /health/ready
+  interval_in_seconds: 30
+scaling:
+  min_replicas: 1
+  max_replicas: 1
+  max_cpu: 0.01
+  max_memory: 128
