@@ -103,7 +103,7 @@ test("Hostless bootstrap derives Nebula config for every enabled tenant and prov
       },
     });
     assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /APOLLO_NODE_ROLE must be node1, node2 or node3/);
+    assert.match(result.stderr, /APOLLO_NODE_ROLE must be node1, node2, node3 or keeper/);
     const config = JSON.parse(readFileSync(nebulaPath, "utf8"));
     assert.equal(config.tenants.length, 2);
     assert.deepEqual(config.tenants.map(t => t.tenantId), ["tenant-a", "tenant-b"]);

@@ -13,14 +13,14 @@ on:
       node:
         description: Which node to deploy
         type: choice
-        options: [node2, node1, node3, both]
+        options: [node2, node1, node3, keeper, both]
         default: node2
   # Default deploy path: the release workflow calls this after its
   # typecheck gate + node-change detection (MT, 2026-12-16).
   workflow_call:
     inputs:
       node:
-        description: Which node to deploy (node1, node2, node3, or both)
+        description: Which node to deploy (node1, node2, node3, keeper, or both — both never includes the keeper app)
         type: string
         default: node2
 
@@ -46,19 +46,21 @@ jobs:
             app: apollo-node-2
           - node: node3
             app: apollo-node-3
+          - node: keeper
+            app: apollo-keeper
     steps:
       - name: Skip unselected node
-        if: inputs.node != 'both' && inputs.node != matrix.node
+        if: inputs.node != matrix.node && (inputs.node != 'both' || matrix.node == 'keeper')
         run: echo "skipping ${{ matrix.node }}"
       - uses: actions/checkout@v4
-        if: inputs.node == 'both' || inputs.node == matrix.node
+        if: (inputs.node == 'both' && matrix.node != 'keeper') || inputs.node == matrix.node
       - uses: actions/setup-node@v4
-        if: inputs.node == 'both' || inputs.node == matrix.node
+        if: (inputs.node == 'both' && matrix.node != 'keeper') || inputs.node == matrix.node
         with:
           node-version: 22
           cache: npm
       - name: Install and build only this node's apps
-        if: inputs.node == 'both' || inputs.node == matrix.node
+        if: (inputs.node == 'both' && matrix.node != 'keeper') || inputs.node == matrix.node
         env:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "true"
           APOLLO_NODE_ROLE: ${{ matrix.node }}
@@ -80,16 +82,17 @@ jobs:
             # them lazily to /tmp on first bridge start.
             test -f services/hearmeout-voice/server.mjs
           fi
-          # Node 3 is the keeper's own node: same restream-control bundle,
-          # nothing else — the keeper service is its only payload.
-          if [ "${{ matrix.node }}" = "node3" ]; then
+          # Node 3 is the keeper's own node, and the standalone keeper
+          # app (Account 1) carries the same payload: same restream-control
+          # bundle, nothing else — the keeper service is its only payload.
+          if [ "${{ matrix.node }}" = "node3" ] || [ "${{ matrix.node }}" = "keeper" ]; then
             PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=true npm install --omit=dev --no-audit --no-fund --prefix services/restream-control
             test -d services/restream-control/node_modules/express
             test -d services/restream-control/node_modules/playwright
             test -f services/restream-control/src/keeper-bootstrap.js
           fi
       - name: Pack prebuilt folder
-        if: inputs.node == 'both' || inputs.node == matrix.node
+        if: (inputs.node == 'both' && matrix.node != 'keeper') || inputs.node == matrix.node
         run: |
           sed -i 's|^  command:.*|  command: "true"|' hostless.yaml
           grep 'command:' hostless.yaml
@@ -145,9 +148,9 @@ jobs:
             exit 1
           fi
       - name: Upload to Hostless
-        if: inputs.node == 'both' || inputs.node == matrix.node
+        if: (inputs.node == 'both' && matrix.node != 'keeper') || inputs.node == matrix.node
         env:
-          HOSTLESS_TOKEN: ${{ matrix.node == 'node1' && secrets.HOSTLESS_NODE1_TOKEN || matrix.node == 'node3' && secrets.HOSTLESS_NODE3_TOKEN || secrets.HOSTLESS_NODE2_TOKEN }}
+          HOSTLESS_TOKEN: ${{ matrix.node == 'node1' && secrets.HOSTLESS_NODE1_TOKEN || matrix.node == 'keeper' && secrets.HOSTLESS_NODE1_TOKEN || matrix.node == 'node3' && secrets.HOSTLESS_NODE3_TOKEN || secrets.HOSTLESS_NODE2_TOKEN }}
         run: |
           if [ -z "$HOSTLESS_TOKEN" ]; then
             echo "::error::HOSTLESS_TOKEN secret for ${{ matrix.node }} is not set"
@@ -159,7 +162,7 @@ jobs:
             https://api.hostless.cloud/v1/apps/${{ matrix.app }}/deployments/source
           echo
       - name: Verify live
-        if: inputs.node == 'both' || inputs.node == matrix.node
+        if: (inputs.node == 'both' && matrix.node != 'keeper') || inputs.node == matrix.node
         run: |
           for i in $(seq 1 45); do
             code=$(curl -s -m 15 -o /dev/null -w '%{http_code}' -H 'User-Agent: Mozilla/5.0' https://${{ matrix.app }}.hostless.app/health/ready || true)

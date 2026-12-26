@@ -559,6 +559,99 @@ if (role === "node3") {
   node3.push(["scripts/hostless/node3-ingress.mjs", { PORT: hostlessPort || "8000" }, { restartOnExit: true, nodeArgs: ["--max-old-space-size=64"] }]);
 }
 
+// The standalone keeper app (MT, 2026-12-26): Hostless's first-resource
+// card rule keeps the apollo-node-3 app from being created on Account 3,
+// so the Commander moved the keeper to its own app (apollo-keeper) on
+// Account 1, which already holds resources — run it there, hold it idle,
+// move on. The composition is Node 3's block unchanged in shape: the
+// keeper entry is keeper-bootstrap.js fetching the Restream login triple
+// from SPMT's keeper-login endpoint on Node 1, and the arming gate checks
+// the SPMT fetch configuration. Until that fetch configuration is
+// provisioned (the restream-control service token registration is the
+// Commander's own step), the app runs the browser-free watchdog monitor —
+// dormant, never armed by default. Node 3's machinery stays in place; the
+// keeper can move home when Account 3 can hold an app.
+const keeper = [];
+if (role === "keeper") {
+  const writeWatchdogStatus = (status) => {
+    try { writeFileSync(process.env.RESTREAM_WATCHDOG_STATUS_PATH || "/tmp/restream-watchdog-status.json", JSON.stringify(status)); } catch {}
+  };
+  // Monitor mode needs no browser/credentials: when the full keeper service
+  // cannot run on this app, arm the observe-only monitor instead of
+  // leaving the Lounge unwatched. Active mode never falls back silently.
+  const armMonitorFallback = (reason) => {
+    // Only arm the always-on monitor on a provisioned app (control
+    // credential present); unprovisioned boots just record the deferral.
+    // An explicitly armed active mode that cannot run records a deferral
+    // instead of silently downgrading to monitor.
+    if (keeperArmed || !process.env.RESTREAM_CONTROL_CREDENTIAL?.trim()) {
+      writeWatchdogStatus({ mode: keeperArmed ? "active" : "monitor", state: "deferred", reason, checkedAt: new Date().toISOString() });
+      return;
+    }
+    console.warn("[restream-control] arming browser-free watchdog monitor instead: " + reason);
+    keeper.push(["scripts/hostless/lounge-watchdog-monitor.mjs", { LOUNGE_WATCHDOG_MONITOR: "1" }, { restartOnExit: true, nodeArgs: ["--max-old-space-size=64"] }]);
+  };
+  // Monitor is the default until the card + keeper fetch are provisioned
+  // and MT flips the switches: the browser processes exist ONLY when
+  // active mode and automation are both explicitly set. Unset/partial env
+  // = browser-free monitor, never an armed-by-default Chromium.
+  const keeperArmed = process.env.RESTREAM_WATCHDOG_MODE === "active" && process.env.RESTREAM_AUTOMATION_ENABLED === "true";
+  const keeperControlCredential = process.env.RESTREAM_CONTROL_CREDENTIAL?.trim() || "";
+  const keeperFetchConfigured = Boolean(process.env.SPMT_KEEPER_SERVICE_TOKEN?.trim() && process.env.SPMT_TENANT_ID?.trim() && process.env.RESTREAM_EMAIL?.trim());
+  if (keeperArmed && keeperControlCredential.length >= 32 && keeperFetchConfigured) {
+    const restreamServiceDir = resolve(root, "services/restream-control");
+    let restreamDepsReady = existsSync(resolve(restreamServiceDir, "node_modules/express")) || existsSync(resolve(root, "node_modules/express"));
+    if (!restreamDepsReady) {
+      const install = spawnSync("npm", ["install", "--omit=dev", "--no-audit", "--no-fund", "--prefix", restreamServiceDir], {
+        cwd: root, stdio: "inherit", timeout: 180000,
+        env: { ...process.env, PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "true" },
+      });
+      restreamDepsReady = install.status === 0 && existsSync(resolve(restreamServiceDir, "node_modules/express"));
+    }
+    let restreamChromiumPath = process.env.PLAYWRIGHT_EXECUTABLE_PATH?.trim() || "";
+    if (!restreamChromiumPath || !existsSync(restreamChromiumPath)) {
+      const localRuntime = resolve(root, "scripts/local-browser/runtime/chromium");
+      restreamChromiumPath = existsSync(localRuntime) ? localRuntime : (existsSync("/usr/bin/chromium") ? "/usr/bin/chromium" : "");
+    }
+    // Chromium provisioning is lazy (first browser use, in the controller):
+    // blocking supervisor boot on it wedges ingress for minutes and the
+    // watchdog retries anyway. Empty path = provision on demand.
+    if (restreamDepsReady) {
+      const restreamPort = process.env.RESTREAM_CONTROL_PORT ?? "3018";
+      // Reached only on explicit arming (both env switches above): the
+      // bootstrap fetches the login triple from SPMT, then spawns the
+      // keeper service with it — no Restream password ever sits in this
+      // app's environment.
+      keeper.push(["services/restream-control/src/keeper-bootstrap.js", {
+        PORT: restreamPort,
+        HOST: "127.0.0.1",
+        SPMT_ORIGIN: process.env.SPMT_ORIGIN ?? "https://apollo-node-1.hostless.app",
+        RESTREAM_PROFILE_DIR: process.env.RESTREAM_PROFILE_DIR ?? "/tmp/apollo-restream-profile",
+        RESTREAM_PROFILE_EPHEMERAL: "1",
+        PLAYWRIGHT_EXECUTABLE_PATH: restreamChromiumPath,
+        RESTREAM_AUTOMATION_ENABLED: "true",
+      }, { restartOnExit: true, nodeArgs: ["--max-old-space-size=256"] }]);
+      keeper.push(["services/restream-control/src/watchdog-start.js", {
+        RESTREAM_CONTROL_ORIGIN: "http://127.0.0.1:" + restreamPort,
+        RESTREAM_WATCHDOG_MODE: "active",
+      }, { restartOnExit: true, nodeArgs: ["--max-old-space-size=64"] }]);
+      console.info("[restream-control] Lounge keeper and watchdog configured on the standalone keeper app (loopback only; watchdog active; login fetched from SPMT at start).");
+    } else {
+      const reason = "service dependencies could not be installed";
+      console.warn("[restream-control] Lounge keeper deferred on the keeper app: " + reason + ".");
+      armMonitorFallback(reason);
+    }
+  } else {
+    const reason = !keeperArmed ? "monitor mode (default; active requires RESTREAM_WATCHDOG_MODE=active and RESTREAM_AUTOMATION_ENABLED=true)"
+      : !keeperControlCredential ? "RESTREAM_CONTROL_CREDENTIAL not provisioned on the keeper app"
+      : keeperControlCredential.length < 32 ? "RESTREAM_CONTROL_CREDENTIAL shorter than 32 characters"
+      : "SPMT keeper fetch not provisioned on the keeper app (SPMT_KEEPER_SERVICE_TOKEN / SPMT_TENANT_ID / RESTREAM_EMAIL)";
+    console.warn("[restream-control] Lounge keeper deferred on the keeper app: " + reason + ".");
+    armMonitorFallback(reason);
+  }
+  keeper.push(["scripts/hostless/keeper-ingress.mjs", { PORT: hostlessPort || "8000" }, { restartOnExit: true, nodeArgs: ["--max-old-space-size=64"] }]);
+}
+
 if (role === "node2" && process.env.HEARMEOUT_XTREAM_BASE_URL && process.env.HEARMEOUT_XTREAM_USERNAME && process.env.HEARMEOUT_XTREAM_PASSWORD) {
   node2.push(["scripts/hostless/movie-night.mjs", { MOVIE_NIGHT_PORT: process.env.MOVIE_NIGHT_PORT ?? "3204" }, { restartOnExit: true, nodeArgs: ["--max-old-space-size=96"] }]);
   console.info("[movie-night] Movie Night search-and-play configured on Node 2.");
@@ -619,8 +712,8 @@ if (role === "node2" && stellarCredential && hasHostedChatProvider) {
     .filter((name) => process.env[name]?.trim());
   console.warn(`[stellar-core] Hosted AI worker deferred: credentialPresent=${Boolean(stellarCredential)} providerKeysPresent=${providerNames.join(",") || "none"}`);
 }
-const services = ({ node1, node2, node3 })[role];
-if (!services) throw new Error("APOLLO_NODE_ROLE must be node1, node2 or node3");
+const services = ({ node1, node2, node3, keeper })[role];
+if (!services) throw new Error("APOLLO_NODE_ROLE must be node1, node2, node3 or keeper");
 if (!process.env.PORT) process.env.PORT = "8080";
 superviseServices({
   services,
