@@ -13,6 +13,7 @@ const api = process.env.HOSTLESS_API_URL ?? "https://api.hostless.cloud/v1";
 const nodes = {
   node1: { label: "Node 1 — SPMT authority / SpaceMountain / OverlayBay", app: "apollo-node-1" },
   node2: { label: "Node 2 — Chat Gateway / StreamWeaver / Nebula / HearMeOut", app: "apollo-node-2" },
+  node3: { label: "Node 3 — Lounge keeper (Restream control)", app: "apollo-node-3" },
 };
 
 function fail(message) {
@@ -20,7 +21,7 @@ function fail(message) {
   process.exit(1);
 }
 
-if (!nodes[nodeKey]) fail("Pass node1 or node2; this deployment uses two nodes.");
+if (!nodes[nodeKey]) fail("Pass node1, node2 or node3; this deployment uses three nodes.");
 if (!token) fail("HOSTLESS_TOKEN is not set.");
 if (!commit) fail("No commit SHA was supplied.");
 
@@ -77,7 +78,7 @@ function selectProject(projects, key) {
   if (exact.length > 1) fail(`More than one Hostless project matches ${canonical}; refusing to guess.`);
   if (projects.length === 1) return projects[0];
   if (projects.length === 0) {
-    fail(`This Hostless account has no project yet. The API-key API supports project listing but does not expose project creation; create one project in this account's Hostless dashboard, then rerun. No resources were deleted or modified.`);
+    fail(`This Hostless account has no project, and creating ${canonical} with this node's token did not produce one. No resources were deleted or modified.`);
   }
   fail(`Found ${projects.length} projects but none uniquely matches ${canonical}. Rename the intended project to ${canonical} or leave only one project accessible to this token; refusing to target the wrong project.`);
 }
@@ -231,8 +232,20 @@ async function syncRuntimeSecrets(projectId, appName) {
 
 const node = nodes[nodeKey];
 const projectsResponse = await request("/projects");
-const projects = rows(projectsResponse, ["projects", "data", "items"]);
+let projects = rows(projectsResponse, ["projects", "data", "items"]);
 if (!projects) fail("Hostless /projects returned an unexpected response shape; refusing to guess.");
+if (projects.length === 0) {
+  // A brand-new node account (Node 3, MT 2026-12-26) starts with no project
+  // at all. The node tokens carry the account owner's full permissions, so
+  // the project is created with the token here — the same CLI road
+  // deploy-private-preview.mjs already uses — instead of sending a person
+  // to the dashboard. Accounts that already hold a project never reach this.
+  console.log(`Hostless account for ${nodeKey} has no project yet. Creating ${node.app} with this node's token.`);
+  runCli(["create", "project", node.app, "--yes", "--json"], `Create Hostless project ${node.app}`);
+  const afterCreate = await request("/projects");
+  projects = rows(afterCreate, ["projects", "data", "items"]);
+  if (!projects) fail("Hostless /projects returned an unexpected response shape after project creation; refusing to guess.");
+}
 const project = selectProject(projects, nodeKey);
 const projectId = idOf(project);
 if (!projectId) fail(`Hostless project ${nameOf(project) || "(unnamed)"} has no readable ID; refusing to continue.`);

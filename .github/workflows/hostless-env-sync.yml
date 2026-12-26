@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       node:
-        description: node1 or node2
+        description: node1, node2 or node3
         required: true
         default: node2
       restream_watchdog_mode:
@@ -52,7 +52,7 @@ jobs:
           hostless --version
       - name: Sync runtime secrets only (no deploy)
         env:
-          HOSTLESS_TOKEN: ${{ inputs.node == 'node1' && secrets.HOSTLESS_NODE1_TOKEN || secrets.HOSTLESS_NODE2_TOKEN }}
+          HOSTLESS_TOKEN: ${{ inputs.node == 'node1' && secrets.HOSTLESS_NODE1_TOKEN || inputs.node == 'node3' && secrets.HOSTLESS_NODE3_TOKEN || secrets.HOSTLESS_NODE2_TOKEN }}
           APOLLO_SYNC_RUNTIME_SECRETS: "1"
           APOLLO_SYNC_ONLY: "1"
           APOLLO_RUNTIME_NODE2_SPMT_ORIGIN: "https://apollo-node-1.hostless.app"
@@ -76,6 +76,16 @@ jobs:
           APOLLO_RUNTIME_NODE2_RESTREAM_AUTOMATION_ENABLED: ${{ inputs.restream_watchdog_mode == 'active' && 'true' || 'false' }}
           APOLLO_RUNTIME_NODE2_RESTREAM_WATCHDOG_MODE: ${{ inputs.restream_watchdog_mode }}
           APOLLO_RUNTIME_NODE2_RESTREAM_SESSION_STATE: ${{ secrets.RESTREAM_SESSION_STATE }}
+          # Node 3 (the Lounge keeper's own node, MT 2026-12-26): dormant by
+          # design. The existing control credential is mapped so the
+          # browser-free watchdog monitor runs there; the watchdog switches
+          # stay monitor/off until the template card and the keeper fetch
+          # are provisioned and MT flips them. No Restream password is
+          # mapped to Node 3 — the keeper fetches the login from SPMT at
+          # start, which is the point of the wire.
+          APOLLO_RUNTIME_NODE3_RESTREAM_CONTROL_CREDENTIAL: ${{ secrets.RESTREAM_CONTROL_CREDENTIAL }}
+          APOLLO_RUNTIME_NODE3_RESTREAM_WATCHDOG_MODE: "monitor"
+          APOLLO_RUNTIME_NODE3_RESTREAM_AUTOMATION_ENABLED: "false"
           # Helix watcher (legacy StreamAutoStart): existing Twitch app
           # secrets, now also on Node 2 where the watchdog runs.
           APOLLO_RUNTIME_NODE2_TWITCH_CLIENT_ID: ${{ secrets.TWITCH_CLIENT_ID }}

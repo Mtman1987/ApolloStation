@@ -1,5 +1,6 @@
 import { HumanReferenceApi, HumanReferenceService } from "./human-reference-api.js";
 import {TwitchBotApi,parseTwitchBotRoles,type TwitchBotRole} from "./twitch-bot-api.js";
+import {RestreamLoginApi} from "./restream-login-api.js";
 import {normalizeTikTokLiveEvent} from "@spmt/commlink-core";
 import {PublicPersonaApi} from "./public-persona-api.js";
 import {normalizeCommlinkProviderMutation,type CommlinkProviderMutationV1} from "@spmt/contracts";
@@ -176,6 +177,7 @@ export function createSpmtService(options: SpmtServiceOptions) {
   const publicMemory=new StellarPublicMemory(options.databasePath,executionJobs,communityAssistant,tenant=>commlinkLiveChat.list({tenantId:tenant,limit:500}),tenant=>control.getTenant(tenant).ownerUserId);
   const twitchBots=new TwitchBotApi({databasePath:options.databasePath,auth,authority,control,publicBaseUrl,enabled:runtimeMode==="production",fetchImpl,accessToken,roles:parseTwitchBotRoles(JSON.stringify(options.twitchBotRoles??[])),...(providerCredentials?{credentials:providerCredentials}:{}),...(accountProviderOAuthClient(options,"twitch")?{client:accountProviderOAuthClient(options,"twitch")!}:{})});
   const youtubeOAuth=new YouTubeOAuthApi({databasePath:options.databasePath,auth,authority,control,publicBaseUrl,enabled:runtimeMode==="production",fetchImpl,accessToken,...(providerCredentials?{credentials:providerCredentials}:{}),...(options.providerOAuthClients?.youtube?{client:options.providerOAuthClients.youtube}:{})});
+  const restreamLogin=new RestreamLoginApi({auth,control,accessToken,...(providerCredentials?{credentials:providerCredentials}:{})});
   const assistantApi = new SpmtAssistantApi({store:assistantStore,publicMemory,speechPresence,privateAssistant:new StellarPrivateAssistant(assistantStore,executionJobs,communityAssistant),auth,control,jobs:executionJobs,assets:mediaAssets,enabled:runtimeMode === "production" || options.speechEnabled === true,executionTarget:stellarExecutionTarget,accessToken});
   mediaAssets.sweep();
   const mediaSweepTimer = setInterval(() => {mediaAssets.sweep();socialStreamStore.sweepPrivate();}, 15 * 60_000); mediaSweepTimer.unref();
@@ -325,6 +327,7 @@ export function createSpmtService(options: SpmtServiceOptions) {
       if (await publicPersonas.handle(request,response,url)) return;
       if (await twitchBots.handle(request,response,url)) return;
       if (await youtubeOAuth.handle(request,response,url)) return;
+      if (await restreamLogin.handle(request,response,url)) return;
       if (await assistantApi.handle(request,response,url)) return;
       if (await commlinkForumApi.handle(request,response,url)) return;
       if (await commlinkForumForwardingApi.handle(request,response,url)) return;
@@ -1008,6 +1011,42 @@ export function createSpmtService(options: SpmtServiceOptions) {
           const grant = await providerGrants.issue({ schemaVersion: 1, tenantId, requesterAppId: principal.actorId, provider: str(body.provider, "provider") as "discord" | "twitch" | "kick" | "youtube" | "xbox" | "github" | "livekit", providerUserId: str(body.providerUserId, "providerUserId"), capabilityId: str(body.capabilityId, "capabilityId"), requiredScopes: stringValues(body.requiredScopes, "requiredScopes"), ...(body.ttlSeconds === undefined ? {} : { ttlSeconds: safeInteger(body.ttlSeconds, "ttlSeconds") }) });
           authority.audit({ tenantId, actorType: "service", actorId: principal.actorId, action: "provider-grants.issue", target: `provider:${grant.provider}:${grant.providerUserId}:${grant.capabilityId}`, outcome: "accepted" });
           return json(response, 201, grant);
+        } catch (error) {
+          if (error instanceof ProviderGrantError) return json(response, error.code === "unavailable" ? 503 : error.code === "denied" ? 403 : 400, { error: error.code, message: error.message });
+          return json(response, 403, { error: "forbidden" });
+        }
+      }
+
+      // The Lounge keeper's start-time fetch of the stored Restream login
+      // triple (owner design, MT 2026-12-26). Guarded exactly like the
+      // grants route above, and additionally pinned to the restream-control
+      // service principal: it is the only caller, because the record's
+      // second sealed value (the authenticator secret) leaves the store
+      // through SqliteProviderCredentialAuthority.resolveLoginSecrets and
+      // this endpoint only. Values are never logged and never included in
+      // an error; the audit entry names the target, never the values.
+      if (request.method === "POST" && url.pathname === "/v1/provider-grants/keeper-login") {
+        const token = accessToken(request), tenantId = header(request, "x-spmt-tenant");
+        if (!token || !tenantId) return json(response, 401, { error: "unauthorized" });
+        if (!providerCredentials) return json(response, 503, { error: "provider_grants_unavailable" });
+        try {
+          const principal = auth.authorize(token, "providers:grant", tenantId);
+          if (principal.actorType !== "service") return json(response, 403, { error: "service_required" });
+          control.getApp(principal.actorId);
+          if (!control.listInstalls(tenantId).some((install) => install.appId === principal.actorId && install.enabled)) return json(response, 403, { error: "app_not_installed" });
+          if (principal.actorId !== "restream-control") return json(response, 403, { error: "app_not_authorized" });
+          const body = await readBody(request);
+          const providerUserId = str(body.providerUserId, "providerUserId").trim();
+          const projection = providerCredentials.get(tenantId, "restream", providerUserId);
+          if (!projection || projection.state !== "ready") return json(response, 409, { error: "credential_unavailable" });
+          // resolve() owns the store's state and expiry semantics; the
+          // password comes back through it, exactly as a grant carries it.
+          const credential = await providerCredentials.resolve({ tenantId, provider: "restream", providerUserId });
+          if (!credential) return json(response, 409, { error: "credential_unavailable" });
+          const secrets = providerCredentials.resolveLoginSecrets({ tenantId, provider: "restream", providerUserId });
+          if (!secrets || secrets.accessToken !== credential.accessToken) return json(response, 503, { error: "unavailable" });
+          authority.audit({ tenantId, actorType: "service", actorId: principal.actorId, action: "provider-grants.keeper-login", target: `provider:restream:${projection.providerUserId}:restream-login`, outcome: "accepted" });
+          return json(response, 200, { email: projection.providerUserId, password: credential.accessToken, totpSecret: secrets.refreshToken ?? null });
         } catch (error) {
           if (error instanceof ProviderGrantError) return json(response, error.code === "unavailable" ? 503 : error.code === "denied" ? 403 : 400, { error: error.code, message: error.message });
           return json(response, 403, { error: "forbidden" });

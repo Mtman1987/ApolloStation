@@ -7,6 +7,9 @@ import { spawnSync } from "node:child_process";
 const NODE_APPS = {
   node1: ["apps/stellar-core", "apps/spmt-service", "apps/spacemountain-web", "apps/discord-stream-hub"],
   node2: ["apps/stellar-core", "apps/chat-gateway", "apps/streamweaver", "apps/nebula-arcade", "apps/hearmeout"],
+  // Node 3 runs only the plain-JavaScript restream-control keeper service;
+  // there is nothing TypeScript to compile for it.
+  node3: [],
 };
 const ALL_APPS = [...new Set([...NODE_APPS.node1, ...NODE_APPS.node2])];
 const role = process.env.APOLLO_NODE_ROLE?.trim();
@@ -17,5 +20,9 @@ const run = (command, args) => {
   const result = spawnSync(command, args, { stdio: "inherit", shell: process.platform === "win32" });
   if (result.status !== 0) process.exit(result.status ?? 1);
 };
-run("npx", ["tsc", "-b", ...apps]);
-run(process.execPath, ["scripts/build-rtc-browser.mjs"]);
+if (apps.length === 0) {
+  console.info(`[build-node] role=${role} has no TypeScript apps to build; skipping compile and RTC browser bundle.`);
+} else {
+  run("npx", ["tsc", "-b", ...apps]);
+  run(process.execPath, ["scripts/build-rtc-browser.mjs"]);
+}

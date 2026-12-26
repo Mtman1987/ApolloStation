@@ -229,6 +229,25 @@ export class SqliteProviderCredentialAuthority implements ProviderCredentialSour
     return row?.state === "ready" ? this.credential(row) : undefined;
   }
 
+  // The sealed payload's second value (refreshToken slot) is returned by no
+  // other read path: resolve() builds ProviderCredentialV1 from accessToken
+  // only, and ProviderGrantBroker.issue() issues { accessToken, metadata }.
+  // The Lounge keeper's authenticator secret sleeps in that second slot of a
+  // replace-only "restream" record, so this method exists for exactly one
+  // caller: the keeper-login endpoint (apps/spmt-service), which pins its
+  // caller to the restream-control service principal. State and expiry
+  // semantics stay with resolve(): this method answers only for a record in
+  // state "ready", and the endpoint calls resolve() first, so an expired or
+  // reauthorization-required record never reaches the open below. Under
+  // refreshMode "replace-only" no refresh adapter ever touches the slot.
+  resolveLoginSecrets(input: { tenantId: string; provider: ProviderGrantProviderV1; providerUserId: string }): { accessToken: string; refreshToken?: string } | undefined {
+    const key = credentialKey(identifier(input.tenantId, "tenantId"), providerName(input.provider), identifier(input.providerUserId, "providerUserId"));
+    const row = this.row(key);
+    if (!row || row.state !== "ready") return undefined;
+    const secrets = this.open(row.id, row.sealed_credentials);
+    return { accessToken: secrets.accessToken, ...(secrets.refreshToken ? { refreshToken: secrets.refreshToken } : {}) };
+  }
+
   async recover(input: { tenantId: string; provider: ProviderGrantProviderV1; providerUserId: string; reason: string }): Promise<ProviderCredentialRecoveryResultV1> {
     const key = credentialKey(identifier(input.tenantId, "tenantId"), providerName(input.provider), identifier(input.providerUserId, "providerUserId"));
     const row = this.row(key);
