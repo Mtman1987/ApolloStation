@@ -87,13 +87,18 @@ test("standalone keeper app is wired as its own dormant role on Account 1", asyn
   assert.match(folderDeploy, /- node: keeper\s*\n\s*app: apollo-keeper/);
   assert.match(folderDeploy, /matrix\.node == 'keeper' && secrets\.HOSTLESS_NODE1_TOKEN/);
   assert.match(folderDeploy, /inputs\.node == 'both' && matrix\.node != 'keeper'/);
-  // Env sync targets Account 1 for keeper and maps only the dormant set:
-  // monitor switches pinned off, fetch origin pointed at Node 1, and the
-  // SPMT keeper service token deliberately unmapped (Commander's step).
+  // Env sync targets Account 1 for keeper (Account 2 only on the
+  // explicit keeper_account switch) and maps the dormant set: monitor
+  // switches pinned off, fetch origin pointed at Node 1, and — since the
+  // Commander's 2026-12-26 correction made the restream-control
+  // registration crew work rather than his tap — the SPMT keeper service
+  // token mapped from the existing RESTREAM_CONTROL_CREDENTIAL secret.
+  // The Restream password is never mapped to the keeper; it fetches the
+  // login from SPMT at start.
   assert.match(envSync, /inputs\.node == 'keeper' && secrets\.HOSTLESS_NODE1_TOKEN/);
   assert.match(envSync, /APOLLO_RUNTIME_KEEPER_RESTREAM_WATCHDOG_MODE: "monitor"/);
   assert.match(envSync, /APOLLO_RUNTIME_KEEPER_RESTREAM_AUTOMATION_ENABLED: "false"/);
   assert.match(envSync, /APOLLO_RUNTIME_KEEPER_SPMT_ORIGIN: "https:\/\/apollo-node-1\.hostless\.app"/);
-  assert.equal(envSync.includes("APOLLO_RUNTIME_KEEPER_SPMT_KEEPER_SERVICE_TOKEN"), false);
+  assert.match(envSync, /APOLLO_RUNTIME_KEEPER_SPMT_KEEPER_SERVICE_TOKEN: \$\{\{ secrets\.RESTREAM_CONTROL_CREDENTIAL \}\}/);
   assert.equal(envSync.includes("APOLLO_RUNTIME_KEEPER_RESTREAM_PASSWORD"), false);
 });

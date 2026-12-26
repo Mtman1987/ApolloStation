@@ -6,6 +6,11 @@ on:
         description: node1, node2, node3 or keeper
         required: true
         default: node2
+      keeper_account:
+        description: "Keeper app account: node1 (default) or node2 if Account 1 refuses the small keeper app"
+        type: choice
+        options: [node1, node2]
+        default: node1
       restream_watchdog_mode:
         description: "Lounge autoclicker watchdog (node2): active or monitor"
         type: choice
@@ -52,7 +57,7 @@ jobs:
           hostless --version
       - name: Sync runtime secrets only (no deploy)
         env:
-          HOSTLESS_TOKEN: ${{ inputs.node == 'node1' && secrets.HOSTLESS_NODE1_TOKEN || inputs.node == 'keeper' && secrets.HOSTLESS_NODE1_TOKEN || inputs.node == 'node3' && secrets.HOSTLESS_NODE3_TOKEN || secrets.HOSTLESS_NODE2_TOKEN }}
+          HOSTLESS_TOKEN: ${{ inputs.node == 'keeper' && inputs.keeper_account == 'node2' && secrets.HOSTLESS_NODE2_TOKEN || inputs.node == 'node1' && secrets.HOSTLESS_NODE1_TOKEN || inputs.node == 'keeper' && secrets.HOSTLESS_NODE1_TOKEN || inputs.node == 'node3' && secrets.HOSTLESS_NODE3_TOKEN || secrets.HOSTLESS_NODE2_TOKEN }}
           APOLLO_SYNC_RUNTIME_SECRETS: "1"
           APOLLO_SYNC_ONLY: "1"
           APOLLO_RUNTIME_NODE2_SPMT_ORIGIN: "https://apollo-node-1.hostless.app"
@@ -84,21 +89,25 @@ jobs:
           # mapped to Node 3 — the keeper fetches the login from SPMT at
           # start, which is the point of the wire.
           APOLLO_RUNTIME_NODE3_RESTREAM_CONTROL_CREDENTIAL: ${{ secrets.RESTREAM_CONTROL_CREDENTIAL }}
+          APOLLO_RUNTIME_NODE3_SPMT_KEEPER_SERVICE_TOKEN: ${{ secrets.RESTREAM_CONTROL_CREDENTIAL }}
           APOLLO_RUNTIME_NODE3_RESTREAM_WATCHDOG_MODE: "monitor"
           APOLLO_RUNTIME_NODE3_RESTREAM_AUTOMATION_ENABLED: "false"
           # Standalone keeper app (apollo-keeper on Account 1, MT
           # 2026-12-26): the keeper's own app while Account 3 cannot hold
-          # one. Dormant by design, same posture as Node 3: the existing
+          # one. Dormant switches, same posture as Node 3: the existing
           # control credential is mapped so the browser-free watchdog
           # monitor runs; the watchdog switches stay monitor/off; the
           # SPMT fetch configuration points at Node 1's keeper-login
-          # route. SPMT_KEEPER_SERVICE_TOKEN is deliberately NOT mapped:
-          # the restream-control service token registration is the
-          # Commander's own step, and without it the keeper stays
-          # deferred behind the monitor — the named arming gap. No
-          # Restream password is mapped either; the keeper fetches the
-          # login from SPMT at start once provisioned.
+          # route. The service token IS mapped (Commander, 2026-12-26
+          # 10:52: the card fill and the token approval are not his taps;
+          # the registration is crew work): the keeper presents the
+          # sealed RESTREAM_CONTROL_CREDENTIAL value as its Bearer to
+          # SPMT, and Node 1 reconciles the restream-control identity
+          # from that same value (mapping below). No Restream password
+          # is mapped either; the keeper fetches the login from SPMT at
+          # start once provisioned.
           APOLLO_RUNTIME_KEEPER_RESTREAM_CONTROL_CREDENTIAL: ${{ secrets.RESTREAM_CONTROL_CREDENTIAL }}
+          APOLLO_RUNTIME_KEEPER_SPMT_KEEPER_SERVICE_TOKEN: ${{ secrets.RESTREAM_CONTROL_CREDENTIAL }}
           APOLLO_RUNTIME_KEEPER_RESTREAM_WATCHDOG_MODE: "monitor"
           APOLLO_RUNTIME_KEEPER_RESTREAM_AUTOMATION_ENABLED: "false"
           APOLLO_RUNTIME_KEEPER_SPMT_ORIGIN: "https://apollo-node-1.hostless.app"
@@ -125,6 +134,13 @@ jobs:
           APOLLO_RUNTIME_NODE1_ATHENA_WORKER_CREDENTIAL: ${{ secrets.ATHENA_WORKER_CREDENTIAL }}
           APOLLO_RUNTIME_NODE1_STELLA_WORKER_CREDENTIAL: ${{ secrets.STELLA_WORKER_CREDENTIAL }}
           APOLLO_RUNTIME_NODE1_HERMES_WORKER_CREDENTIAL: ${{ secrets.HERMES_WORKER_CREDENTIAL }}
+          # Restream-control service identity (Commander, 2026-12-26):
+          # SPMT reconciles the restream-control identity from this value
+          # at boot, and the keeper presents the same sealed value as its
+          # SPMT_KEEPER_SERVICE_TOKEN. The existing RESTREAM_CONTROL_
+          # CREDENTIAL secret is reused on both ends; no new secret is
+          # created (the repository is at the 100-secret cap).
+          APOLLO_RUNTIME_NODE1_RESTREAM_CONTROL_WORKER_CREDENTIAL: ${{ secrets.RESTREAM_CONTROL_CREDENTIAL }}
           APOLLO_RUNTIME_NODE2_DISCORD_PUBLIC_KEY: ${{ secrets.DISCORD_PUBLIC_KEY }}
           APOLLO_RUNTIME_NODE2_DISCORD_CLIENT_ID: ${{ secrets.DISCORD_CLIENT_ID }}
           APOLLO_RUNTIME_NODE2_DISCORD_GUILD_ID: ${{ secrets.DISCORD_GUILD_ID }}
