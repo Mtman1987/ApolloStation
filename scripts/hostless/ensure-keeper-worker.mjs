@@ -96,6 +96,7 @@ function toolText(result) {
 
 let projectId = null;
 let createSchema = null;
+let patchSchema = null;
 try {
   // Resolve the project by name over REST (same road ensure-node-app uses).
   const projects = rowsOf(await rest("/projects"), ["projects", "data", "items"]);
@@ -118,13 +119,14 @@ try {
   const listed = await mcp({ jsonrpc: "2.0", id: ++mcpId, method: "tools/list", params: {} });
   const tools = listed?.tools ?? [];
   note(`MCP tools available to this token: ${tools.length}.`);
-  for (const wanted of ["workers_create", "workers_list", "workers_get", "workers_deployments_create", "workers_variables_list"]) {
+  for (const wanted of ["workers_create", "workers_list", "workers_get", "workers_patch", "workers_deployments_create", "workers_variables_list"]) {
     const tool = tools.find((t) => t.name === wanted);
     if (!tool) { note(`- ${wanted}: NOT OFFERED to this token.`); continue; }
     const schema = tool.inputSchema ?? {};
     const props = Object.keys(schema.properties ?? {});
     note(`- ${wanted}: fields [${props.join(", ")}]; required [${(schema.required ?? []).join(", ")}].`);
     if (wanted === "workers_create") createSchema = schema;
+    if (wanted === "workers_patch") patchSchema = schema;
   }
 
   // Idempotency: list existing workers in the project first.
@@ -195,6 +197,60 @@ try {
         if (created?.isError) note("workers_create reported isError (see result text above).");
       } catch (error) {
         note(`workers_create error: ${error.message}`);
+      }
+      // Configure the just-created worker in the same run: size and the
+      // keeper env bundle go through workers_patch, filtered to whatever
+      // fields its schema declares (same no-guessing rule as the create).
+      // This is configuration of our own new worker, not a second creation
+      // attempt. Then one deployments_create (idempotent per the MCP docs:
+      // an unfinished deployment of the same commit is returned, not
+      // duplicated), and a workers_get read-back as the closing evidence.
+      if (patchSchema) {
+        const patchDeclared = new Set(Object.keys(patchSchema.properties ?? {}));
+        const patchCandidates = {
+          workerName,
+          name: workerName,
+          projectId: String(projectId),
+          environmentVariables: keeperEnv,
+          workerProcess: size,
+          webProcess: size,
+          process: size,
+          resources: { maxCpu: 0.49, maxMemory: 896, minMemory: 896 },
+          maxCpu: 0.49,
+          maxMemory: 896,
+          minMemory: 896,
+          startCommand: "node scripts/hostless/start-node.mjs",
+          command: "node scripts/hostless/start-node.mjs",
+        };
+        const patchArgs = {};
+        for (const [key, value] of Object.entries(patchCandidates)) {
+          if (patchDeclared.has(key)) patchArgs[key] = value;
+        }
+        note(`workers_patch argument names (values never printed): [${Object.keys(patchArgs).join(", ")}].`);
+        if (Object.keys(patchArgs).length > 0) {
+          try {
+            const patched = await mcpCall("workers_patch", patchArgs);
+            note(`workers_patch result: ${toolText(patched).slice(0, 1000)}`);
+            if (patched?.isError) note("workers_patch reported isError (see result text above).");
+          } catch (error) {
+            note(`workers_patch error: ${error.message}`);
+          }
+        }
+      } else {
+        note("workers_patch was not offered to this token; size and env configuration could not be applied in this run.");
+      }
+      try {
+        const deployed = await mcpCall("workers_deployments_create", { workerName, commit });
+        note(`workers_deployments_create result: ${toolText(deployed).slice(0, 1000)}`);
+        if (deployed?.isError) note("workers_deployments_create reported isError (see result text above).");
+      } catch (error) {
+        note(`workers_deployments_create error: ${error.message}`);
+      }
+      try {
+        const got = await mcpCall("workers_get", { workerName });
+        note(`workers_get read-back: ${toolText(got).slice(0, 1500)}`);
+      } catch (error) {
+        note(`workers_get read-back: ${error.message}`);
       }
       try {
         const after = await mcpCall("workers_list", { projectId: String(projectId) });
