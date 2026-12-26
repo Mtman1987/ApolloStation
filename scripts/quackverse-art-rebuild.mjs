@@ -2,8 +2,8 @@
 import fs from 'node:fs/promises';
 import process from 'node:process';
 
-const DEFAULT_NEBULA_ARCADE_URL = 'https://chat-tag-new.fly.dev';
-const DEFAULT_STREAMWEAVER_URL = 'https://streamweaver-new.fly.dev';
+const DEFAULT_NEBULA_ARCADE_URL = 'https://apollo-node-2.hostless.app';
+const DEFAULT_STREAMWEAVER_URL = 'https://apollo-node-2.hostless.app';
 const DEFAULT_TENANT_ID = 'spacemountainlive';
 const DEFAULT_RESOLUTION = '2048x1280';
 const DEFAULT_PROVIDER = 'seaart';

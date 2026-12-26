@@ -4,7 +4,7 @@ import { connect as netConnect } from 'node:net';
 import { pathToFileURL } from 'node:url';
 
 export function isNebulaPath(path) {
-  if (path === '/api/quackverse/art/canon') return true;
+  if (path === '/api/quackverse/art' || path.startsWith('/api/quackverse/art/')) return true;
   return /^\/(?:apps\/nebula-arcade(?:\/|$)|api\/nebula-arcade(?:\/|$)|v1\/nebula(?:-arcade)?(?:\/|$)|assets\/nebula(?:-[^/]+)?(?:\/.*|$)|overlay(?:\/|$)|mosaic(?:-overlay)?$|health\/nebula-arcade$)/.test(path);
 }
 

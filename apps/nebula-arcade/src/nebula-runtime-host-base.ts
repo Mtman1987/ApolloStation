@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { NebulaControlSurface } from "./control-surface.js";
+import { handleQuackverseArtRoute } from "./quackverse-art-route.js";
+import { quackverseCards } from "./quackverse-data.js";
 import { renderNebulaControlPage, NEBULA_CONTROL_JS } from "./control-page.js";
 import { NEBULA_MOSAIC_LIBRARY_JS } from "./mosaic-library.js";
 import { applyNebulaWidgetSettings } from "./game-settings.js";
@@ -116,6 +118,7 @@ export function createNebulaArcadeSandboxHost(options: NebulaArcadeSandboxHostOp
         if(request.method!=="GET")requireSameOrigin(request);
         return json(response,200,await controls.handle(request.method||"GET",url.searchParams.get("route")||"state",request.method==="GET"?{channel:url.searchParams.get("channel")||options.channelId}:await readJson(request,url.searchParams.get("route")==="art-upload"?70*1024*1024:MAX_BODY_BYTES),player));
       }
+      if(url.pathname==="/api/quackverse/art"||(url.pathname.startsWith("/api/quackverse/art/")&&url.pathname!=="/api/quackverse/art/canon")){const body=request.method==="GET"?{}:await readJson(request,70*1024*1024);const result=handleQuackverseArtRoute({tenantId:options.tenantId,botSecret:process.env.NEBULA_ARCADE_BOT_SECRET||process.env.BOT_SECRET||"",cards:quackverseCards,art:controls.art},request.method||"GET",url.pathname,request.headers,body);return json(response,result.status,result.body);}
       if(request.method==="GET"&&((url.pathname===APP_PATH&&url.searchParams.get("action")==="card-art")||url.pathname==="/api/quackverse/art/canon")){
         const art=controls.art.get(options.tenantId,Number(url.searchParams.get("cardId")),url.searchParams.get("variant")||"master");if(art.url){response.writeHead(302,{location:art.url,"cache-control":"no-store"});response.end();return;}response.writeHead(200,{"content-type":art.mime,"cache-control":"public,max-age=60","x-content-type-options":"nosniff"});response.end(art.bytes);return;
       }
