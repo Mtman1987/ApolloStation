@@ -32,13 +32,13 @@ jobs:
         run: |
           set +e
           npm run build 2>&1 | tee /tmp/build-output.txt
-          node --import ./scripts/offline-network-guard.mjs --test tests/provider-account-linking.test.mjs tests/linked-provider-recovery-http.test.mjs tests/spmt-onboarding-http.test.mjs tests/account-onboarding.test.mjs tests/spmt-service.test.mjs 2>&1 | tee /tmp/suite-output.txt
+          node --import ./scripts/offline-network-guard.mjs --test tests/provider-account-linking.test.mjs tests/linked-provider-recovery-http.test.mjs tests/spmt-onboarding-http.test.mjs tests/account-onboarding.test.mjs tests/spmt-service.test.mjs tests/twitch-bot-oauth.test.mjs tests/spacemountain-web.test.mjs tests/youtube-oauth.test.mjs 2>&1 | tee /tmp/suite-output.txt
           true
       - name: Extract scoped results
         run: |
           mkdir -p diag-results
           {
-            echo "scope: spmt-service onboarding/provider-link/recovery area (scoped gate, Commander ruling 2026-12-26 11:57)"
+            echo "scope: spmt-service onboarding/provider-link/recovery + twitch-bot oauth + spacemountain-web proxy + youtube oauth (scoped gate, Commander ruling 2026-12-26 11:57)"
             grep -E '^# (tests|suites|pass|fail|cancelled|skipped|todo)' /tmp/suite-output.txt || true
             echo ""
             grep -E '^[[:space:]]*not ok [0-9]+' /tmp/suite-output.txt | sed -E 's/^[[:space:]]*not ok [0-9]+ - //; s/^[[:space:]]*not ok [0-9]+[[:space:]]+//; s/[[:space:]]+$//' | sort -u || true
