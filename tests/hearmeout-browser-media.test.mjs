@@ -5,7 +5,7 @@ import {HearMeOutPreparedMedia} from '../apps/hearmeout/dist/prepared-media.js';
 import {SpmtHearMeOutSuiteMediaResolver} from '../apps/hearmeout/dist/suite-action-executor.js';
 import {HearMeOutMovieProvider} from '../apps/hearmeout/dist/movie-provider.js';
 
-const id='abcdefghijk', origin='https://hmo-dj-worker.fly.dev', authorization='Bearer existing-test-worker-credential';
+const id='abcdefghijk', origin='http://127.0.0.1:3215', authorization='Bearer existing-test-worker-credential';
 
 test('browser downloads the actual video and audio bytes before cache upload; no source URL reaches the app',async()=>{
  const original=globalThis.fetch,calls=[];

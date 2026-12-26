@@ -6,8 +6,12 @@ import tls from "node:tls";
 const speechOutbound=process.env.SPMT_SPEECH_OUTBOUND_ENABLED==="1";
 const speechPolicy=speechOutbound?await import('../apps/stellar-core/dist/speech-provider.js'):undefined;
 const privateFlowOpenAi=process.env.SPMT_PRIVATE_FLOW_OPENAI_ENABLED==="1"||process.env.SPMT_STELLAR_OPENAI_ENABLED==="1";
-const hearMeOutBridge = process.env.HEARMEOUT_CONTROLLED_BRIDGE === "1" && process.env.HEARMEOUT_VOICE_BRIDGE_ORIGIN === "https://hmo-dj-worker.fly.dev";
-const hearMeOutPreparedMedia = process.env.HEARMEOUT_PREPARED_MEDIA_ENABLED === '1' && process.env.HEARMEOUT_VOICE_BRIDGE_ORIGIN === 'https://hmo-dj-worker.fly.dev';
+// Donor voice/prepared-media worker now lives on Node 2 loopback; the
+// retired hmo-dj-worker Fly origin is no longer an allowed egress.
+const hearMeOutWorkerOrigin = /^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(process.env.HEARMEOUT_VOICE_BRIDGE_ORIGIN ?? "")
+  ? process.env.HEARMEOUT_VOICE_BRIDGE_ORIGIN : null;
+const hearMeOutBridge = process.env.HEARMEOUT_CONTROLLED_BRIDGE === "1" && hearMeOutWorkerOrigin !== null;
+const hearMeOutPreparedMedia = process.env.HEARMEOUT_PREPARED_MEDIA_ENABLED === '1' && hearMeOutWorkerOrigin !== null;
 const preparedMediaUrl = hearMeOutPreparedMedia
   ? (await import('../apps/hearmeout/dist/prepared-media.js')).preparedHearMeOutUrl : () => false;
 const browserCacheUrl=hearMeOutPreparedMedia?(await import('../apps/hearmeout/dist/prepared-media.js')).hearMeOutBrowserCacheUrl:()=>false;
@@ -85,7 +89,7 @@ function assertSocketTarget(args, label) {
     if (first.path) return;
     if (mediaSocket(first.host ?? first.hostname, first.port)) return;
     if (isLiveReadHost(first.host ?? first.hostname ?? first.servername) && Number(first.port ?? 443) === 443) return;
-    if ((hearMeOutBridge || hearMeOutPreparedMedia) && String(first.host ?? first.hostname ?? first.servername) === "hmo-dj-worker.fly.dev" && Number(first.port ?? 443) === 443) return;
+    if ((hearMeOutBridge || hearMeOutPreparedMedia) && String(first.host ?? first.hostname ?? first.servername) === "127.0.0.1") return;
     if(speechPolicy?.isStellarSpeechHost(first.host??first.hostname??first.servername)&&Number(first.port??443)===443)return;
     if(privateFlowOpenAi&&String(first.host??first.hostname??first.servername)==="api.openai.com"&&Number(first.port??443)===443)return;
     if(avatarAiOutbound&&isAvatarAiHost(first.host??first.hostname??first.servername)&&Number(first.port??443)===443)return;
@@ -96,7 +100,7 @@ function assertSocketTarget(args, label) {
   const host = typeof args[1] === "string" ? args[1] : "localhost";
   if (mediaSocket(host, first)) return;
   if (isLiveReadHost(host) && Number(first ?? 443) === 443) return;
-  if ((hearMeOutBridge || hearMeOutPreparedMedia) && host === "hmo-dj-worker.fly.dev" && Number(first ?? 443) === 443) return;
+  if ((hearMeOutBridge || hearMeOutPreparedMedia) && host === "127.0.0.1") return;
   if(speechPolicy?.isStellarSpeechHost(host)&&Number(first??443)===443)return;
   if(privateFlowOpenAi&&host==="api.openai.com"&&Number(first??443)===443)return;
   if(avatarAiOutbound&&isAvatarAiHost(host)&&Number(first??443)===443)return;
@@ -110,11 +114,11 @@ function assertAllowedUrl(value, method, label) {
   if (!["http:", "https:", "ws:", "wss:"].includes(url.protocol)) return;
   if (liveReadUrl && url.origin === liveReadUrl.origin && String(method).toUpperCase() === "GET") return;
   if (String(method).toUpperCase() === 'GET' && movieProviderUrl(url)) return;
-  if (browserCacheUrl(url,'https://hmo-dj-worker.fly.dev') && (String(method).toUpperCase()==='GET'&&!/\/(audio|video|prepare)$/.test(url.pathname)||String(method).toUpperCase()==='POST'&&/\/(audio|video|prepare)$/.test(url.pathname))) return;
-  if (String(method).toUpperCase() === 'GET' && preparedMediaUrl(url, 'https://hmo-dj-worker.fly.dev')) return;
+  if (hearMeOutPreparedMedia && browserCacheUrl(url,hearMeOutWorkerOrigin) && (String(method).toUpperCase()==='GET'&&!/\/(audio|video|prepare)$/.test(url.pathname)||String(method).toUpperCase()==='POST'&&/\/(audio|video|prepare)$/.test(url.pathname))) return;
+  if (hearMeOutPreparedMedia && String(method).toUpperCase() === 'GET' && preparedMediaUrl(url, hearMeOutWorkerOrigin)) return;
   if (hearMeOutBridge && isAllowedSpotlightWorkerUrl(url, String(method).toUpperCase())) return;
-  if (hearMeOutBridge && url.origin === "https://hmo-dj-worker.fly.dev" && !url.username && !url.password && ["GET", "POST"].includes(String(method).toUpperCase()) && /^\/voice-bridge(?:\/(?:gate|audio-profile|receive-gain))?$/.test(url.pathname)) return;
-  if (hearMeOutBridge && url.origin === "https://hmo-dj-worker.fly.dev" && !url.username && !url.password && String(method).toUpperCase() === 'POST' && /^\/persona(?:\/speak)?$/.test(url.pathname)) return;
+  if (hearMeOutBridge && url.origin === hearMeOutWorkerOrigin && !url.username && !url.password && ["GET", "POST"].includes(String(method).toUpperCase()) && /^\/voice-bridge(?:\/(?:gate|audio-profile|receive-gain))?$/.test(url.pathname)) return;
+  if (hearMeOutBridge && url.origin === hearMeOutWorkerOrigin && !url.username && !url.password && String(method).toUpperCase() === 'POST' && /^\/persona(?:\/speak)?$/.test(url.pathname)) return;
   if(speechPolicy?.isStellarSpeechUrl(url,String(method).toUpperCase()))return;
   if(privateFlowOpenAi&&url.origin==="https://api.openai.com"&&url.pathname==="/v1/responses"&&String(method).toUpperCase()==="POST")return;
   if(avatarAiOutbound&&isAllowedAvatarAiUrl(url,String(method).toUpperCase()))return;
@@ -122,7 +126,7 @@ function assertAllowedUrl(value, method, label) {
 }
 
 function isAllowedSpotlightWorkerUrl(url,method){
-  if(url.origin!=="https://hmo-dj-worker.fly.dev"||url.username||url.password||url.search||url.hash)return false;
+  if(url.origin!==hearMeOutWorkerOrigin||url.username||url.password||url.search||url.hash)return false;
   if(method==="GET"&&url.pathname==="/spotlight/status")return true;
   if(method==="POST"&&(url.pathname==="/spotlight/start"||url.pathname==="/spotlight/consent"))return true;
   return method==="GET"&&url.pathname==="/spotlight/live.mp4";
