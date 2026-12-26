@@ -77,22 +77,72 @@ for (const target of targets) {
   } catch (error) {
     note(`${target.key} (${target.app}): app record read failed: ${error.message}`);
   }
+  // The first read (run 52019727920) answered with empty series for the
+  // 168h / step-300 query, so this read sweeps a small matrix of windows,
+  // steps, and one milliseconds variant per metric, and reports the point
+  // count for each: whichever combination holds data names itself, and if
+  // every combination is empty, that emptiness is itself the finding.
+  const attempts = [
+    { label: "1h step 60 (seconds)", secs: 3600, step: 60, ms: false },
+    { label: "1h step 300 (seconds)", secs: 3600, step: 300, ms: false },
+    { label: "24h step 300 (seconds)", secs: 86400, step: 300, ms: false },
+    { label: "24h step 3600 (seconds)", secs: 86400, step: 3600, ms: false },
+    { label: "168h step 3600 (seconds)", secs: 168 * 3600, step: 3600, ms: false },
+    { label: "168h step 86400 (seconds)", secs: 168 * 3600, step: 86400, ms: false },
+    { label: "24h step 300 (milliseconds)", secs: 86400, step: 300, ms: true },
+  ];
   for (const metric of ["memory-usage", "cpu-usage"]) {
-    try {
-      const data = await getJson(target.token, `/apps/${encodeURIComponent(target.app)}/metrics/${metric}?start=${start}&end=${end}&step=300`);
-      const series = collectSeries(data);
-      if (series.length === 0) {
-        note(`${target.key} ${metric}: no numeric series found; raw head: ${JSON.stringify(data).slice(0, 400)}`);
-        continue;
+    for (const attempt of attempts) {
+      const aEnd = attempt.ms ? end * 1000 : end;
+      const aStart = attempt.ms ? (end - attempt.secs) * 1000 : end - attempt.secs;
+      try {
+        const data = await getJson(target.token, `/apps/${encodeURIComponent(target.app)}/metrics/${metric}?start=${aStart}&end=${aEnd}&step=${attempt.step}`);
+        const series = collectSeries(data);
+        const total = series.reduce((n, points) => n + points.length, 0);
+        if (total === 0) {
+          note(`${target.key} ${metric} [${attempt.label}]: 0 points.`);
+          continue;
+        }
+        series.forEach((points, i) => {
+          const s = stats(points);
+          note(`${target.key} ${metric} [${attempt.label}] series ${i + 1}: ${s.count} points, peak ${s.peak}, p95 ${s.p95}, average ${s.average}, latest ${s.latest}.`);
+        });
+      } catch (error) {
+        note(`${target.key} ${metric} [${attempt.label}]: ${error.message}`);
       }
-      series.forEach((points, i) => {
-        const s = stats(points);
-        note(`${target.key} ${metric} series ${i + 1}: ${s.count} points, peak ${s.peak}, p95 ${s.p95}, average ${s.average}, latest ${s.latest}.`);
-      });
-    } catch (error) {
-      note(`${target.key} ${metric}: ${error.message}`);
     }
   }
+}
+
+// The MCP road may expose metrics under different parameters than REST;
+// list every tool whose name mentions metrics, with its field names.
+try {
+  const mcpUrl = process.env.HOSTLESS_MCP_URL ?? "https://mcp.hostless.app/mcp";
+  const mcpToken = targets.find((t) => t.token)?.token;
+  if (mcpToken) {
+    let session = null;
+    const call = async (payload) => {
+      const headers = { Authorization: mcpToken, "Content-Type": "application/json", Accept: "application/json, text/event-stream" };
+      if (session) headers["Mcp-Session-Id"] = session;
+      const response = await fetch(mcpUrl, { method: "POST", headers, body: JSON.stringify(payload) });
+      const sid = response.headers.get("mcp-session-id");
+      if (sid) session = sid;
+      const text = await response.text();
+      const line = text.split("\n").find((l) => l.startsWith("data:"));
+      return JSON.parse(line ? line.slice(5) : text);
+    };
+    await call({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "apollo-node-metrics-read", version: "1.0.0" } } });
+    await call({ jsonrpc: "2.0", method: "notifications/initialized" });
+    const listed = await call({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
+    const metricTools = (listed?.result?.tools ?? []).filter((t) => /metric/i.test(t.name));
+    if (metricTools.length === 0) note("MCP: no tools with 'metric' in the name are offered.");
+    for (const tool of metricTools) {
+      const schema = tool.inputSchema ?? {};
+      note(`MCP tool ${tool.name}: fields [${Object.keys(schema.properties ?? {}).join(", ")}]; required [${(schema.required ?? []).join(", ")}].`);
+    }
+  }
+} catch (error) {
+  note(`MCP metric-tool listing failed: ${error.message}`);
 }
 
 const body = report.join("\n");
