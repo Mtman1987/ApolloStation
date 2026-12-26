@@ -50,7 +50,18 @@ test("signed-in users can verify and link Twitch and Discord through the existin
     const tenantId = session.tenantIds[0];
 
     for (const provider of ["twitch", "discord"]) {
-      const start = await fetch(`${browserBase}/v1/identity/providers/${provider}/start?tenantId=${encodeURIComponent(tenantId)}`, { headers: { cookie: sessionCookie }, redirect: "manual" });
+      // The shell host in this fixture is not the canonical OAuth host, so the
+      // proxied start first re-anchors to the canonical host: the pending-link
+      // cookie is host-only and the shared callback is anchored there, so a
+      // start on any other host would arrive at the callback cookieless.
+      const proxiedStart = await fetch(`${browserBase}/v1/identity/providers/${provider}/start?tenantId=${encodeURIComponent(tenantId)}`, { headers: { cookie: sessionCookie }, redirect: "manual" });
+      assert.equal(proxiedStart.status, 302);
+      const canonicalStart = new URL(proxiedStart.headers.get("location"));
+      assert.equal(canonicalStart.origin, "https://spmt.test");
+      assert.equal(canonicalStart.pathname, `/v1/identity/providers/${provider}/start`);
+      assert.equal(canonicalStart.searchParams.get("tenantId"), tenantId);
+      assert.equal(proxiedStart.headers.get("set-cookie"), null);
+      const start = await fetch(`${base}/v1/identity/providers/${provider}/start?tenantId=${encodeURIComponent(tenantId)}`, { headers: { cookie: sessionCookie }, redirect: "manual" });
       assert.equal(start.status, 302);
       const authorization = new URL(start.headers.get("location"));
       assert.equal(authorization.hostname, provider === "twitch" ? "id.twitch.tv" : "discord.com");
@@ -236,6 +247,85 @@ test("signed-out provider recovery verifies the entered username, sets a passwor
     );
   } finally {
     if (web) await web.close();
+    await service.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+
+test("an OAuth callback with no flow cookie lands on the Account page link error, not first-time setup", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "spmt-provider-link-orphan-"));
+  const providerFetch = async () => { throw new Error("provider must not be called for a cookieless callback"); };
+  const service = createSpmtService({ runtimeMode: "sandbox",
+    databasePath: join(directory, "spmt.sqlite"),
+    webhookKey: Buffer.alloc(32, 9),
+    host: "127.0.0.1",
+    port: 0,
+    publicBaseUrl: "https://spmt.test",
+    fetchImpl: providerFetch,
+    providerOAuthClients: {
+      twitch: { clientId: "twitch-client", clientSecret: "twitch-secret" },
+      discord: { clientId: "discord-client", clientSecret: "discord-secret" },
+    },
+  });
+  try {
+    await service.listen();
+    const address = service.server.address();
+    assert.ok(address && typeof address !== "string");
+    const base = `http://127.0.0.1:${address.port}`;
+    const callback = await fetch(`${base}/v1/onboarding/twitch/callback?state=orphaned-state&code=orphaned-code`, { redirect: "manual" });
+    assert.equal(callback.status, 302);
+    const location = new URL(callback.headers.get("location"));
+    assert.equal(location.origin, "https://spmt.test");
+    assert.equal(location.pathname, "/");
+    assert.equal(location.searchParams.get("view"), "account");
+    assert.equal(location.searchParams.get("providerLinkError"), "That account-link request expired. Start again from Account.");
+    assert.equal(location.searchParams.get("setupError"), null);
+  } finally {
+    await service.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("the provider-link start re-anchors to the canonical host when the browser host differs", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "spmt-provider-link-anchor-"));
+  const providerFetch = async () => { throw new Error("provider must not be called before the canonical start"); };
+  const service = createSpmtService({ runtimeMode: "sandbox",
+    databasePath: join(directory, "spmt.sqlite"),
+    webhookKey: Buffer.alloc(32, 9),
+    host: "127.0.0.1",
+    port: 0,
+    publicBaseUrl: "https://spmt.test",
+    fetchImpl: providerFetch,
+    providerOAuthClients: {
+      twitch: { clientId: "twitch-client", clientSecret: "twitch-secret" },
+      discord: { clientId: "discord-client", clientSecret: "discord-secret" },
+    },
+  });
+  try {
+    await service.listen();
+    const address = service.server.address();
+    assert.ok(address && typeof address !== "string");
+    const base = `http://127.0.0.1:${address.port}`;
+    await fetch(`${base}/v1/auth/register`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ displayName: "Captain", username: "captain", password: "correct horse battery staple" }) });
+    const login = await fetch(`${base}/v1/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: "captain", password: "correct horse battery staple" }) });
+    const sessionCookie = cookiePair(login.headers.get("set-cookie"));
+    const session = await (await fetch(`${base}/v1/session`, { headers: { cookie: sessionCookie } })).json();
+    const tenantId = session.tenantIds[0];
+
+    const anchored = await fetch(`${base}/v1/identity/providers/twitch/start?tenantId=${encodeURIComponent(tenantId)}`, { headers: { cookie: sessionCookie, "x-spmt-browser-host": "spacemountain.live" }, redirect: "manual" });
+    assert.equal(anchored.status, 302);
+    const anchoredLocation = new URL(anchored.headers.get("location"));
+    assert.equal(anchoredLocation.origin, "https://spmt.test");
+    assert.equal(anchoredLocation.pathname, "/v1/identity/providers/twitch/start");
+    assert.equal(anchoredLocation.searchParams.get("tenantId"), tenantId);
+    assert.equal(anchored.headers.get("set-cookie"), null);
+
+    const canonical = await fetch(`${base}/v1/identity/providers/twitch/start?tenantId=${encodeURIComponent(tenantId)}`, { headers: { cookie: sessionCookie, "x-spmt-browser-host": "spmt.test" }, redirect: "manual" });
+    assert.equal(canonical.status, 302);
+    assert.equal(new URL(canonical.headers.get("location")).hostname, "id.twitch.tv");
+    assert.match(cookiePair(canonical.headers.get("set-cookie")), /^spmt_provider_link=/);
+  } finally {
     await service.close();
     rmSync(directory, { recursive: true, force: true });
   }

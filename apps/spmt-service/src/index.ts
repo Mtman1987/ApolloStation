@@ -454,6 +454,21 @@ export function createSpmtService(options: SpmtServiceOptions) {
         const requestedTenantId = url.searchParams.get("tenantId") ?? principal.tenantIds[0];
         if (!requestedTenantId) return json(response, 400, { error: "tenant_required" });
         auth.authorize(token, "identity:write", requestedTenantId);
+        // The pending-link cookie is host-only and the shared OAuth callback is
+        // anchored to publicBaseUrl, so a start served on any other browser host
+        // (a Node 2 shell host, spacemountain.live) must re-anchor to the
+        // canonical host first, exactly like the linked-provider recovery
+        // start below. Without this hop the cookie is set on the wrong host,
+        // the callback arrives cookieless, and the owner is misreported as a
+        // failed new-user setup.
+        const browserHost = header(request, "x-spmt-browser-host");
+        const canonicalHost = new URL(publicBaseUrl).host;
+        if (browserHost && browserHost.toLowerCase() !== canonicalHost.toLowerCase()) {
+          const canonicalStart = new URL(`/v1/identity/providers/${provider}/start`, publicBaseUrl);
+          canonicalStart.searchParams.set("tenantId", requestedTenantId);
+          response.writeHead(302, { location: canonicalStart.toString(), "cache-control": "no-store" });
+          return response.end();
+        }
         const state = randomBytes(24).toString("base64url");
         const pending = encodeProviderLinkCookie({ schemaVersion: 1, provider, tenantId: requestedTenantId, userId: principal.actorId, state });
         const redirectUri = `${publicBaseUrl}/v1/onboarding/twitch/callback`;
@@ -556,6 +571,14 @@ export function createSpmtService(options: SpmtServiceOptions) {
             return redirectProviderLinkError(response, publicBaseUrl, error instanceof Error ? error.message : "Account linking failed");
           }
         }
+        // The setup-ticket cookie is set by the onboarding start on this same
+        // origin, so a callback that arrives without it never came through
+        // that start in this browser. The only road that can arrive here
+        // cookieless is the signed-in account-link road (its host-only cookie
+        // was set on another host, or it aged out), and that road's error
+        // belongs on the Account page. Falling through to the ticket branch
+        // misreports a signed-in owner as a failed new-user setup.
+        if (!cookie(request, "spmt_setup_ticket")) return redirectProviderLinkError(response, publicBaseUrl, "That account-link request expired. Start again from Account.");
         const ticket = cookie(request, "spmt_setup_ticket");
         const state = url.searchParams.get("state") ?? "";
         const code = url.searchParams.get("code") ?? "";
