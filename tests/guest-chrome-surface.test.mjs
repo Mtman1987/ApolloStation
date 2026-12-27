@@ -137,8 +137,9 @@ test("Slice 8 (one footer): product pages render no workspace footer of their ow
   // shared renderer, so no product app renders a footer of its own in any mode.
   assert.doesNotMatch(source, /spmt-overlay-footer/);
   assert.doesNotMatch(source, /data-spmt-workspace-menu/);
-  // The personal overlay itself stays: it renders from workspace state and is
-  // controlled from the shell's universal workspace bar.
-  assert.match(source, /data-spmt-personal-overlay/);
+  // Slice 14 (MT ruling, later 2026-12-27): the personal overlay is SHELVED —
+  // default off and completely inert — so product pages render no overlay
+  // iframe either. The simulation-rooms event road stays.
+  assert.doesNotMatch(source, /data-spmt-personal-overlay/);
   assert.match(source, /spmt:open-simulation-rooms/);
 });
