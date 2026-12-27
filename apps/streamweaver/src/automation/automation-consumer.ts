@@ -10,6 +10,7 @@ import {
   runWithAutomationContext,
   type AutomationTwitchChannelRequest,
   type AutomationTwitchModerationRequest,
+  type AutomationTwitchShoutoutRequest,
 } from "./automation-host.js";
 import { bindAutomationVariablesStore } from "./automation-variables-store.js";
 import { SubActionType, TriggerType } from "./types.js";
@@ -35,6 +36,9 @@ export interface StreamWeaverAutomationConsumerOptions {
   ) => Promise<boolean>;
   twitchChannel?: (
     request: AutomationTwitchChannelRequest,
+  ) => Promise<boolean>;
+  twitchShoutout?: (
+    request: AutomationTwitchShoutoutRequest,
   ) => Promise<boolean>;
   discordSend?: (channelId: string, message: string) => Promise<void>;
   botName?: (tenantId: string) => string | undefined;
@@ -90,6 +94,9 @@ export class StreamWeaverAutomationConsumer {
         : {}),
       ...(options.twitchChannel
         ? { twitchChannel: options.twitchChannel }
+        : {}),
+      ...(options.twitchShoutout
+        ? { twitchShoutout: options.twitchShoutout }
         : {}),
       ...(options.discordSend ? { discordSend: options.discordSend } : {}),
       ...(options.botName ? { botName: options.botName } : {}),

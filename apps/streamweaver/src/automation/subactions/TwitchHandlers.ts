@@ -6,7 +6,7 @@
 import { SubAction } from '../types.js';
 import { ExecutionContext } from '../SubActionExecutor.js';
 import { SubActionHandlerResult } from './SubActionHandlers.js';
-import { banUser, getBroadcastUser, sendChatMessage, setTwitchChannelGame, setTwitchChannelTitle, timeoutUser, unbanUser } from '../automation-host.js';
+import { banUser, getBroadcastUser, sendChatMessage, sendTwitchShoutout, setTwitchChannelGame, setTwitchChannelTitle, timeoutUser, unbanUser } from '../automation-host.js';
 import {
   addUserToGroup,
   removeUserFromGroup,
@@ -14,7 +14,7 @@ import {
 } from '../automation-variables-store.js';
 
 // No Apollo host ever injects a Twitch service (setTwitchService has no
-// caller). Send message, timeout/ban/unban, set title/game, and user groups
+// caller). Send message, timeout/ban/unban, set title/game, shoutout, and user groups
 // have real host roads (SPMT provider grants); the handlers below do not,
 // so they must fail plainly instead of reporting success for a raid, poll,
 // or reward update that never happened, and get-user-info must not invent
@@ -336,9 +336,11 @@ export class TwitchHandlers {
     try {
       console.log(`[Twitch] Send shoutout to: ${userName}`);
       
-      if (!this.twitchService) return notConnected('send shoutout');
       if (this.twitchService) {
         await this.twitchService.sendShoutout(userName);
+      } else {
+        const ok = await sendTwitchShoutout(userName, context.tenantId);
+        if (!ok) throw new Error('shoutout was rejected or Twitch shoutout access is not connected');
       }
       
       return { success: true };

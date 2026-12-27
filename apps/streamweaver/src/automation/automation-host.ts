@@ -57,6 +57,12 @@ export interface AutomationTwitchModerationRequest {
   tenantId: string;
 }
 
+export interface AutomationTwitchShoutoutRequest {
+  /** The Twitch login to shout out (a leading @ is stripped by the host). */
+  userName: string;
+  tenantId: string;
+}
+
 export interface AutomationTwitchChannelRequest {
   operation: "set-title" | "set-game";
   /** The new stream title, or the game/category name to search for. */
@@ -92,6 +98,12 @@ export interface AutomationHostServices {
    * adapter's setTitle/setGame already use). */
   twitchChannel?: (
     request: AutomationTwitchChannelRequest,
+  ) => Promise<boolean>;
+  /** Sends a Twitch shoutout through the tenant's SPMT provider grant
+   * (shoutouts:manage, the same grant the Twitch command adapter's
+   * sendShoutout already uses). */
+  twitchShoutout?: (
+    request: AutomationTwitchShoutoutRequest,
   ) => Promise<boolean>;
   /** Sends a Discord message through the connected Discord service. */
   discordSend?: (channelId: string, message: string) => Promise<void>;
@@ -315,6 +327,17 @@ export async function setTwitchChannelGame(
   return services.twitchChannel({
     operation: "set-game",
     value: game,
+    tenantId: requireTenant(tenantId),
+  });
+}
+
+export async function sendTwitchShoutout(
+  userName: string,
+  tenantId?: string,
+): Promise<boolean> {
+  if (!services.twitchShoutout) return false;
+  return services.twitchShoutout({
+    userName,
     tenantId: requireTenant(tenantId),
   });
 }
