@@ -75,7 +75,7 @@ export function createDshCardPackRenderRoute(options: { databasePath: string; me
     ...(process.env.DSH_MEDIA_SOURCE_ORIGINS || "").split(",").map((origin) => origin.trim()).filter(Boolean),
   ])];
   const worker = new DshCardPackRenderWorker(store, new DshNebulaFfmpegRenderer(new DshMediaSource(sourceOrigins)));
-  const route = new DshCardPackRenderRoute({ store, media: options.media, serviceCredential: options.serviceCredential, publicOrigin: options.publicOrigin, kick: () => worker.runOnce() });
+  const route = new DshCardPackRenderRoute({ store, media: options.media, ...(options.serviceCredential ? { serviceCredential: options.serviceCredential } : {}), publicOrigin: options.publicOrigin, kick: () => worker.runOnce() });
   return { route, close: () => store.close() };
 }
 

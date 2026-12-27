@@ -54,7 +54,7 @@ export interface DiscordStreamHubWebServerOptionsV1 {
 
 export function createDiscordStreamHubWebServer(options: DiscordStreamHubWebServerOptionsV1) {
   const media=options.databasePath?new SqliteDshMediaStore(options.databasePath):undefined;
-  const cardPackRender=options.databasePath&&media?createDshCardPackRenderRoute({databasePath:options.databasePath,media,serviceCredential:options.serviceCredential,publicOrigin:options.publicOrigin??"https://apollo-node-1.hostless.app"}):undefined;
+  const cardPackRender=options.databasePath&&media?createDshCardPackRenderRoute({databasePath:options.databasePath,media,...(options.serviceCredential?{serviceCredential:options.serviceCredential}:{}),publicOrigin:options.publicOrigin??"https://apollo-node-1.hostless.app"}):undefined;
   const nebulaOrigin=String(process.env.NEBULA_ARCADE_PUBLIC_ORIGIN??"").trim();
   const gameplayStore=options.databasePath&&nebulaOrigin?new SqliteDshNebulaGameplayStore(options.databasePath):undefined;
   const gameplayAdapter=gameplayStore&&nebulaOrigin?new DshNebulaGameplayHttpAdapter(gameplayStore,new URL("/assets/nebula-arcade/games-showcase.gif?v=3",nebulaOrigin).toString()):undefined;
