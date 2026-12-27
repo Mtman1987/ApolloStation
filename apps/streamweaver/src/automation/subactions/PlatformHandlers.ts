@@ -7,6 +7,19 @@ import { ExecutionContext } from '../SubActionExecutor.js';
 import { SubActionHandlerResult } from './SubActionHandlers.js';
 import { sendDiscordMessage } from '../automation-host.js';
 
+
+// The platform service setters below are never called by the Apollo host
+// (only Discord send-message has a real host road, via sendDiscordMessage),
+// so these handlers used to log and report success for actions that never
+// happened -- a ban, role change, or DM the streamer believed went through.
+// Fail plainly instead until a real service is bound.
+function notConnected(platform: string, action: string): SubActionHandlerResult {
+  return {
+    success: false,
+    error: `${platform} ${action} is not connected in Apollo yet, so nothing was done.`,
+  };
+}
+
 /**
  * Discord Handlers
  */
@@ -53,6 +66,12 @@ export class DiscordHandlers {
     try {
       console.log(`[Discord] Send DM to user ${userId}: ${message}`);
       
+      if (!this.discordService?.sendDirectMessage) {
+      
+        return notConnected('Discord', 'send DM');
+      
+      }
+      
       if (this.discordService) {
         await this.discordService.sendDirectMessage(userId, message);
       }
@@ -70,6 +89,12 @@ export class DiscordHandlers {
     
     try {
       console.log(`[Discord] Add role ${roleId} to user ${userId} in guild ${guildId}`);
+      
+      if (!this.discordService?.addRole) {
+      
+        return notConnected('Discord', 'add role');
+      
+      }
       
       if (this.discordService) {
         await this.discordService.addRole(guildId, userId, roleId);
@@ -89,6 +114,12 @@ export class DiscordHandlers {
     try {
       console.log(`[Discord] Remove role ${roleId} from user ${userId} in guild ${guildId}`);
       
+      if (!this.discordService?.removeRole) {
+      
+        return notConnected('Discord', 'remove role');
+      
+      }
+      
       if (this.discordService) {
         await this.discordService.removeRole(guildId, userId, roleId);
       }
@@ -107,6 +138,12 @@ export class DiscordHandlers {
     try {
       console.log(`[Discord] Create channel ${channelName} in guild ${guildId}`);
       
+      if (!this.discordService?.createChannel) {
+      
+        return notConnected('Discord', 'create channel');
+      
+      }
+      
       if (this.discordService) {
         await this.discordService.createChannel(guildId, channelName, channelType);
       }
@@ -122,6 +159,12 @@ export class DiscordHandlers {
     
     try {
       console.log(`[Discord] Delete channel ${channelId}`);
+      
+      if (!this.discordService?.deleteChannel) {
+      
+        return notConnected('Discord', 'delete channel');
+      
+      }
       
       if (this.discordService) {
         await this.discordService.deleteChannel(channelId);
@@ -141,6 +184,12 @@ export class DiscordHandlers {
     try {
       console.log(`[Discord] React to message ${messageId} with ${emoji}`);
       
+      if (!this.discordService?.addReaction) {
+      
+        return notConnected('Discord', 'add reaction');
+      
+      }
+      
       if (this.discordService) {
         await this.discordService.addReaction(channelId, messageId, emoji);
       }
@@ -158,6 +207,12 @@ export class DiscordHandlers {
     
     try {
       console.log(`[Discord] Update presence: ${status} - ${activityType} ${activity}`);
+      
+      if (!this.discordService?.updatePresence) {
+      
+        return notConnected('Discord', 'update presence');
+      
+      }
       
       if (this.discordService) {
         await this.discordService.updatePresence({
@@ -192,6 +247,12 @@ export class YouTubeHandlers {
     try {
       console.log(`[YouTube] Send message: ${message}`);
       
+      if (!this.youtubeService?.sendChatMessage) {
+      
+        return notConnected('YouTube', 'send chat message');
+      
+      }
+      
       if (this.youtubeService) {
         await this.youtubeService.sendChatMessage(message);
       }
@@ -207,6 +268,12 @@ export class YouTubeHandlers {
     
     try {
       console.log(`[YouTube] Delete message: ${messageId}`);
+      
+      if (!this.youtubeService?.deleteChatMessage) {
+      
+        return notConnected('YouTube', 'delete chat message');
+      
+      }
       
       if (this.youtubeService) {
         await this.youtubeService.deleteChatMessage(messageId);
@@ -225,6 +292,12 @@ export class YouTubeHandlers {
     try {
       console.log(`[YouTube] Timeout user ${userId} for ${duration}s`);
       
+      if (!this.youtubeService?.timeoutUser) {
+      
+        return notConnected('YouTube', 'timeout user');
+      
+      }
+      
       if (this.youtubeService) {
         await this.youtubeService.timeoutUser(userId, duration);
       }
@@ -240,6 +313,12 @@ export class YouTubeHandlers {
     
     try {
       console.log(`[YouTube] Ban user: ${userId}`);
+      
+      if (!this.youtubeService?.banUser) {
+      
+        return notConnected('YouTube', 'ban user');
+      
+      }
       
       if (this.youtubeService) {
         await this.youtubeService.banUser(userId);
@@ -257,6 +336,12 @@ export class YouTubeHandlers {
     try {
       console.log(`[YouTube] Unban user: ${userId}`);
       
+      if (!this.youtubeService?.unbanUser) {
+      
+        return notConnected('YouTube', 'unban user');
+      
+      }
+      
       if (this.youtubeService) {
         await this.youtubeService.unbanUser(userId);
       }
@@ -272,6 +357,12 @@ export class YouTubeHandlers {
     
     try {
       console.log(`[YouTube] Mod user: ${userId}`);
+      
+      if (!this.youtubeService?.modUser) {
+      
+        return notConnected('YouTube', 'mod user');
+      
+      }
       
       if (this.youtubeService) {
         await this.youtubeService.modUser(userId);
@@ -289,6 +380,12 @@ export class YouTubeHandlers {
     try {
       console.log(`[YouTube] Unmod user: ${userId}`);
       
+      if (!this.youtubeService?.unmodUser) {
+      
+        return notConnected('YouTube', 'unmod user');
+      
+      }
+      
       if (this.youtubeService) {
         await this.youtubeService.unmodUser(userId);
       }
@@ -305,6 +402,12 @@ export class YouTubeHandlers {
     try {
       console.log(`[YouTube] Set broadcast title: ${title}`);
       
+      if (!this.youtubeService?.setBroadcastTitle) {
+      
+        return notConnected('YouTube', 'set broadcast title');
+      
+      }
+      
       if (this.youtubeService) {
         await this.youtubeService.setBroadcastTitle(title);
       }
@@ -320,6 +423,12 @@ export class YouTubeHandlers {
     
     try {
       console.log(`[YouTube] Set broadcast description: ${description}`);
+      
+      if (!this.youtubeService?.setBroadcastDescription) {
+      
+        return notConnected('YouTube', 'set broadcast description');
+      
+      }
       
       if (this.youtubeService) {
         await this.youtubeService.setBroadcastDescription(description);
@@ -338,6 +447,12 @@ export class YouTubeHandlers {
       console.log(`[YouTube] Get viewer count`);
       
       let viewerCount = 0;
+      
+      if (!this.youtubeService?.getViewerCount) {
+      
+        return notConnected('YouTube', 'get viewer count');
+      
+      }
       
       if (this.youtubeService) {
         viewerCount = await this.youtubeService.getViewerCount();
@@ -360,6 +475,12 @@ export class YouTubeHandlers {
       console.log(`[YouTube] Get stream info`);
       
       let streamInfo: any = {};
+      
+      if (!this.youtubeService?.getStreamInfo) {
+      
+        return notConnected('YouTube', 'get stream info');
+      
+      }
       
       if (this.youtubeService) {
         streamInfo = await this.youtubeService.getStreamInfo();
@@ -397,6 +518,12 @@ export class KickHandlers {
     try {
       console.log(`[Kick] Send message: ${message}`);
       
+      if (!this.kickService?.sendMessage) {
+      
+        return notConnected('Kick', 'send message');
+      
+      }
+      
       if (this.kickService) {
         await this.kickService.sendMessage(message);
       }
@@ -414,6 +541,12 @@ export class KickHandlers {
     try {
       console.log(`[Kick] Timeout user ${userName} for ${duration}s`);
       
+      if (!this.kickService?.timeoutUser) {
+      
+        return notConnected('Kick', 'timeout user');
+      
+      }
+      
       if (this.kickService) {
         await this.kickService.timeoutUser(userName, duration);
       }
@@ -429,6 +562,12 @@ export class KickHandlers {
     
     try {
       console.log(`[Kick] Ban user: ${userName}`);
+      
+      if (!this.kickService?.banUser) {
+      
+        return notConnected('Kick', 'ban user');
+      
+      }
       
       if (this.kickService) {
         await this.kickService.banUser(userName);
