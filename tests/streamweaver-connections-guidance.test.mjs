@@ -22,6 +22,46 @@ test('Connections guides broadcaster and personal bot separately without prescri
   assert.doesNotMatch(html, /<strong>mtman1987<\/strong>|<strong>spacemountainlive<\/strong>/);
 });
 
+test('Connections reads the Account provider links instead of asking to link again', () => {
+  const js = streamWeaverBrowserJs();
+  const start = js.indexOf('function drawIntegrations()');
+  const end = js.indexOf('function drawEconomy()', start);
+  assert.ok(start >= 0 && end > start);
+  let html;
+  vm.runInNewContext(js.slice(start, end) + ';drawIntegrations();', {
+    owner: () => true,
+    control: { tenantId: 'owner-workspace', connections: [], twitch: { broadcasterId: '' },
+      providerLinks: [
+        { provider: 'twitch', providerUserId: '111', displayName: 'CaptainLive', revokedAt: null },
+        { provider: 'discord', providerUserId: '222', displayName: 'CaptainDiscord', revokedAt: null },
+      ] },
+    setPage: (id, value) => { assert.equal(id, 'integrations'); html = value; },
+    field: () => '', button: () => '', esc: String, encodeURIComponent,
+  });
+  assert.match(html, /Twitch already linked/);
+  assert.match(html, /same linked accounts as your Apollo Account page/);
+  assert.match(html, /CaptainLive/);
+  assert.match(html, /Discord is already linked as/);
+  assert.match(html, /CaptainDiscord/);
+  assert.match(html, /command broadcaster/);
+  assert.doesNotMatch(html, /First link the Twitch account/);
+  assert.doesNotMatch(html, /Sign in with Twitch &amp; link broadcaster/);
+});
+
+test('Unlinked Connections link starts return to StreamWeaver', () => {
+  const js = streamWeaverBrowserJs();
+  const start = js.indexOf('function drawIntegrations()');
+  const end = js.indexOf('function drawEconomy()', start);
+  let html;
+  vm.runInNewContext(js.slice(start, end) + ';drawIntegrations();', {
+    owner: () => true,
+    control: { tenantId: 'owner-workspace', providerLinks: [], connections: [] },
+    setPage: (id, value) => { html = value; },
+    field: () => '', button: () => '', esc: String, encodeURIComponent,
+  });
+  assert.match(html, /returnTo=streamweaver/);
+});
+
 test('Connections status loads immediately after drawing the controls', async () => {
   const js = streamWeaverBrowserJs();
   const start = js.indexOf('async function refresh()');
