@@ -65,6 +65,13 @@ export interface AutomationHostServices {
     tenantId: string,
     actionId: string,
   ) => { subActions?: SubAction[] } | undefined;
+  /** Enables, disables, or toggles a saved action for the donor's Set
+   * Action State sub-action; false when the action does not exist. */
+  setActionState?: (
+    tenantId: string,
+    actionId: string,
+    state: "enable" | "disable" | "toggle",
+  ) => boolean;
   /** Lists a tenant's automation commands for the donor's command-list helper. */
   commandsList?: (
     tenantId: string,
@@ -328,6 +335,18 @@ export async function getActionById(
   tenantId?: string,
 ): Promise<{ subActions?: SubAction[] } | undefined> {
   return services.actionById?.(requireTenant(tenantId), actionId);
+}
+
+/** The donor's Set Action State sub-action: flips a saved action's enabled
+ * flag in the tenant's engine. Returns false when no host is bound or the
+ * action does not exist, so the handler can fail plainly instead of
+ * reporting a state change that never happened. */
+export function setAutomationActionState(
+  actionId: string,
+  state: "enable" | "disable" | "toggle",
+  tenantId?: string,
+): boolean {
+  return services.setActionState?.(requireTenant(tenantId), actionId, state) ?? false;
 }
 
 /* ------------------------------------------------------------------ */
