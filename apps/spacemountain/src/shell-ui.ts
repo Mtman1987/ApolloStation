@@ -349,6 +349,9 @@ export class SpaceMountainShellUi {
   }
 
   private syncSurfacePageState() {
+    const manifest = this.surfaceManifest;
+    const surfacePage = manifest?.pages.find((page) => page.id === this.activeSurfacePage);
+    if (manifest && surfacePage && typeof document !== "undefined") { const app = this.snapshot.apps.find((item) => item.appId === manifest.appId); document.title = `${surfacePage.label} \u00b7 ${app?.name ?? manifest.appId} \u00b7 SpaceMountain`; }
     this.options.root.querySelectorAll<HTMLButtonElement>("[data-spmt-surface-page]").forEach((button) => {
       const active = button.dataset.spmtSurfacePage === this.activeSurfacePage;
       button.classList.toggle("active", active);
