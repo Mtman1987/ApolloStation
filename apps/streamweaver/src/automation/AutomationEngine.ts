@@ -1,7 +1,8 @@
 import { CommandManager } from './CommandManager.js';
 import { ActionManager } from './ActionManager.js';
 import { SubActionExecutor, ExecutionContext } from './SubActionExecutor.js';
-import { Action, Command, TriggerType, SubActionType } from './types.js';
+import { Action, Command, GrantType, TriggerType, SubActionType } from './types.js';
+import { normalizeGroupUser, userInGroup } from './automation-variables-store.js';
 
 export interface AutomationEvent {
   type: 'command' | 'chat' | 'follow' | 'cheer' | 'subscribe' | 'raid' | 'channelPointReward';
@@ -45,6 +46,16 @@ export class AutomationEngine {
     }
 
     console.log(`[AutomationEngine] Found command: ${command.name} (ID: ${command.id})`);
+
+    // Donor grant rules: a SPECIFIC_USERS_GROUPS command runs only for its
+    // permitted users or members of its permitted groups (the groups the
+    // Twitch group sub-actions maintain). EVERYONE commands, the default,
+    // are unchanged. A specific command with nobody listed runs for nobody
+    // rather than silently becoming public.
+    if (!(await this.isCommandPermitted(command, event))) {
+      console.log(`[AutomationEngine] User ${event.user || '(none)'} is not permitted to run command ${command.name}`);
+      return;
+    }
 
     // Check cooldowns
     if (!this.checkCooldowns(command, event.user || '')) {
@@ -157,6 +168,18 @@ export class AutomationEngine {
         break;
       }
     }
+  }
+
+  private async isCommandPermitted(command: Command, event: AutomationEvent): Promise<boolean> {
+    if (command.grantType !== GrantType.SPECIFIC_USERS_GROUPS) return true;
+    const user = normalizeGroupUser(event.user || '');
+    if (!user) return false;
+    const permittedUsers = (command.permittedUsers ?? []).map((name) => normalizeGroupUser(String(name)));
+    if (permittedUsers.includes(user)) return true;
+    for (const group of command.permittedGroups ?? []) {
+      if (await userInGroup(user, String(group), event.tenantId)) return true;
+    }
+    return false;
   }
 
   private checkCooldowns(command: Command, user: string): boolean {
