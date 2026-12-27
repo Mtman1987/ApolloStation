@@ -6,7 +6,7 @@
 import { SubAction } from '../types.js';
 import { ExecutionContext } from '../SubActionExecutor.js';
 import { SubActionHandlerResult } from './SubActionHandlers.js';
-import { banUser, createTwitchMarker, getBroadcastUser, runTwitchCommercial, sendChatMessage, sendTwitchShoutout, setTwitchChannelGame, setTwitchChannelTitle, timeoutUser, unbanUser, updateTwitchReward } from '../automation-host.js';
+import { banUser, createTwitchMarker, getBroadcastUser, getTwitchUserInfo, runTwitchCommercial, sendChatMessage, sendTwitchShoutout, setTwitchChannelGame, setTwitchChannelTitle, timeoutUser, unbanUser, updateTwitchReward } from '../automation-host.js';
 import {
   addUserToGroup,
   removeUserFromGroup,
@@ -15,10 +15,11 @@ import {
 
 // No Apollo host ever injects a Twitch service (setTwitchService has no
 // caller). Send message, timeout/ban/unban, set title/game, shoutout,
-// channel-point reward update/pause, run commercial, create marker, and user groups have real host roads
+// channel-point reward update/pause, run commercial, create marker,
+// get user info, and user groups have real host roads
 // (SPMT provider grants); the handlers below do not, so they must fail
 // plainly instead of reporting success for a raid or poll that never
-// happened, and get-user-info must not invent empty variables.
+// happened.
 function notConnected(action: string): SubActionHandlerResult {
   return {
     success: false,
@@ -279,13 +280,18 @@ export class TwitchHandlers {
       };
     }
     
-    if (!this.twitchService) return notConnected('get user info');
-
     try {
-      let userInfo: any = {};
+      let userInfo: any;
       
       if (this.twitchService) {
         userInfo = await this.twitchService.getUserInfo(userName);
+      } else {
+        userInfo = await getTwitchUserInfo(userName, context.tenantId);
+        // Unbound, rejected, or no such user: fail plainly instead of
+        // inventing empty variables for a lookup that never happened.
+        if (!userInfo) {
+          return { success: false, error: 'user info was rejected or Twitch user access is not connected' };
+        }
       }
 
       const createdAt = userInfo.created_at || userInfo.createdAt || userInfo.targetCreatedAt;

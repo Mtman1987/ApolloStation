@@ -14,6 +14,8 @@ import {
   type AutomationTwitchModerationRequest,
   type AutomationTwitchRewardRequest,
   type AutomationTwitchShoutoutRequest,
+  type AutomationTwitchUserInfo,
+  type AutomationTwitchUserInfoRequest,
 } from "./automation-host.js";
 import { bindAutomationVariablesStore } from "./automation-variables-store.js";
 import { SubActionType, TriggerType } from "./types.js";
@@ -52,6 +54,9 @@ export interface StreamWeaverAutomationConsumerOptions {
   twitchMarker?: (
     request: AutomationTwitchMarkerRequest,
   ) => Promise<boolean>;
+  twitchUserInfo?: (
+    request: AutomationTwitchUserInfoRequest,
+  ) => Promise<AutomationTwitchUserInfo | undefined>;
   discordSend?: (channelId: string, message: string) => Promise<void>;
   botName?: (tenantId: string) => string | undefined;
   broadcastUser?: (tenantId: string) => string | undefined;
@@ -118,6 +123,9 @@ export class StreamWeaverAutomationConsumer {
         : {}),
       ...(options.twitchMarker
         ? { twitchMarker: options.twitchMarker }
+        : {}),
+      ...(options.twitchUserInfo
+        ? { twitchUserInfo: options.twitchUserInfo }
         : {}),
       ...(options.discordSend ? { discordSend: options.discordSend } : {}),
       ...(options.botName ? { botName: options.botName } : {}),

@@ -83,6 +83,25 @@ export interface AutomationTwitchMarkerRequest {
   tenantId: string;
 }
 
+export interface AutomationTwitchUserInfoRequest {
+  /** The Twitch login to look up (a leading @ is stripped by the host). */
+  userName: string;
+  tenantId: string;
+}
+
+/** Helix user fields the donor get-user-info variables are built from.
+ * Email is deliberately absent: users:read carries no scope for it. */
+export interface AutomationTwitchUserInfo {
+  id: string;
+  login: string;
+  display_name?: string;
+  type?: string;
+  broadcaster_type?: string;
+  description?: string;
+  profile_image_url?: string;
+  created_at?: string;
+}
+
 export interface AutomationTwitchChannelRequest {
   operation: "set-title" | "set-game";
   /** The new stream title, or the game/category name to search for. */
@@ -144,6 +163,12 @@ export interface AutomationHostServices {
   twitchMarker?: (
     request: AutomationTwitchMarkerRequest,
   ) => Promise<boolean>;
+  /** Looks up a Twitch user through the tenant's SPMT provider grant
+   * (users:read, already registered with no scopes; Helix GET /users
+   * needs no user scope). Undefined when unbound or not found. */
+  twitchUserInfo?: (
+    request: AutomationTwitchUserInfoRequest,
+  ) => Promise<AutomationTwitchUserInfo | undefined>;
   /** Sends a Discord message through the connected Discord service. */
   discordSend?: (channelId: string, message: string) => Promise<void>;
   /** The tenant's configured bot name, for `{{BOT_NAME}}` command triggers. */
@@ -412,6 +437,17 @@ export async function createTwitchMarker(
   if (!services.twitchMarker) return false;
   return services.twitchMarker({
     description,
+    tenantId: requireTenant(tenantId),
+  });
+}
+
+export async function getTwitchUserInfo(
+  userName: string,
+  tenantId?: string,
+): Promise<AutomationTwitchUserInfo | undefined> {
+  if (!services.twitchUserInfo) return undefined;
+  return services.twitchUserInfo({
+    userName,
     tenantId: requireTenant(tenantId),
   });
 }
