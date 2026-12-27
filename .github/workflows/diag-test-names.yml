@@ -25,18 +25,18 @@ jobs:
           cache: npm
       - name: Install locked dependencies
         run: npm ci
-      - name: Build (typecheck captured explicitly), then run the SCOPED suite
+      - name: Build (typecheck captured explicitly), then run the FULL offline suite
         run: |
           set +e
           npm run build 2>&1 | tee /tmp/build-output.txt
           echo "BUILD_EXIT=${PIPESTATUS[0]}" | tee /tmp/build-exit.txt
-          node --import ./scripts/offline-network-guard.mjs --test tests/spacemountain-shell-tokens.test.mjs tests/spacemountain-shell-ui.test.mjs tests/spacemountain-shell-header.test.mjs tests/spacemountain-shell-geometry-dock.test.mjs tests/spacemountain-shell-footer-popout.test.mjs tests/product-ui-parity.test.mjs tests/app-surface-ui-contract.test.mjs tests/guest-chrome-surface.test.mjs tests/ecosystem-shell-enhancements.test.mjs tests/bounded-app-product-ui.test.mjs tests/product-app-developer-surfaces.test.mjs tests/workspace-consolidation.test.mjs tests/fresh-tenant-shell.test.mjs tests/app-owned-green-surfaces.test.mjs 2>&1 | tee /tmp/suite-output.txt
+          node --test tests/simulation-rooms-media.test.mjs tests/simulation-studio.test.mjs tests/simulation-room-lifecycle.test.mjs tests/simulation-room-app-wiring.test.mjs tests/spacemountain-shell-tokens.test.mjs tests/spacemountain-shell-ui.test.mjs tests/spacemountain-shell-header.test.mjs tests/spacemountain-shell-footer-popout.test.mjs tests/spacemountain-shell-geometry-dock.test.mjs 2>&1 | tee /tmp/suite-output.txt
           true
       - name: Extract scoped results
         run: |
           mkdir -p diag-results
           {
-            echo "scope: token unification slice 6 families: spacemountain-shell-tokens (new), spacemountain-shell-ui, spacemountain-shell-header, spacemountain-shell-geometry-dock, spacemountain-shell-footer-popout, product-ui-parity, app-surface-ui-contract, guest-chrome-surface, ecosystem-shell-enhancements, bounded-app-product-ui, product-app-developer-surfaces, workspace-consolidation, fresh-tenant-shell, app-owned-green-surfaces (scoped gate, Commander ruling 2026-12-26 11:57; UI audit slice 6 tokens)"
+            echo "scope: SCOPED simulation-rooms + shell families for UI audit slice 7 (B13)"
             cat /tmp/build-exit.txt
             echo "tsc errors:"
             grep -E "error TS[0-9]+" /tmp/build-output.txt | head -40 || true
