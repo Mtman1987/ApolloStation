@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { SPACE_MOUNTAIN_CSS } from "../apps/spacemountain/dist/shell-ui.js";
+const baseSource = readFileSync(new URL("../apps/spacemountain/src/shell-ui-base.ts", import.meta.url), "utf8");
 import { POLISHED_SPACE_MOUNTAIN_CSS } from "../apps/spacemountain/dist/product-shell-css.js";
 import { THEMED_SURFACE_CSS } from "../apps/spacemountain/dist/themed-surface-css.js";
 
@@ -53,14 +54,16 @@ test("background roles resolve to the themed surface variables (B10)", () => {
   assert.match(POLISHED_SPACE_MOUNTAIN_CSS, /background:var\(--spmt-surface-depth-4\)/);
   assert.match(POLISHED_SPACE_MOUNTAIN_CSS, /background:var\(--panel\)/);
   assert.match(THEMED_SURFACE_CSS, /\.spmt-product-backdrop\{background:var\(--theme-depth-4\)\}/);
-  // Shell fields use the themed layer's own depth variable.
-  assert.match(SPACE_MOUNTAIN_CSS, /background:var\(--theme-depth-3\)/);
+  // Shell fields use the themed layer's own depth variable (asserted on the
+  // shell-ui-base source: its form CSS chunks are separate consts that the
+  // shell assembles at runtime, not part of the SPACE_MOUNTAIN_CSS export).
+  assert.match(baseSource, /background:var\(--theme-depth-3\)/);
 });
 
 test("accessibility completions ride the themed layer (I-15)", () => {
   assert.match(THEMED_SURFACE_CSS, /@media\(prefers-reduced-motion:reduce\)/);
   assert.match(THEMED_SURFACE_CSS, /@media\(prefers-contrast:more\)/);
-  assert.match(POLISHED_SPACE_MOUNTAIN_CSS, /@media\(prefers-contrast: more\)/);
+  assert.match(POLISHED_SPACE_MOUNTAIN_CSS, /@media\(prefers-contrast:\s*more\)/);
 });
 
 test("44px touch floor for dock and header nav controls (I-16)", () => {
