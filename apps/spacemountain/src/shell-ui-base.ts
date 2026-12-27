@@ -303,7 +303,7 @@ export class SpaceMountainShellUi {
     // and re-appending an iframe unloads its document even when its node is reused.
     let style = root.querySelector<HTMLStyleElement>(":scope > style[data-spmt-space-style]");
     if (!style) { style = document.createElement("style"); style.dataset.spmtSpaceStyle = ""; root.prepend(style); }
-    style.textContent = `${PRODUCT_UI_CSS}${SPACE_MOUNTAIN_CSS}${POLISHED_SPACE_MOUNTAIN_CSS}${WORKSPACE_SETTINGS_CSS}${VISUAL_FINISH_CSS}${PERSONAL_OVERLAY_CSS}${COMMLINK_FORM_CSS}${COMMLINK_MAIL_CSS}${THEMED_SURFACE_CSS}${COMMLINK_LAYOUT_CSS}`;
+    style.textContent = `${PRODUCT_UI_CSS}${SPACE_MOUNTAIN_CSS}${POLISHED_SPACE_MOUNTAIN_CSS}${WORKSPACE_SETTINGS_CSS}${VISUAL_FINISH_CSS}${PERSONAL_OVERLAY_CSS}${COMMLINK_FORM_CSS}${COMMLINK_MAIL_CSS}${THEMED_SURFACE_CSS}${COMMLINK_LAYOUT_CSS}${BLACK_HOLE_EGG_CSS}`;
     let shell = root.querySelector<HTMLDivElement>(":scope > .spmt-space-shell");
     if (!shell) { shell = document.createElement("div"); shell.className = "spmt-space-shell"; root.append(shell); }
     // Preserve the live embedded-app frame across shell re-renders (registry
@@ -1266,8 +1266,20 @@ function mountOverlayBay(root: HTMLElement, snapshot: SpaceMountainShellSnapshot
 function bindEcosystemEggs(root: HTMLElement, onDockToggle: (collapsed: boolean) => void) {
   const logo = root.querySelector<HTMLElement>("[data-spmt-black-hole-trigger]");
   let logoClick: number | undefined;
-  logo?.addEventListener("click", () => { window.clearTimeout(logoClick); logoClick = window.setTimeout(() => root.querySelector<HTMLElement>('[data-spmt-product-nav="home"]')?.click(), 260); });
-  logo?.addEventListener("dblclick", (event) => { event.preventDefault(); window.clearTimeout(logoClick); openBlackHole(root, logo); });
+  let blackHole: BlackHoleGameV1 | undefined;
+  logo?.addEventListener("click", (event) => {
+    // The brand is an anchor since the home-navigation port (PR #454): without
+    // preventDefault the browser follows href="/" and reloads the page before a
+    // double-click can ever land, which is what killed the egg. Intercepting the
+    // click restores the button-era disambiguation below (his own 260ms road:
+    // a lone click still navigates home, a double-click opens the black hole,
+    // and a click while the hole is open kicks the artifacts instead).
+    event.preventDefault();
+    window.clearTimeout(logoClick);
+    if (blackHole) { blackHole.excite(); return; }
+    logoClick = window.setTimeout(() => root.querySelector<HTMLElement>('[data-spmt-product-nav="home"]')?.click(), 260);
+  });
+  logo?.addEventListener("dblclick", (event) => { event.preventDefault(); window.clearTimeout(logoClick); blackHole = openBlackHole(root, logo, () => { blackHole = undefined; }) ?? blackHole; });
   const rocket = root.querySelector<HTMLElement>("[data-spmt-rocket-trigger]");
   let rocketClick: number | undefined;
   let follow: ((move: PointerEvent) => void) | undefined;
@@ -1329,29 +1341,157 @@ function openHiddenArena(root: HTMLElement) {
   arena.innerHTML = `<button aria-label="Leave the hidden arena">×</button><div><span>ROCKET DISCOVERY</span><h2>Hidden Battle Arena</h2><p>You flew the released rocket through the portal. The Arena signal is retained to your canonical SPMT account.</p><strong>ARENA ENTRANCE UNLOCKED</strong></div>`;
   root.appendChild(arena); arena.querySelector("button")?.addEventListener("click", () => arena.remove()); showEggResult(root, "HIDDEN ARENA DISCOVERED", "rocket");
 }
-function openBlackHole(root: HTMLElement, mark: HTMLElement) {
-  if (root.querySelector("#spmt-black-hole-game")) return;
-  const game = document.createElement("section");
-  game.id = "spmt-black-hole-game";
-  const positions = [[18, 28], [78, 34], [48, 78]];
-  game.innerHTML = `<div class="egg-hud"><strong>THE BLACK HOLE</strong><span>Guide all anomalies into the singularity</span><b data-egg-count>0 / 3</b></div><div class="egg-void"></div>${["🚀","📡","🌌"].map((item, index) => `<button class="egg-artifact" style="left:${positions[index]![0]}%;top:${positions[index]![1]}%">${item}</button>`).join("")}<button class="egg-close" aria-label="Close">×</button>`;
-  root.appendChild(game);
-  const center = mark.getBoundingClientRect();
-  const voidNode = game.querySelector<HTMLElement>(".egg-void")!;
-  voidNode.style.left = `${center.left + center.width / 2}px`;
-  voidNode.style.top = `${center.top + center.height / 2}px`;
+interface BlackHoleGameV1 { excite: () => void; }
+
+// The Commlink black-hole egg, restored from MT's spmt-live donor
+// (public/commlink/black-hole-puzzle.js, the final donor form of the egg):
+// the logo mark itself becomes the hole, the three station artifacts drift
+// with real bounce physics, clicking the hole kicks them faster, and an
+// artifact whose path crosses the hole is consumed. The donor constants,
+// artifact definitions, and inline SVGs below are his, verbatim.
+const BLACK_HOLE_DURATION_MS = 120_000;
+const BLACK_HOLE_ARTIFACT_SIZE = 32;
+const BLACK_HOLE_ARTIFACT_RADIUS = BLACK_HOLE_ARTIFACT_SIZE / 2;
+const BLACK_HOLE_MAX_SPEED = 13;
+const BLACK_HOLE_ACTIVE_DRAG = 0.994;
+const BLACK_HOLE_ARTIFACTS = [
+  { id: "planet", label: "planet", x: 0.42, y: 0.28, vx: 0.62, vy: 0.44, svg: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="5.2"></circle><path d="M3.5 13.8c2.6 2.2 6.8 2.6 10.8 1.4 3.2-1 5.7-2.8 6.3-4.5"></path><path d="M4.2 10.6c1.1-2 3.4-3.7 6.3-4.6"></path></svg>' },
+  { id: "rocket", label: "rocket", x: 0.73, y: 0.46, vx: -0.55, vy: 0.7, svg: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 4.2c2.7-1.1 4.8-.9 5.3-.4.5.5.7 2.6-.4 5.3l-5.9 8.2-4.8-4.8 5.8-8.3Z"></path><circle cx="15.8" cy="8.2" r="1.7"></circle><path d="M8.9 12.8 5.2 13.9 3.8 17l4.3-.6"></path><path d="m11.2 15.1-1.1 3.7-3.1 1.4.6-4.3"></path></svg>' },
+  { id: "asteroid", label: "asteroid", x: 0.57, y: 0.72, vx: 0.48, vy: -0.63, svg: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.8 13 3l5 3.1 3 5.7-2.4 6-5.8 3.2-6.2-1.8L3 14.4l1.2-5.8L7 4.8Z"></path><circle cx="9" cy="9" r="1.4"></circle><circle cx="15.4" cy="13.3" r="1.7"></circle><path d="m8.2 16.2 2.2-1"></path></svg>' },
+];
+const BLACK_HOLE_EGG_CSS = `.spmt-egg-physics-layer{position:fixed;inset:0;z-index:2147481200;overflow:hidden;pointer-events:none}.spmt-egg-artifact{position:absolute;left:0;top:0;display:grid;place-items:center;width:32px;height:32px;border-radius:var(--spmt-radius-circle);color:#f6f0ff;background:radial-gradient(circle at 35% 30%,rgba(255,255,255,.2),rgba(124,58,237,.22) 34%,rgba(5,8,24,.92) 72%);border:1px solid rgba(167,139,250,.6);box-shadow:0 0 12px rgba(167,139,250,.42),0 0 26px rgba(56,189,248,.12);opacity:1;transform:translate3d(0,0,0);will-change:transform,opacity;transition:opacity .18s ease,filter .18s ease}.spmt-egg-artifact svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.55;stroke-linecap:round;stroke-linejoin:round}.spmt-egg-artifact.consumed{opacity:0;filter:blur(4px)}.spmt-brand.spmt-black-hole-active{position:relative;z-index:96}.spmt-brand.spmt-black-hole-active img{opacity:0}.spmt-egg-void{position:fixed;z-index:2147481300;border-radius:var(--spmt-radius-circle);pointer-events:none;background:radial-gradient(circle at 50% 50%,#000 0 35%,rgba(2,0,8,.98) 36% 46%,rgba(88,28,135,.9) 48% 55%,rgba(56,189,248,.34) 58% 62%,transparent 65%);box-shadow:0 0 0 2px rgba(124,58,237,.12),0 0 18px rgba(167,139,250,.55),0 0 34px rgba(56,189,248,.16),inset 0 0 13px #000;animation:spmtEggHoleBreathe 1.7s ease-in-out infinite}.spmt-egg-void::after{content:"";position:absolute;left:50%;top:50%;width:47px;height:18px;margin:-9px 0 0 -23.5px;border:1px solid rgba(167,139,250,.78);border-right-color:rgba(56,189,248,.32);border-left-color:rgba(124,58,237,.18);border-radius:var(--spmt-radius-circle);box-shadow:0 0 10px rgba(167,139,250,.28);animation:spmtEggHoleSpin .8s linear infinite}.spmt-egg-void.kick{animation:spmtEggHoleKick .2s ease-out,spmtEggHoleBreathe 1.7s ease-in-out infinite .2s}.spmt-egg-hud{position:fixed;z-index:2147481400;top:18px;left:50%;transform:translateX(-50%);display:flex;gap:12px;align-items:center;padding:10px 15px;border:1px solid #a78bfa55;border-radius:var(--spmt-radius-pill);background:#050816e8;color:#f8fafc;font:700 12px/1.2 Inter,ui-sans-serif,system-ui,sans-serif;letter-spacing:.08em}.spmt-egg-hud strong{color:#c4b5fd}.spmt-egg-hud span{color:#94a3b8;font-weight:600;letter-spacing:.02em}.spmt-egg-hud [data-egg-close]{width:28px;height:28px;border-radius:var(--spmt-radius-circle);background:#ffffff12;color:white;border:1px solid #ffffff22;cursor:pointer}@keyframes spmtEggHoleBreathe{50%{box-shadow:0 0 0 2px rgba(124,58,237,.14),0 0 25px rgba(167,139,250,.68),0 0 40px rgba(56,189,248,.2),inset 0 0 15px #000}}@keyframes spmtEggHoleSpin{to{rotate:338deg}}@keyframes spmtEggHoleKick{50%{transform:scale(.9)}}@media (prefers-reduced-motion: reduce){.spmt-egg-void,.spmt-egg-void::after,.spmt-egg-void.kick{animation:none}}`;
+
+function blackHoleClampSpeed(artifact: { vx: number; vy: number }) {
+  const speed = Math.hypot(artifact.vx, artifact.vy);
+  if (speed <= BLACK_HOLE_MAX_SPEED || speed === 0) return;
+  const scale = BLACK_HOLE_MAX_SPEED / speed;
+  artifact.vx *= scale;
+  artifact.vy *= scale;
+}
+
+function blackHoleSegmentCrossesCircle(x1: number, y1: number, x2: number, y2: number, cx: number, cy: number, radius: number) {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const lengthSquared = dx * dx + dy * dy;
+  if (!lengthSquared) return Math.hypot(x1 - cx, y1 - cy) <= radius;
+  const t = Math.max(0, Math.min(1, ((cx - x1) * dx + (cy - y1) * dy) / lengthSquared));
+  return Math.hypot(x1 + dx * t - cx, y1 + dy * t - cy) <= radius;
+}
+
+function openBlackHole(root: HTMLElement, mark: HTMLElement, onDone: () => void): BlackHoleGameV1 | undefined {
+  if (root.querySelector("[data-spmt-black-hole-game]")) return undefined;
+  const glyph = mark.querySelector<HTMLElement>("img") ?? mark;
+  const layer = document.createElement("div");
+  layer.className = "spmt-egg-physics-layer";
+  layer.dataset.spmtBlackHoleGame = "";
+  layer.setAttribute("aria-hidden", "true");
+  const hole = document.createElement("div");
+  hole.className = "spmt-egg-void";
+  hole.setAttribute("aria-hidden", "true");
+  const hud = document.createElement("div");
+  hud.className = "spmt-egg-hud";
+  hud.innerHTML = `<strong>THE BLACK HOLE</strong><span>Click the hole to kick the drifting artifacts. Guide them into the singularity.</span><b data-egg-count>0 / 3</b><button type="button" data-egg-close aria-label="Close the black hole game">×</button>`;
+  root.append(layer, hole, hud);
+  mark.classList.add("spmt-black-hole-active");
+  const layerRect = layer.getBoundingClientRect();
+  const artifacts = BLACK_HOLE_ARTIFACTS.map((definition) => {
+    const element = document.createElement("div");
+    element.className = "spmt-egg-artifact";
+    element.dataset.spmtEggArtifact = definition.id;
+    element.title = definition.label;
+    element.innerHTML = definition.svg;
+    layer.appendChild(element);
+    return { ...definition, x: Math.max(BLACK_HOLE_ARTIFACT_RADIUS, layerRect.width * definition.x), y: Math.max(BLACK_HOLE_ARTIFACT_RADIUS, layerRect.height * definition.y), consumed: false, element };
+  });
+  const renderArtifact = (artifact: (typeof artifacts)[number]) => { artifact.element.style.transform = `translate3d(${artifact.x - BLACK_HOLE_ARTIFACT_RADIUS}px, ${artifact.y - BLACK_HOLE_ARTIFACT_RADIUS}px, 0)`; };
+  artifacts.forEach(renderArtifact);
   let captured = 0;
-  game.querySelector<HTMLElement>(".egg-close")?.addEventListener("click", () => game.remove());
-  game.querySelectorAll<HTMLElement>(".egg-artifact").forEach((artifact) => artifact.addEventListener("click", () => {
-    if (artifact.classList.contains("captured")) return;
-    artifact.classList.add("captured");
-    artifact.style.left = "50%";
-    artifact.style.top = "50%";
+  let finished = false;
+  let frame = 0;
+  let lastFrameAt = 0;
+  const startedAt = performance.now();
+  const teardown = () => {
+    cancelAnimationFrame(frame);
+    layer.remove();
+    hole.remove();
+    hud.remove();
+    mark.classList.remove("spmt-black-hole-active");
+    onDone();
+  };
+  const finish = (completed: boolean) => {
+    if (finished) return;
+    finished = true;
+    cancelAnimationFrame(frame);
+    if (completed) {
+      window.setTimeout(() => { teardown(); showEggResult(root, "ANOMALY STABILIZED", "blackHole"); }, 480);
+      return;
+    }
+    const note = hud.querySelector<HTMLElement>("span");
+    if (note) note.textContent = "The anomaly collapsed. The station artifacts returned to their drift.";
+    window.setTimeout(teardown, 900);
+  };
+  hud.querySelector<HTMLElement>("[data-egg-close]")?.addEventListener("click", () => { if (!finished) { finished = true; teardown(); } });
+  const captureArtifact = (artifact: (typeof artifacts)[number]) => {
+    if (artifact.consumed) return;
+    artifact.consumed = true;
+    artifact.element.classList.add("consumed");
     captured += 1;
-    const count = game.querySelector<HTMLElement>("[data-egg-count]");
+    const count = hud.querySelector<HTMLElement>("[data-egg-count]");
     if (count) count.textContent = `${captured} / 3`;
-    if (captured === 3) window.setTimeout(() => { game.remove(); showEggResult(root, "ANOMALY STABILIZED", "blackHole"); }, 450);
-  }));
+    if (captured === artifacts.length) finish(true);
+  };
+  const step = (timestamp: number) => {
+    if (finished) return;
+    const rect = layer.getBoundingClientRect();
+    const width = Math.max(BLACK_HOLE_ARTIFACT_SIZE, rect.width);
+    const height = Math.max(BLACK_HOLE_ARTIFACT_SIZE, rect.height);
+    const dt = lastFrameAt ? Math.min(2.2, (timestamp - lastFrameAt) / (1000 / 60)) : 1;
+    lastFrameAt = timestamp;
+    const glyphRect = glyph.getBoundingClientRect();
+    const holeX = glyphRect.left + glyphRect.width / 2;
+    const holeY = glyphRect.top + glyphRect.height / 2;
+    const holeRadius = glyphRect.width / 2 + 5;
+    hole.style.left = `${holeX}px`;
+    hole.style.top = `${holeY}px`;
+    hole.style.width = `${glyphRect.width}px`;
+    hole.style.height = `${glyphRect.height}px`;
+    hole.style.marginLeft = `${-glyphRect.width / 2}px`;
+    hole.style.marginTop = `${-glyphRect.height / 2}px`;
+    for (const artifact of artifacts) {
+      if (artifact.consumed) continue;
+      const previousX = artifact.x;
+      const previousY = artifact.y;
+      let nextX = artifact.x + artifact.vx * dt;
+      let nextY = artifact.y + artifact.vy * dt;
+      if (nextX <= BLACK_HOLE_ARTIFACT_RADIUS) { nextX = BLACK_HOLE_ARTIFACT_RADIUS; artifact.vx = Math.abs(artifact.vx); }
+      else if (nextX >= width - BLACK_HOLE_ARTIFACT_RADIUS) { nextX = width - BLACK_HOLE_ARTIFACT_RADIUS; artifact.vx = -Math.abs(artifact.vx); }
+      if (nextY <= BLACK_HOLE_ARTIFACT_RADIUS) { nextY = BLACK_HOLE_ARTIFACT_RADIUS; artifact.vy = Math.abs(artifact.vy); }
+      else if (nextY >= height - BLACK_HOLE_ARTIFACT_RADIUS) { nextY = height - BLACK_HOLE_ARTIFACT_RADIUS; artifact.vy = -Math.abs(artifact.vy); }
+      artifact.x = nextX;
+      artifact.y = nextY;
+      artifact.vx *= Math.pow(BLACK_HOLE_ACTIVE_DRAG, dt);
+      artifact.vy *= Math.pow(BLACK_HOLE_ACTIVE_DRAG, dt);
+      renderArtifact(artifact);
+      if (blackHoleSegmentCrossesCircle(previousX, previousY, artifact.x, artifact.y, holeX, holeY, holeRadius)) captureArtifact(artifact);
+    }
+    if (timestamp - startedAt >= BLACK_HOLE_DURATION_MS) { finish(false); return; }
+    frame = requestAnimationFrame(step);
+  };
+  frame = requestAnimationFrame(step);
+  return {
+    excite: () => {
+      if (finished) return;
+      for (const artifact of artifacts) {
+        if (artifact.consumed) continue;
+        artifact.vx += (Math.random() - .5) * 12;
+        artifact.vy += (Math.random() - .5) * 12;
+        blackHoleClampSpeed(artifact);
+      }
+      hole.classList.remove("kick");
+      void hole.offsetWidth;
+      hole.classList.add("kick");
+    },
+  };
 }
 function showEggResult(root: HTMLElement, title: string, egg: "rocket" | "blackHole" | "signal") {
   const result = document.createElement("div");
