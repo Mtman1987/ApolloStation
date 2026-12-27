@@ -52,6 +52,15 @@ test("embedded app pages use the compact shell surface while standalone pages ke
     assert.match(standalone, /data-spmt-surface="standalone"/, path);
     assert.match(standalone, /class="bounded-rocket-dock/, path);
     assert.ok(standalone.includes(name), path);
-    assert.match(embedded, /<footer id="status"[^>]*hidden>/, path);
+    assert.match(standalone, /<footer id="status"[^>]*hidden>/, path);
+    // Slice 4 (B1 guest half): framed by the shell, a bounded page renders
+    // no identity chrome of its own — no app icon or name block, no build
+    // footer page, and no Workspace anchor that would load the shell inside
+    // the frame. Its description and Capabilities action remain.
+    assert.doesNotMatch(embedded, /<footer id="status"/, path);
+    assert.doesNotMatch(embedded, /data-themed-app-icon/, path);
+    assert.doesNotMatch(embedded, /<h1>/, path);
+    assert.doesNotMatch(embedded, /href="\/\?view=workspace"/, path);
+    assert.match(embedded, /data-bounded-page-link="capabilities"/, path);
   }
 });

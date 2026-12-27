@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#08090d">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="refresh" content="0; url=/lounge-scene/">
+  <title>SpaceMountain Lounge — Opening the scene</title>
+  <style>
+    :root{color-scheme:dark;font-family:Inter,system-ui,-apple-system,"Segoe UI",sans-serif;background:#07080c;color:#f4f5f8}
+    *{box-sizing:border-box}
+    body{margin:0;min-height:100svh;display:grid;place-items:center;padding:24px 16px;background:#07080c}
+    main{width:min(100%,470px);padding:32px 30px 28px;border:1px solid rgba(242,164,37,.25);border-radius:24px;background:rgba(11,12,17,.94);box-shadow:0 28px 90px #000b;text-align:center}
+    h1{font-size:25px;margin:0 0 8px;letter-spacing:-.5px}
+    p{color:#aeb4c3;line-height:1.6}
+    a{color:#ffc857;font-weight:700}
+  </style>
+  <script>
+    // The Lounge scene lives at /lounge-scene/ (the static scene shell the
+    // keeper drives). This page exists so the shorter /lounge address —
+    // which used to land on the GitHub Pages 404 — always reaches it,
+    // preserving any query string the caller carried.
+    location.replace("/lounge-scene/" + location.search + location.hash);
+  </script>
+</head>
+<body>
+  <main>
+    <h1>Opening the Lounge…</h1>
+    <p>The Lounge scene has moved to its permanent address. If you are not taken there automatically, <a href="/lounge-scene/">open the Lounge scene</a>.</p>
+  </main>
+</body>
+</html>

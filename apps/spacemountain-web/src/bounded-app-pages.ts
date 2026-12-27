@@ -133,6 +133,24 @@ export function renderBoundedAppPage(pathname: string, buildSha: string, nonce: 
     <p>${escapeHtml(feature.detail)}</p>
   </article>`).join("");
   const build = escapeHtml(buildSha);
+  // Framed by the shell, a bounded page renders no identity chrome of its
+  // own: no app icon, eyebrow, or name block (the shell already titles the
+  // frame), no build-sha footer page, and no Workspace anchor that would
+  // load the shell inside the frame. Standalone keeps its full chrome.
+  const hero = surface === "shell"
+    ? `<div class="bounded-app-identity"><div><p>${escapeHtml(page.description)}</p><div class="bounded-actions"><button type="button" data-bounded-page-link="capabilities">Capabilities</button></div></div></div>`
+    : `<div class="bounded-app-identity">
+        <img data-themed-app-icon src="/assets/product/app-icons/solar-flare/${escapeHtml(page.id)}.png" alt="${escapeHtml(page.name)}">
+        <div>
+          <span class="spmt-product-kicker">${escapeHtml(page.eyebrow)}</span>
+          <h1>${escapeHtml(page.name)}</h1>
+          <p>${escapeHtml(page.description)}</p>
+          <div class="bounded-actions"><button type="button" data-bounded-page-link="capabilities">Capabilities</button><button type="button" data-bounded-page-link="status">Runtime status</button><a href="/?view=workspace">Workspace</a></div>
+        </div>
+      </div>`;
+  const statusPage = surface === "shell" ? "" : `<footer id="status" class="bounded-runtime bounded-page spmt-product-glass" data-bounded-page="status" data-spmt-depth="2" hidden>
+      <code>build ${build}</code>
+    </footer>`;
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -144,6 +162,7 @@ export function renderBoundedAppPage(pathname: string, buildSha: string, nonce: 
     :root{color-scheme:dark;--spmt-accent:#ff8a1f;--spmt-accent-2:#ffbf69;--spmt-glass-opacity:.76;--spmt-blur:18px;--spmt-stars:1;--spmt-glow:.78;font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
     *{box-sizing:border-box}html,body{width:100%;height:100%;margin:0}body{color:#f8fafc;background:#050710;overflow:hidden}button,a{font:inherit}
     body[data-spmt-surface="shell"]{background:transparent}
+    body[data-spmt-surface="shell"] .bounded-hero{min-height:0}
     .bounded-app-root{position:relative;z-index:2;width:100%;height:100%;min-height:0;display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:clamp(10px,1.4vw,16px);padding:clamp(14px,2vw,28px);overflow:hidden}
     body[data-spmt-surface="standalone"] .bounded-app-root{min-height:100dvh;height:auto;padding-left:clamp(88px,9vw,126px);overflow-y:auto;overscroll-behavior:contain}
     .bounded-hero{display:grid;grid-template-columns:1fr;gap:24px;align-items:center;padding:clamp(18px,2.5vw,34px);border:1px solid var(--spmt-border);border-radius:28px;min-height:clamp(170px,25vh,250px);box-shadow:0 24px 60px rgba(0,0,0,.28),0 0 calc(28px * var(--spmt-glow)) color-mix(in srgb,var(--spmt-accent) 18%,transparent)}
@@ -164,20 +183,10 @@ export function renderBoundedAppPage(pathname: string, buildSha: string, nonce: 
   ${nav(page, surface)}
   <main id="bounded-app-root" class="bounded-app-root" tabindex="-1">
     <header id="overview" class="bounded-hero spmt-product-glass" data-bounded-page="overview" data-spmt-depth="1">
-      <div class="bounded-app-identity">
-        <img data-themed-app-icon src="/assets/product/app-icons/solar-flare/${escapeHtml(page.id)}.png" alt="${escapeHtml(page.name)}">
-        <div>
-          <span class="spmt-product-kicker">${escapeHtml(page.eyebrow)}</span>
-          <h1>${escapeHtml(page.name)}</h1>
-          <p>${escapeHtml(page.description)}</p>
-          <div class="bounded-actions"><button type="button" data-bounded-page-link="capabilities">Capabilities</button><button type="button" data-bounded-page-link="status">Runtime status</button><a href="/?view=workspace">Workspace</a></div>
-        </div>
-      </div>
+      ${hero}
     </header>
     <section id="capabilities" class="bounded-feature-grid bounded-page" data-bounded-page="capabilities" aria-label="${escapeHtml(page.name)} capabilities" hidden>${featureCards}</section>
-    <footer id="status" class="bounded-runtime bounded-page spmt-product-glass" data-bounded-page="status" data-spmt-depth="2" hidden>
-      <code>build ${build}</code>
-    </footer>
+    ${statusPage}
   </main>
 </body>
 </html>`;
