@@ -1,0 +1,56 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { TwitchHandlers } from "../apps/streamweaver/dist/automation/subactions/TwitchHandlers.js";
+
+// No Apollo host ever injects a Twitch service (setTwitchService has no
+// caller). Send message, timeout/ban/unban, and user groups have real host
+// roads; these handlers do not, so they must fail plainly instead of
+// reporting success for a title change, raid, poll, or reward update that
+// never happened, and get-user-info must not invent empty variables.
+test("unbound Twitch handlers fail plainly, never fake success", async () => {
+  const ctx = { tenantId: "tenant-a", userName: "chatter" };
+  const cases = [
+    [TwitchHandlers.handleTwitchDeleteMessage({ messageId: "m1" }, ctx), /Twitch delete message is not connected/],
+    [TwitchHandlers.handleTwitchClearChat({}, ctx), /Twitch clear chat is not connected/],
+    [TwitchHandlers.handleTwitchSlowMode({ enabled: true, duration: 30 }, ctx), /Twitch slow mode is not connected/],
+    [TwitchHandlers.handleTwitchSetTitle({ title: "Live" }, ctx), /Twitch set title is not connected/],
+    [TwitchHandlers.handleTwitchSetGame({ game: "Chess" }, ctx), /Twitch set game is not connected/],
+    [TwitchHandlers.handleTwitchCreateMarker({ description: "clip" }, ctx), /Twitch create marker is not connected/],
+    [TwitchHandlers.handleTwitchRunCommercial({ duration: 30 }, ctx), /Twitch run commercial is not connected/],
+    [TwitchHandlers.handleTwitchGetUserInfo({ userName: "someone" }, ctx), /Twitch get user info is not connected/],
+    [TwitchHandlers.handleTwitchSendShoutout({ userName: "someone" }, ctx), /Twitch send shoutout is not connected/],
+    [TwitchHandlers.handleTwitchStartRaid({ userName: "someone" }, ctx), /Twitch start raid is not connected/],
+    [TwitchHandlers.handleTwitchCancelRaid({}, ctx), /Twitch cancel raid is not connected/],
+    [TwitchHandlers.handleTwitchUpdateReward({ rewardId: "r1", updates: {} }, ctx), /Twitch update reward is not connected/],
+    [TwitchHandlers.handleTwitchPauseReward({ rewardId: "r1", paused: true }, ctx), /Twitch pause reward is not connected/],
+    [TwitchHandlers.handleTwitchCreatePoll({ title: "Pick", choices: ["a", "b"], duration: 60 }, ctx), /Twitch create poll is not connected/],
+    [TwitchHandlers.handleTwitchEndPoll({ pollId: "p1", status: "TERMINATED" }, ctx), /Twitch end poll is not connected/],
+  ];
+  for (const [pending, pattern] of cases) {
+    const result = await pending;
+    assert.equal(result.success, false);
+    assert.match(result.error, pattern);
+  }
+});
+
+test("a bound Twitch service still runs and reports real success", async () => {
+  const calls = [];
+  TwitchHandlers.setTwitchService({
+    setChannelTitle: async (title) => calls.push(["setChannelTitle", title]),
+    getUserInfo: async (userName) => {
+      calls.push(["getUserInfo", userName]);
+      return { id: "42", login: userName, display_name: "Someone" };
+    },
+  });
+  try {
+    const ctx = { tenantId: "tenant-a", userName: "chatter" };
+    const set = await TwitchHandlers.handleTwitchSetTitle({ title: "Live" }, ctx);
+    assert.equal(set.success, true);
+    const info = await TwitchHandlers.handleTwitchGetUserInfo({ userName: "someone" }, ctx);
+    assert.equal(info.success, true);
+    assert.equal(info.variables.targetUserId, "42");
+    assert.deepEqual(calls, [["setChannelTitle", "Live"], ["getUserInfo", "someone"]]);
+  } finally {
+    TwitchHandlers.setTwitchService(undefined);
+  }
+});

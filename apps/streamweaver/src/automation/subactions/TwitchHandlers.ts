@@ -13,6 +13,18 @@ import {
   userInGroup,
 } from '../automation-variables-store.js';
 
+// No Apollo host ever injects a Twitch service (setTwitchService has no
+// caller). Send message, timeout/ban/unban, and user groups have real host
+// roads; the handlers below do not, so they must fail plainly instead of
+// reporting success for a title change, raid, poll, or reward update that
+// never happened, and get-user-info must not invent empty variables.
+function notConnected(action: string): SubActionHandlerResult {
+  return {
+    success: false,
+    error: `Twitch ${action} is not connected in Apollo yet, so nothing was done.`,
+  };
+}
+
 export class TwitchHandlers {
   private static twitchService: any; // Will be injected
 
@@ -51,6 +63,7 @@ export class TwitchHandlers {
     try {
       console.log(`[Twitch] Delete message: ${messageId}`);
       
+      if (!this.twitchService) return notConnected('delete message');
       if (this.twitchService) {
         await this.twitchService.deleteMessage(messageId);
       }
@@ -65,6 +78,7 @@ export class TwitchHandlers {
     try {
       console.log(`[Twitch] Clear chat`);
       
+      if (!this.twitchService) return notConnected('clear chat');
       if (this.twitchService) {
         await this.twitchService.clearChat();
       }
@@ -145,6 +159,7 @@ export class TwitchHandlers {
     try {
       console.log(`[Twitch] Slow mode: ${enabled} (${duration}s)`);
       
+      if (!this.twitchService) return notConnected('slow mode');
       if (this.twitchService) {
         await this.twitchService.setSlowMode(enabled, duration);
       }
@@ -164,6 +179,7 @@ export class TwitchHandlers {
     try {
       console.log(`[Twitch] Set title: ${title}`);
       
+      if (!this.twitchService) return notConnected('set title');
       if (this.twitchService) {
         await this.twitchService.setChannelTitle(title);
       }
@@ -180,6 +196,7 @@ export class TwitchHandlers {
     try {
       console.log(`[Twitch] Set game: ${game}`);
       
+      if (!this.twitchService) return notConnected('set game');
       if (this.twitchService) {
         await this.twitchService.setChannelCategory(game);
       }
@@ -196,6 +213,7 @@ export class TwitchHandlers {
     try {
       console.log(`[Twitch] Create marker: ${description}`);
       
+      if (!this.twitchService) return notConnected('create marker');
       if (this.twitchService) {
         await this.twitchService.createStreamMarker(description);
       }
@@ -212,6 +230,7 @@ export class TwitchHandlers {
     try {
       console.log(`[Twitch] Run commercial: ${duration}s`);
       
+      if (!this.twitchService) return notConnected('run commercial');
       if (this.twitchService) {
         await this.twitchService.runCommercial(duration);
       }
@@ -251,6 +270,8 @@ export class TwitchHandlers {
       };
     }
     
+    if (!this.twitchService) return notConnected('get user info');
+
     try {
       let userInfo: any = {};
       
@@ -310,6 +331,7 @@ export class TwitchHandlers {
     try {
       console.log(`[Twitch] Send shoutout to: ${userName}`);
       
+      if (!this.twitchService) return notConnected('send shoutout');
       if (this.twitchService) {
         await this.twitchService.sendShoutout(userName);
       }
@@ -329,6 +351,7 @@ export class TwitchHandlers {
     try {
       console.log(`[Twitch] Start raid to: ${userName}`);
       
+      if (!this.twitchService) return notConnected('start raid');
       if (this.twitchService) {
         await this.twitchService.startRaid(userName);
       }
@@ -343,6 +366,7 @@ export class TwitchHandlers {
     try {
       console.log(`[Twitch] Cancel raid`);
       
+      if (!this.twitchService) return notConnected('cancel raid');
       if (this.twitchService) {
         await this.twitchService.cancelRaid();
       }
@@ -363,6 +387,7 @@ export class TwitchHandlers {
     try {
       console.log(`[Twitch] Update reward: ${rewardId}`);
       
+      if (!this.twitchService) return notConnected('update reward');
       if (this.twitchService) {
         await this.twitchService.updateChannelPointReward(rewardId, updates);
       }
@@ -380,6 +405,7 @@ export class TwitchHandlers {
     try {
       console.log(`[Twitch] ${paused ? 'Pause' : 'Unpause'} reward: ${rewardId}`);
       
+      if (!this.twitchService) return notConnected('pause reward');
       if (this.twitchService) {
         await this.twitchService.updateChannelPointReward(rewardId, { is_paused: paused });
       }
@@ -401,6 +427,7 @@ export class TwitchHandlers {
     try {
       console.log(`[Twitch] Create poll: ${title}`);
       
+      if (!this.twitchService) return notConnected('create poll');
       if (this.twitchService) {
         await this.twitchService.createPoll(title, choices, duration);
       }
@@ -418,6 +445,7 @@ export class TwitchHandlers {
     try {
       console.log(`[Twitch] End poll: ${pollId} (${status})`);
       
+      if (!this.twitchService) return notConnected('end poll');
       if (this.twitchService) {
         await this.twitchService.endPoll(pollId, status);
       }
