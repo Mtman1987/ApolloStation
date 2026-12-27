@@ -12,6 +12,7 @@ import { renderSpaceMountainPage, SANDBOX_BEACON_HTML, SANDBOX_CSS, SANDBOX_POLI
 import { SPLASH_GATE_CSS } from "./splash-gate.js";
 import { DEVELOPER_DOCS_CSS, DEVELOPER_MANIFEST_EXAMPLE, renderDeveloperDocsPage } from "./developer-docs.js";
 import { BOUNDED_APP_PATHS, renderBoundedAppPage } from "./bounded-app-pages.js";
+import { LOST_SIGNAL_APP_STATE_PATH, LOST_SIGNAL_TRANSMISSION_PATH, LOST_SIGNAL_EGG_EVENT_TYPE, LostSignalTransmissionCooldown, generateLostSignalPacket, lostSignalFallbackPacket, lostSignalRecordFromEvents, parseLostSignalWinWrite, type LostSignalEggRecordV1 } from "./lost-signal.js";
 import { assertAppCatalogRegistrationV1, type AppCatalogRegistrationV1 } from "@spmt/contracts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -21,6 +22,7 @@ const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MAX_MANIFEST_BYTES = 128 * 1024;
 const CLIENT_DIAGNOSTIC_LIMIT = 24;
 const clientDiagnosticBuckets = new Map<string, { start: number; count: number }>();
+const lostSignalCooldown = new LostSignalTransmissionCooldown();
 const SHELL_APP_PATHS = new Set(["/apps/commlink", "/apps/stellar-core", "/apps/mission-control"]);
 // Donor StreamWeaver OBS browser-source paths (overlay-runtime STREAMWEAVER_OVERLAYS)
 // mapped to the existing widget renderer. Renderer only: tenant data still
@@ -123,6 +125,23 @@ export function createSpaceMountainWebHost(options: SpaceMountainWebHostOptions)
         const session = await fetchImpl(`${spmtOrigin}/v1/session`, { headers: { cookie: request.headers.cookie ?? "", accept: "application/json" }, redirect: "manual", signal: AbortSignal.timeout(5000) });
         if (!session.ok) return json(response, session.status, { error: "Sign in to view your personal overlay" });
         return json(response, 200, { url: "/workspace/overlay" });
+      }
+      // The Lost Signal easter egg (restored from spmt-live): the game page is
+      // MT's own public/signal/index.html, served at the address the DSH hunt
+      // drops and hidden links point to. Its two API roads follow below.
+      if (request.method === "GET" && (url.pathname === "/signal" || url.pathname === "/signal/")) {
+        const page = await readFile(resolve(REPOSITORY_ROOT, "apps/spacemountain-web/assets/lost-signal.html"));
+        return textResponse(response, 200, page.toString("utf8"), "text/html; charset=utf-8", "no-store");
+      }
+      if (request.method === "POST" && url.pathname === LOST_SIGNAL_TRANSMISSION_PATH) {
+        requireSameOrigin(request);
+        return lostSignalTransmission(response, request, spmtOrigin, fetchImpl);
+      }
+      if ((request.method === "GET" || request.method === "PUT") && url.pathname === LOST_SIGNAL_APP_STATE_PATH) {
+        if (request.method === "PUT") requireSameOrigin(request);
+        return request.method === "GET"
+          ? lostSignalAppStateRead(response, request, spmtOrigin, fetchImpl)
+          : lostSignalAppStateWrite(response, request, spmtOrigin, fetchImpl);
       }
       // Stable deep link for the production account and provider-linking screen.
       if (request.method === "GET" && url.pathname === "/account") { response.writeHead(302, { location: `/?view=account${url.search}`, "cache-control": "no-store" }); response.end(); return; }
@@ -384,6 +403,164 @@ async function importDeveloperManifest(response: ServerResponse, request: Incomi
   let parsed: unknown;
   try { parsed = JSON.parse(encoded.toString("utf8")); } catch { throw new WebHostError(400, "Manifest response is not valid JSON"); }
   return json(response, 200, normalizeDeveloperManifest(parsed));
+}
+
+// The Lost Signal roads. The session check follows the verified-session
+// pattern requireVerifiedCommlinkSession established for Commlink; the egg
+// record rides the canonical platform event stream (see lost-signal.ts).
+async function requireSignalSession(request: IncomingMessage, origin: string, fetchImpl: typeof fetch) {
+  if (!request.headers.cookie) throw new WebHostError(401, "SPMT sign-in required");
+  let upstream: Response;
+  try {
+    upstream = await fetchImpl(`${origin}/v1/session`, {
+      headers: { accept: "application/json", cookie: request.headers.cookie, "x-spmt-app": "spacemountain" },
+      redirect: "manual",
+      signal: AbortSignal.timeout(5000),
+    });
+  } catch {
+    throw new WebHostError(503, "The Lost Signal cannot verify the SPMT session");
+  }
+  const encoded = await limitedResponseBody(upstream);
+  if (!upstream.ok) {
+    if (upstream.status === 401) throw new WebHostError(401, "SPMT sign-in required");
+    if (upstream.status === 403) throw new WebHostError(403, "The SPMT session is not authorized for the Lost Signal");
+    throw new WebHostError(503, "The Lost Signal cannot verify the SPMT session");
+  }
+  const principal = record(parseJson(encoded));
+  const actorId = typeof principal?.actorId === "string" ? principal.actorId.trim() : "";
+  const tenantIds = Array.isArray(principal?.tenantIds)
+    ? principal.tenantIds.filter((tenantId): tenantId is string => typeof tenantId === "string" && tenantId.trim().length > 0)
+    : [];
+  if (!actorId || tenantIds.length === 0) throw new WebHostError(403, "The Lost Signal requires a verified user and tenant");
+  return { actorId, tenantIds };
+}
+
+interface SignalEggState {
+  record: LostSignalEggRecordV1;
+  revision: number;
+  etag: string;
+}
+
+async function fetchSignalEggState(
+  request: IncomingMessage,
+  origin: string,
+  fetchImpl: typeof fetch,
+  session: { actorId: string; tenantIds: string[] },
+): Promise<SignalEggState> {
+  const params = new URLSearchParams({ type: LOST_SIGNAL_EGG_EVENT_TYPE, sourceAppId: session.actorId, limit: "200" });
+  let upstream: Response;
+  try {
+    upstream = await fetchImpl(`${origin}/v1/events?${params}`, {
+      headers: { accept: "application/json", cookie: request.headers.cookie ?? "", "x-spmt-app": "spacemountain", "x-spmt-tenant": session.tenantIds[0]! },
+      redirect: "manual",
+      signal: AbortSignal.timeout(5000),
+    });
+  } catch {
+    throw new WebHostError(503, "The Lost Signal egg record could not be read");
+  }
+  const encoded = await limitedResponseBody(upstream);
+  if (!upstream.ok) throw new WebHostError(503, "The Lost Signal egg record could not be read");
+  const parsed = parseJson(encoded);
+  const events = Array.isArray(parsed) ? (parsed as Array<Record<string, unknown>>) : [];
+  const { record: eggRecord, completions } = lostSignalRecordFromEvents(events, session.actorId);
+  return { record: eggRecord, revision: completions, etag: `"lost-signal-${completions}"` };
+}
+
+function signalAppStateData(state: SignalEggState): Record<string, unknown> {
+  return { eggs: { signal: { ...state.record } } };
+}
+
+async function publishSignalCompletion(
+  request: IncomingMessage,
+  origin: string,
+  fetchImpl: typeof fetch,
+  session: { actorId: string; tenantIds: string[] },
+  win: { wins: number; discoveredAt?: string; lastWonAt?: string; source?: string },
+): Promise<void> {
+  let upstream: Response;
+  try {
+    upstream = await fetchImpl(`${origin}/v1/events`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json",
+        cookie: request.headers.cookie ?? "",
+        "x-spmt-app": "spacemountain",
+        "x-spmt-tenant": session.tenantIds[0]!,
+        "idempotency-key": `egg:${session.actorId}:signal:${win.wins}`,
+      },
+      body: JSON.stringify({
+        type: LOST_SIGNAL_EGG_EVENT_TYPE,
+        payload: {
+          schemaVersion: 1,
+          userId: session.actorId,
+          egg: "signal",
+          completed: true,
+          wins: win.wins,
+          ...(win.discoveredAt ? { discoveredAt: win.discoveredAt } : {}),
+          ...(win.lastWonAt ? { lastWonAt: win.lastWonAt } : {}),
+          source: win.source ?? "spmt-live-signal",
+        },
+      }),
+      redirect: "manual",
+      signal: AbortSignal.timeout(5000),
+    });
+  } catch {
+    throw new WebHostError(502, "The Lost Signal win could not be recorded");
+  }
+  await upstream.arrayBuffer().catch(() => undefined);
+  if (!upstream.ok) throw new WebHostError(502, "The Lost Signal win could not be recorded");
+}
+
+// spmt-live's POST /api/signal/transmission, re-expressed: same cooldown,
+// same response shape, same fallback-on-failure behavior (see lost-signal.ts).
+async function lostSignalTransmission(response: ServerResponse, request: IncomingMessage, origin: string, fetchImpl: typeof fetch) {
+  const session = await requireSignalSession(request, origin, fetchImpl);
+  if (!lostSignalCooldown.tryAcquire(session.actorId)) return json(response, 429, { error: "Receiver is still retuning" });
+  const body = await readJsonBody(request).catch(() => ({}) as Record<string, unknown>);
+  const state = await fetchSignalEggState(request, origin, fetchImpl, session);
+  const runSeed = typeof body.runSeed === "string" && body.runSeed.trim() ? body.runSeed.trim().slice(0, 120) : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  try {
+    const { packet } = await generateLostSignalPacket({ wins: state.record.wins, runSeed, fetchImpl });
+    return json(response, 200, { ok: true, packet, wins: state.record.wins, source: "ai" });
+  } catch (error) {
+    console.warn("[LostSignalTransmission] AI generation unavailable; using fallback packet", error);
+    return json(response, 200, { ok: true, packet: lostSignalFallbackPacket(state.record.wins), wins: state.record.wins, source: "fallback" });
+  }
+}
+
+// The game page's app-state read: his record, in his shape. A missing record
+// answers 404, which is the case his page was written against.
+async function lostSignalAppStateRead(response: ServerResponse, request: IncomingMessage, origin: string, fetchImpl: typeof fetch) {
+  const session = await requireSignalSession(request, origin, fetchImpl);
+  const state = await fetchSignalEggState(request, origin, fetchImpl, session);
+  if (state.revision === 0) return json(response, 404, { error: "not_found" });
+  return json(response, 200, { revision: state.revision, data: signalAppStateData(state) }, { etag: state.etag });
+}
+
+// The game page's app-state write: a win becomes one canonical completion
+// event (idempotent per win count, so the page's 409-retry and reconnect
+// retries can never double-record), and the shell's own egg reconcile picks
+// the record up from the same event stream.
+async function lostSignalAppStateWrite(response: ServerResponse, request: IncomingMessage, origin: string, fetchImpl: typeof fetch) {
+  const session = await requireSignalSession(request, origin, fetchImpl);
+  const body = await readJsonBody(request);
+  const win = parseLostSignalWinWrite(body);
+  if (!win) throw new WebHostError(400, "Only a completed Lost Signal record can be saved on this road");
+  const state = await fetchSignalEggState(request, origin, fetchImpl, session);
+  const ifMatch = request.headers["if-match"];
+  if (ifMatch && ifMatch !== state.etag) return json(response, 409, { error: "conflict", message: "The Lost Signal record changed; retry with the current revision" });
+  if (win.wins > state.record.wins) {
+    const discoveredAt = win.discoveredAt ?? state.record.discoveredAt;
+    await publishSignalCompletion(request, origin, fetchImpl, session, {
+      wins: win.wins,
+      ...(discoveredAt ? { discoveredAt } : {}),
+      ...(win.lastWonAt ? { lastWonAt: win.lastWonAt } : {}),
+      ...(win.source ? { source: win.source } : {}),
+    });
+  }
+  const next = await fetchSignalEggState(request, origin, fetchImpl, session);
+  return json(response, 200, { revision: next.revision, data: signalAppStateData(next) }, { etag: next.etag });
 }
 
 async function requireVerifiedCommlinkSession(request: IncomingMessage, origin: string, fetchImpl: typeof fetch) {
@@ -667,3 +844,4 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const host = createSpaceMountainWebHost({ spmtOrigin: checked.spmtOrigin, port: Number(process.env.PORT ?? 8080), host: process.env.HOST ?? "0.0.0.0", buildSha: process.env.BUILD_SHA ?? "dev", ...(checked.nebulaArcadeOrigin ? { nebulaArcadeOrigin: checked.nebulaArcadeOrigin } : {}), ...(checked.candidateManifest ? { candidateManifest: checked.candidateManifest } : {}) });
   await host.listen();
 }
+
