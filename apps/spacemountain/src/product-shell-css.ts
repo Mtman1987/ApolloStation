@@ -9,7 +9,7 @@ export const POLISHED_SPACE_MOUNTAIN_CSS = `
 .spmt-space-root::before{position:fixed;inset:0;z-index:-1;pointer-events:none;background:radial-gradient(circle at 8% 16%,color-mix(in srgb,var(--accent) 22%,transparent),transparent 30%),linear-gradient(90deg,rgba(2,3,7,.1),rgba(2,3,7,.5));content:""}
 .spmt-space-shell{min-height:calc(100dvh - var(--guard-height,0px))}
 .spmt-svg{display:block;width:19px;height:19px;flex:0 0 auto}
-.spmt-shell-header-stack{position:fixed;top:calc(var(--guard-height,38px) + 8px);left:142px;right:18px;z-index:300;display:grid;gap:7px}
+.spmt-shell-header-stack{position:fixed;top:calc(var(--guard-height,38px) + 8px);left:102px;right:18px;z-index:300;display:grid;gap:7px}
 .spmt-cosmic-header{position:relative;inset:auto;min-height:66px;width:100%;padding:7px 10px 7px 13px;border-radius:24px;background:linear-gradient(90deg,rgba(8,9,14,.88),rgba(8,9,14,.68));display:flex;align-items:center;gap:14px;box-shadow:0 18px 54px rgba(0,0,0,.42)}
 .spmt-brand{min-width:0;padding:0;border:0;background:none;color:#fff;display:flex;align-items:center;gap:10px;font-weight:900;letter-spacing:.12em}
 .spmt-brand img{width:52px;height:42px;object-fit:contain;filter:drop-shadow(0 0 12px color-mix(in srgb,var(--accent) 55%,transparent))}
