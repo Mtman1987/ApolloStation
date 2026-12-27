@@ -73,7 +73,7 @@ export interface StreamWeaverAutomationConsumerOptions {
   twitchPoll?: (
     request: AutomationTwitchPollRequest,
   ) => Promise<boolean>;
-  discordSend?: (channelId: string, message: string) => Promise<void>;
+  discordSend?: (tenantId: string, channelId: string, message: string) => Promise<void>;
   botName?: (tenantId: string) => string | undefined;
   broadcastUser?: (tenantId: string) => string | undefined;
   log?: (message: string) => void;

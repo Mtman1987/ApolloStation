@@ -71,7 +71,7 @@ export interface StreamWeaverProviderRuntimeOptionsV1 {
   allowProviderWrites?: boolean;
   simulation?:boolean;
   providerFetch?: typeof fetch;
-  connections?:Array<{tenantId:string;provider:string;connectionId:string;channelId:string;desired:boolean}>;
+  connections?:Array<{tenantId:string;provider:string;connectionId:string;channelId:string;providerAccountId?:string;desired:boolean}>;
   allowTwitchMedia?: boolean;
   spaceMountainGoLive?: { channelId: string; start: () => Promise<SpaceMountainGoLiveResult> };
   restreamControl?: { origin: string; credential: string };
@@ -543,6 +543,23 @@ export class StreamWeaverProviderRuntime {
         return response.ok;
       } catch { return false; }
     } : undefined;
+    const discordSend = options.providerGrants && options.allowProviderWrites === true ? async (tenantId: string, channelId: string, message: string): Promise<void> => {
+      // Discord caps message content at 2000 characters and channel
+      // ids are snowflakes; anything else fails plainly instead of
+      // sending a request Discord would reject or truncating silently.
+      if (!/^\d{5,30}$/.test(channelId.trim())) throw new Error("Discord channelId must be a channel snowflake id.");
+      if (!message || message.length > 2000) throw new Error("Discord message must be 1-2000 characters.");
+      const connection = (options.connections ?? []).find((candidate) => candidate.tenantId === tenantId && candidate.provider === "discord" && candidate.desired);
+      if (!connection) throw new Error("No desired Discord connection is configured for this tenant.");
+      // The same provider-chat grant (gateway + messages:write) Chat
+      // Gateway sends with; its access token is the bot token. The
+      // account id falls back to the connection channel id, mirroring
+      // how Chat Gateway registers the shared Discord connection.
+      const grant = await options.providerGrants!.issueProviderGrant(tenantId, "discord", connection.providerAccountId ?? connection.channelId, "provider-chat", ["gateway", "messages:write"], 300);
+      const fetchImpl = options.providerFetch ?? fetch;
+      const response = await fetchImpl(`https://discord.com/api/v10/channels/${encodeURIComponent(channelId.trim())}/messages`, { method: "POST", headers: { authorization: `Bot ${grant.credential.accessToken}`, "content-type": "application/json", accept: "application/json" }, body: JSON.stringify({ content: message, allowed_mentions: { parse: [] } }), signal: AbortSignal.timeout(15_000) });
+      if (!response.ok) throw new Error(`Discord message send failed with status ${response.status}.`);
+    } : undefined;
     this.automation = new StreamWeaverAutomationConsumer({
       databasePath: options.databasePath,
       economy: this.economy,
@@ -560,6 +577,7 @@ export class StreamWeaverProviderRuntime {
       ...(twitchSlowMode ? { twitchSlowMode } : {}),
       ...(twitchRaid ? { twitchRaid } : {}),
       ...(twitchPoll ? { twitchPoll } : {}),
+      ...(discordSend ? { discordSend } : {}),
       botName: (tenantId) => this.settings.get(tenantId)?.displayName,
       // %broadcastUser% is the tenant's own Twitch channel login (the
       // desired Twitch connection's channelId), never a hardcoded name.
