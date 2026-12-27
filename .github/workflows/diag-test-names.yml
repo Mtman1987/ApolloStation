@@ -40,7 +40,8 @@ jobs:
         run: |
           set +e
           npm run build 2>&1 | tee /tmp/build-output.txt
-          node --import ./scripts/offline-network-guard.mjs --test tests/streamweaver-mt-permanent-seed.test.mjs tests/streamweaver-chat-gateway.test.mjs tests/streamweaver-persona-memory.test.mjs tests/streamweaver-provider-runtime.test.mjs tests/streamweaver-persistence.test.mjs tests/streamweaver-automation-engine.test.mjs tests/streamweaver-bot-action-replies.test.mjs tests/streamweaver-device-automation.test.mjs tests/streamweaver-gift-binding.test.mjs tests/streamweaver-parity-workflows.test.mjs tests/streamweaver-pokemon-completion.test.mjs tests/streamweaver-research.test.mjs tests/streamweaver-twitch-grants.test.mjs tests/functionality-port-3.test.mjs          true
+          node --import ./scripts/offline-network-guard.mjs --test tests/streamweaver-mt-permanent-seed.test.mjs tests/streamweaver-chat-gateway.test.mjs tests/streamweaver-persona-memory.test.mjs tests/streamweaver-provider-runtime.test.mjs tests/streamweaver-persistence.test.mjs tests/streamweaver-automation-engine.test.mjs tests/streamweaver-bot-action-replies.test.mjs tests/streamweaver-device-automation.test.mjs tests/streamweaver-gift-binding.test.mjs tests/streamweaver-parity-workflows.test.mjs tests/streamweaver-pokemon-completion.test.mjs tests/streamweaver-research.test.mjs tests/streamweaver-twitch-grants.test.mjs tests/functionality-port-3.test.mjs 2>&1 | tee /tmp/suite-output.txt
+          true
       - name: Extract totals and failing names
         run: |
           {
