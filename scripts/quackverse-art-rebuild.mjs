@@ -3,10 +3,12 @@ import fs from 'node:fs/promises';
 import process from 'node:process';
 
 const DEFAULT_NEBULA_ARCADE_URL = 'https://apollo-node-2.hostless.app';
-const DEFAULT_STREAMWEAVER_URL = 'https://apollo-node-2.hostless.app';
 const DEFAULT_TENANT_ID = 'spacemountainlive';
 const DEFAULT_RESOLUTION = '2048x1280';
-const DEFAULT_PROVIDER = 'seaart';
+// Verified-free lane only (strict zero): Nebula generates via Pollinations
+// direct, the Mosaic precedent. Naming another provider (e.g. seaart) is
+// refused plainly by the route; generation never silently downgrades.
+const DEFAULT_PROVIDER = 'pollinations';
 const DEFAULT_STATE_FILE = '.quackverse-art-rebuild-state.json';
 const NEGATIVE_PROMPT = [
   'concept sheet', 'model sheet', 'reference sheet', 'turnaround', 'multiple angles',
@@ -18,7 +20,6 @@ const NEGATIVE_PROMPT = [
 function parseArgs(argv) {
   const options = {
     nebulaArcadeUrl: process.env.NEBULA_ARCADE_URL || DEFAULT_NEBULA_ARCADE_URL,
-    streamweaverUrl: process.env.STREAMWEAVER_URL || DEFAULT_STREAMWEAVER_URL,
     tenantId: process.env.QUACKVERSE_TENANT_ID || process.env.STREAMWEAVER_TENANT_ID || DEFAULT_TENANT_ID,
     provider: process.env.QUACKVERSE_IMAGE_PROVIDER || DEFAULT_PROVIDER,
     resolution: process.env.QUACKVERSE_IMAGE_RESOLUTION || DEFAULT_RESOLUTION,
@@ -56,7 +57,6 @@ function parseArgs(argv) {
     else if (arg === '--provider') options.provider = next();
     else if (arg === '--tenant') options.tenantId = next();
     else if (arg === '--nebula-arcade-url') options.nebulaArcadeUrl = next();
-    else if (arg === '--streamweaver-url') options.streamweaverUrl = next();
     else if (arg === '--state-file') options.stateFile = next();
     else if (arg === '--seed') options.seed = Number(next());
     else if (arg === '--help' || arg === '-h') options.help = true;
@@ -64,7 +64,6 @@ function parseArgs(argv) {
   }
 
   options.nebulaArcadeUrl = options.nebulaArcadeUrl.replace(/\/$/, '');
-  options.streamweaverUrl = options.streamweaverUrl.replace(/\/$/, '');
   if (options.cardId !== null && (!Number.isFinite(options.cardId) || options.cardId < 1)) throw new Error('--card must be a positive card id');
   if (options.startId !== null && (!Number.isFinite(options.startId) || options.startId < 1)) throw new Error('--start must be a positive card id');
   if (options.limit !== null && (!Number.isFinite(options.limit) || options.limit < 1)) throw new Error('--limit must be a positive number');
@@ -75,7 +74,7 @@ function parseArgs(argv) {
 
 function usage() {
   return `Quackverse external art rebuilder\n\n` +
-    `Runs outside Nebula Arcade. It asks Nebula Arcade for the canonical per-card prompt, generates one high-resolution image through StreamWeaver, uploads it through Nebula Arcade's existing protected art API, then asks the existing DSH renderer to make/save the hover GIF.\n\n` +
+    `Runs outside Nebula Arcade. It asks Nebula Arcade to generate and persist one high-resolution master per card through its protected art API (verified-free Pollinations lane; StreamWeaver /api/ai/image is not served in Apollo), then asks the existing DSH renderer to make/save the hover GIF.\n\n` +
     `Required environment:\n` +
     `  NEBULA_ARCADE_BOT_SECRET=<live bot secret>\n\n` +
     `Examples:\n` +
@@ -85,7 +84,7 @@ function usage() {
     `  node scripts/quackverse-art-rebuild.mjs --dry-run --limit 5\n\n` +
     `Defaults:\n` +
     `  Nebula Arcade: ${DEFAULT_NEBULA_ARCADE_URL}\n` +
-    `  StreamWeaver: ${DEFAULT_STREAMWEAVER_URL}\n` +
+
     `  Resolution: ${DEFAULT_RESOLUTION}\n` +
     `  Provider: ${DEFAULT_PROVIDER}\n`;
 }
@@ -185,7 +184,7 @@ async function previewPrompt(options, cardId, instructions) {
       missingOnly: false,
       cardIds: [cardId],
       limit: 1,
-      customInstructions: instructions,
+      customInstructions: `${instructions} Avoid: ${NEGATIVE_PROMPT}.`,
     }),
   }, `Card #${cardId} prompt preview`);
   const result = (data?.results || [])[0];
@@ -200,44 +199,31 @@ function rewritePromptResolution(prompt, resolution) {
   return `${value} Native output request: ${resolution}. Render the final image at this resolution rather than as a contact sheet or source sheet.`;
 }
 
-async function generateWithStreamWeaver(options, prompt, cardId) {
+async function generateWithNebula(options, instructions, cardId) {
   const resolutions = [options.resolution];
   if (options.fallbackResolution && options.fallbackResolution !== options.resolution) resolutions.push(options.fallbackResolution);
   let lastError = null;
 
   for (const resolution of resolutions) {
     try {
-      const seed = options.seed + Number(cardId);
-      const raw = await requestJson(`${options.streamweaverUrl}/api/ai/image`, {
+      const data = await requestJson(`${options.nebulaArcadeUrl}/api/quackverse/art/generate`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-mountainview-bridge': '1',
-        },
+        headers: botHeaders(options, { 'Content-Type': 'application/json' }),
         body: JSON.stringify({
-          prompt: rewritePromptResolution(prompt, resolution),
-          scope: 'public',
-          tenantId: options.tenantId,
+          previewOnly: false,
+          cardIds: [cardId],
+          customInstructions: `${instructions} Avoid: ${NEGATIVE_PROMPT}.`,
+          provider: options.provider,
           resolution,
-          numImages: 1,
-          providerOverride: options.provider,
-          providerParams: {
-            negativePrompt: NEGATIVE_PROMPT,
-            seed,
-          },
+          seed: options.seed + Number(cardId),
         }),
-      }, `Card #${cardId} StreamWeaver generation at ${resolution}`);
-      const data = raw?.data && typeof raw.data === 'object' ? raw.data : raw;
-      const candidates = [
-        ...(Array.isArray(data?.persistedImageUrls) ? data.persistedImageUrls : []),
-        ...(Array.isArray(data?.images) ? data.images : []),
-        data?.persistedImageUrl,
-        data?.image,
-        data?.imageResourceUrl,
-      ].map((value) => String(value || '').trim()).filter(Boolean);
-      const imageUrl = candidates[0];
-      if (!imageUrl) throw new Error('StreamWeaver returned no image URL');
-      return { imageUrl: new URL(imageUrl, options.streamweaverUrl).toString(), resolution, provider: data?.provider || options.provider };
+      }, `Card #${cardId} Nebula generation at ${resolution}`);
+      const result = (data?.results || [])[0];
+      if (!result?.static) {
+        const detail = (data?.errors || [])[0]?.error || 'no static master was persisted';
+        throw new Error(`Nebula generation returned no persisted master: ${detail}`);
+      }
+      return { provider: result.provider || options.provider, resolution: result.resolution || resolution };
     } catch (error) {
       lastError = error;
       if (resolution !== resolutions[resolutions.length - 1]) {
@@ -247,42 +233,6 @@ async function generateWithStreamWeaver(options, prompt, cardId) {
     }
   }
   throw lastError || new Error(`Card #${cardId} generation failed`);
-}
-
-async function downloadImage(imageUrl, cardId) {
-  const response = await fetch(imageUrl);
-  if (!response.ok) throw new Error(`Card #${cardId} generated image download failed: ${response.status}`);
-  const mimeType = String(response.headers.get('content-type') || 'image/png').split(';')[0].trim().toLowerCase();
-  if (!mimeType.startsWith('image/')) throw new Error(`Card #${cardId} generated asset is not an image (${mimeType})`);
-  const bytes = Buffer.from(await response.arrayBuffer());
-  if (!bytes.length) throw new Error(`Card #${cardId} generated image was empty`);
-  if (bytes.length > 20 * 1024 * 1024) throw new Error(`Card #${cardId} image exceeds Nebula Arcade's 20MB upload limit`);
-  return { bytes, mimeType };
-}
-
-function extensionForMime(mimeType) {
-  if (mimeType.includes('webp')) return 'webp';
-  if (mimeType.includes('jpeg') || mimeType.includes('jpg')) return 'jpg';
-  if (mimeType.includes('avif')) return 'avif';
-  if (mimeType.includes('gif')) return 'gif';
-  return 'png';
-}
-
-async function uploadStatic(options, cardId, image, generation) {
-  const ext = extensionForMime(image.mimeType);
-  return requestJson(`${options.nebulaArcadeUrl}/api/quackverse/art`, {
-    method: 'POST',
-    headers: botHeaders(options, { 'Content-Type': 'application/json' }),
-    body: JSON.stringify({
-      cardId,
-      variant: 'static',
-      file: {
-        fileName: `external-${generation.provider || options.provider}-${generation.resolution}-card-${String(cardId).padStart(3, '0')}.${ext}`,
-        mimeType: image.mimeType,
-        base64: image.bytes.toString('base64'),
-      },
-    }),
-  }, `Card #${cardId} static upload`);
 }
 
 async function animateAndPersist(options, cardId) {
@@ -388,11 +338,8 @@ async function main() {
         const preview = await previewPrompt(options, cardId, instructions);
         const gender = genderPlan.feminine.has(cardId) ? 'feminine' : genderPlan.masculine.has(cardId) ? 'masculine' : 'n/a';
         console.log(`  generating one ${gender} ${preview.type || 'card'} image...`);
-        const generation = await generateWithStreamWeaver(options, preview.prompt, cardId);
-        console.log(`  generated via ${generation.provider} at ${generation.resolution}; downloading...`);
-        const image = await downloadImage(generation.imageUrl, cardId);
-        console.log(`  uploading ${Math.round(image.bytes.length / 1024)} KB static master through Nebula Arcade API...`);
-        await uploadStatic(options, cardId, image, generation);
+        const generation = await generateWithNebula(options, instructions, cardId);
+        console.log(`  generated and persisted static master via ${generation.provider} at ${generation.resolution}`);
       } else {
         console.log('  static master already exists; keeping it and resuming animation');
       }
