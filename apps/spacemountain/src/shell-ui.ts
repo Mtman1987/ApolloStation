@@ -193,10 +193,14 @@ export class SpaceMountainShellUi {
     main.style.setProperty("height", "auto", "important");
     main.style.setProperty("min-height", "0", "important");
     main.style.setProperty("margin", "0", "important");
-    if (root.dataset.spmtView === "app") {
+    if (root.dataset.spmtView === "app" && main.querySelector("[data-shell-app-frame]")) {
       main.style.setProperty("padding", "0", "important");
       main.style.setProperty("overflow", "hidden", "important");
-    } else if (root.dataset.spmtView === "account" || root.dataset.spmtView === "settings" || root.dataset.spmtView === "apps") {
+    } else if (root.dataset.spmtView === "app" || root.dataset.spmtView === "account" || root.dataset.spmtView === "settings" || root.dataset.spmtView === "apps") {
+      // Renderer apps (Commlink, Stellar Core) also land here: they render
+      // document pages directly into main with no iframe, so the framed-app
+      // overflow:hidden above would clip every section below the box with
+      // no way to scroll to it — the Stellar page showed only fragments.
       // Document views render in the same fixed main box the geometry sets
       // above, but their pages run taller than the box. The stylesheet's
       // unscoped overflow:hidden on .spmt-space-main then clipped the page

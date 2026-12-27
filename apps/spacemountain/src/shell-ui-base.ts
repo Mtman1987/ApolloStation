@@ -1414,7 +1414,7 @@ export const SPACE_MOUNTAIN_CSS = `.spmt-space-root{--accent:#ff7a18;--accent2:#
 // Commlink owns one bounded app panel. Every nested grid permits its message
 // area to shrink; only the feed, saved views and dialogs scroll.
 const COMMLINK_LAYOUT_CSS = `
-.cosmo-page{height:100%;min-height:0;min-width:0;display:flex;flex-direction:column;gap:8px;container:commlink / inline-size;color:#e5edf7}
+.cosmo-page{position:relative;height:100%;max-height:100%;overflow:hidden;min-height:0;min-width:0;display:flex;flex-direction:column;gap:8px;container:commlink / inline-size;color:#e5edf7}
 .cosmo-page .spmt-forum-drawer{position:absolute;inset:0;z-index:12;overflow:auto;padding:18px;border:1px solid var(--theme-border);border-radius:20px;background:rgba(5,10,18,.97);backdrop-filter:blur(20px)}.cosmo-page .spmt-forum-drawer[hidden]{display:none}.cosmo-page .spmt-forum-drawer>header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}.cosmo-page .spmt-forum-drawer>header h2{margin:0;font-size:20px}
 .cosmo-page *{box-sizing:border-box}
 .cosmo-page>.spmt-source-notice{flex:none;margin:0;padding:10px 14px}
