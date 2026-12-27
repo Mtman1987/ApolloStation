@@ -99,6 +99,13 @@ export interface AutomationTwitchSlowModeRequest {
   tenantId: string;
 }
 
+export interface AutomationTwitchRaidRequest {
+  operation: "start" | "cancel";
+  /** Target channel login for a start; ignored for a cancel. */
+  userName?: string;
+  tenantId: string;
+}
+
 export interface AutomationTwitchUserInfoRequest {
   /** The Twitch login to look up (a leading @ is stripped by the host). */
   userName: string;
@@ -201,6 +208,14 @@ export interface AutomationHostServices {
    * reauthorization before this road answers). */
   twitchSlowMode?: (
     request: AutomationTwitchSlowModeRequest,
+  ) => Promise<boolean>;
+  /** Starts/cancels a Twitch raid through the tenant's SPMT provider
+   * grant (raids:manage, registered in twitch-grants with
+   * channel:manage:raids; broadcaster authorization picks the scope
+   * up from that map, so existing authorizations need one
+   * reauthorization before this road answers). */
+  twitchRaid?: (
+    request: AutomationTwitchRaidRequest,
   ) => Promise<boolean>;
   /** Sends a Discord message through the connected Discord service. */
   discordSend?: (channelId: string, message: string) => Promise<void>;
@@ -514,6 +529,28 @@ export async function setTwitchSlowMode(
   return services.twitchSlowMode({
     enabled,
     waitSeconds,
+    tenantId: requireTenant(tenantId),
+  });
+}
+
+export async function startTwitchRaid(
+  userName: string,
+  tenantId?: string,
+): Promise<boolean> {
+  if (!services.twitchRaid) return false;
+  return services.twitchRaid({
+    operation: "start",
+    userName,
+    tenantId: requireTenant(tenantId),
+  });
+}
+
+export async function cancelTwitchRaid(
+  tenantId?: string,
+): Promise<boolean> {
+  if (!services.twitchRaid) return false;
+  return services.twitchRaid({
+    operation: "cancel",
     tenantId: requireTenant(tenantId),
   });
 }

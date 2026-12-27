@@ -6,7 +6,7 @@
 import { SubAction } from '../types.js';
 import { ExecutionContext } from '../SubActionExecutor.js';
 import { SubActionHandlerResult } from './SubActionHandlers.js';
-import { banUser, clearTwitchChat, createTwitchMarker, deleteTwitchChatMessage, getBroadcastUser, getTwitchUserInfo, runTwitchCommercial, sendChatMessage, sendTwitchShoutout, setTwitchChannelGame, setTwitchSlowMode, setTwitchChannelTitle, timeoutUser, unbanUser, updateTwitchReward } from '../automation-host.js';
+import { banUser, clearTwitchChat, createTwitchMarker, deleteTwitchChatMessage, getBroadcastUser, getTwitchUserInfo, runTwitchCommercial, sendChatMessage, sendTwitchShoutout, startTwitchRaid, cancelTwitchRaid, setTwitchChannelGame, setTwitchSlowMode, setTwitchChannelTitle, timeoutUser, unbanUser, updateTwitchReward } from '../automation-host.js';
 import {
   addUserToGroup,
   removeUserFromGroup,
@@ -14,13 +14,14 @@ import {
 } from '../automation-variables-store.js';
 
 // No Apollo host ever injects a Twitch service (setTwitchService has no
-// caller). Send message, delete message/clear chat, slow mode,
+// caller). Send message, delete message/clear chat, slow mode, raid
+// start/cancel,
 // timeout/ban/unban,
 // set title/game, shoutout, channel-point reward update/pause, run
 // commercial, create marker, get user info, and user groups have real
 // host roads
 // (SPMT provider grants); the handlers below do not, so they must fail
-// plainly instead of reporting success for a raid or poll that never
+// plainly instead of reporting success for a poll that never
 // happened.
 function notConnected(action: string): SubActionHandlerResult {
   return {
@@ -381,9 +382,11 @@ export class TwitchHandlers {
     try {
       console.log(`[Twitch] Start raid to: ${userName}`);
       
-      if (!this.twitchService) return notConnected('start raid');
       if (this.twitchService) {
         await this.twitchService.startRaid(userName);
+      } else {
+        const ok = await startTwitchRaid(userName, context.tenantId);
+        if (!ok) throw new Error('start raid was rejected or Twitch raid access is not connected');
       }
       
       return { success: true };
@@ -396,9 +399,11 @@ export class TwitchHandlers {
     try {
       console.log(`[Twitch] Cancel raid`);
       
-      if (!this.twitchService) return notConnected('cancel raid');
       if (this.twitchService) {
         await this.twitchService.cancelRaid();
+      } else {
+        const ok = await cancelTwitchRaid(context.tenantId);
+        if (!ok) throw new Error('cancel raid was rejected or Twitch raid access is not connected');
       }
       
       return { success: true };
