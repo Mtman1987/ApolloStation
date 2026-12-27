@@ -6,7 +6,7 @@
 import { SubAction } from '../types.js';
 import { ExecutionContext } from '../SubActionExecutor.js';
 import { SubActionHandlerResult } from './SubActionHandlers.js';
-import { banUser, clearTwitchChat, createTwitchMarker, deleteTwitchChatMessage, getBroadcastUser, getTwitchUserInfo, runTwitchCommercial, sendChatMessage, sendTwitchShoutout, startTwitchRaid, cancelTwitchRaid, setTwitchChannelGame, setTwitchSlowMode, setTwitchChannelTitle, timeoutUser, unbanUser, updateTwitchReward } from '../automation-host.js';
+import { banUser, clearTwitchChat, createTwitchMarker, deleteTwitchChatMessage, getBroadcastUser, getTwitchUserInfo, runTwitchCommercial, sendChatMessage, sendTwitchShoutout, startTwitchRaid, cancelTwitchRaid, createTwitchPoll, endTwitchPoll, setTwitchChannelGame, setTwitchSlowMode, setTwitchChannelTitle, timeoutUser, unbanUser, updateTwitchReward } from '../automation-host.js';
 import {
   addUserToGroup,
   removeUserFromGroup,
@@ -14,21 +14,10 @@ import {
 } from '../automation-variables-store.js';
 
 // No Apollo host ever injects a Twitch service (setTwitchService has no
-// caller). Send message, delete message/clear chat, slow mode, raid
-// start/cancel,
-// timeout/ban/unban,
-// set title/game, shoutout, channel-point reward update/pause, run
-// commercial, create marker, get user info, and user groups have real
-// host roads
-// (SPMT provider grants); the handlers below do not, so they must fail
-// plainly instead of reporting success for a poll that never
-// happened.
-function notConnected(action: string): SubActionHandlerResult {
-  return {
-    success: false,
-    error: `Twitch ${action} is not connected in Apollo yet, so nothing was done.`,
-  };
-}
+// caller). Every handler below has a real host road (SPMT provider
+// grants); when that road rejects or is not connected the handler
+// fails plainly instead of reporting success for an action that
+// never happened.
 
 export class TwitchHandlers {
   private static twitchService: any; // Will be injected
@@ -466,9 +455,11 @@ export class TwitchHandlers {
     try {
       console.log(`[Twitch] Create poll: ${title}`);
       
-      if (!this.twitchService) return notConnected('create poll');
       if (this.twitchService) {
         await this.twitchService.createPoll(title, choices, duration);
+      } else {
+        const ok = await createTwitchPoll(title, choices, duration, context.tenantId);
+        if (!ok) throw new Error('create poll was rejected or Twitch poll access is not connected');
       }
       
       return { success: true };
@@ -484,9 +475,11 @@ export class TwitchHandlers {
     try {
       console.log(`[Twitch] End poll: ${pollId} (${status})`);
       
-      if (!this.twitchService) return notConnected('end poll');
       if (this.twitchService) {
         await this.twitchService.endPoll(pollId, status);
+      } else {
+        const ok = await endTwitchPoll(pollId, status, context.tenantId);
+        if (!ok) throw new Error('end poll was rejected or Twitch poll access is not connected');
       }
       
       return { success: true };
