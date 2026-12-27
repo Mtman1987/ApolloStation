@@ -61,3 +61,38 @@ test("ai image donor shape", async () => {
   const r = await handleAiImageRoute({ generate: gen }, { "x-mountainview-bridge": "1" }, { prompt: "duck", scope: "public" });
   assert.equal(r.body.data.persistedImageUrls[0], "https://example.com/a.png");
 });
+
+test("generate non-preview requires x-bot-secret and refuses named non-free provider", async () => {
+  assert.equal((await handleQuackverseArtRoute(deps, "POST", "/api/quackverse/art/generate", {}, { cardIds: [1] })).status, 401);
+  const r = await handleQuackverseArtRoute(deps, "POST", "/api/quackverse/art/generate", { "x-bot-secret": "s3cret" }, { cardIds: [1], provider: "seaart" });
+  assert.equal(r.status, 501); assert.match(r.body.error, /does not silently downgrade/);
+});
+test("generate non-preview renders via free Pollinations lane and persists master", async () => {
+  const puts = [];
+  const genDeps = {
+    ...deps, imageOrigin: "https://image.example",
+    art: { ...deps.art, put: (t, id, variant, bytes) => { puts.push([variant, bytes.length]); return { cardId: id, variant }; } },
+    fetchImpl: async (url, init) => {
+      assert.match(url, /^https:\/\/image\.example\/prompt\//);
+      assert.match(decodeURIComponent(url), /a duck gold/);
+      assert.match(url, /width=1536&height=960&seed=1988/);
+      return { ok: true, status: 200, headers: new Headers({ "content-type": "image/png" }),
+        arrayBuffer: async () => new TextEncoder().encode("png-bytes").buffer };
+    },
+  };
+  const r = await handleQuackverseArtRoute(genDeps, "POST", "/api/quackverse/art/generate",
+    { "x-bot-secret": "s3cret" }, { cardIds: [1], customInstructions: "gold", resolution: "1536x960" });
+  assert.equal(r.status, 200); assert.equal(r.body.success, true);
+  assert.equal(r.body.results[0].provider, "pollinations");
+  assert.deepEqual(puts, [["master", 9]]);
+});
+test("generate non-preview retries once on free-tier rate limit, then surfaces failure", async () => {
+  let calls = 0;
+  const genDeps = { ...deps, retryDelayMs: 1,
+    fetchImpl: async () => { calls += 1; return { ok: false, status: 429, headers: new Headers(),
+      text: async () => "Retry after 45s", arrayBuffer: async () => new ArrayBuffer(0) }; } };
+  const r = await handleQuackverseArtRoute(genDeps, "POST", "/api/quackverse/art/generate",
+    { "x-bot-secret": "s3cret" }, { cardIds: [1] });
+  assert.equal(calls, 2); assert.equal(r.status, 502);
+  assert.match(r.body.errors[0].error, /HTTP 429/);
+});

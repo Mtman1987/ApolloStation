@@ -16,6 +16,7 @@ for a split deployment.
 | App / path | Env name | Suggested Apollo value | Code default (fallback) |
 |------------|----------|------------------------|-------------------------|
 | Nebula Mosaic image generation | `MOSAIC_IMAGE_PROVIDER` | Pollinations direct from Node 2 (no StreamWeaver hop) | `pollinations` |
+| Nebula Quackverse art generation | `QUACKVERSE_IMAGE_PROVIDER` (rebuild script) | Pollinations direct from Node 2 (no StreamWeaver `/api/ai/image` hop; that path is not served), x-bot-secret gated, master persisted by Nebula; a named non-pollinations provider is refused, never silently downgraded | `pollinations` |
 | HearMeOut Lounge / donor bridge | `HEARMEOUT_DONOR_ORIGIN` | `https://apollo-node-2.hostless.app` (now the code default; `/api/internal/lounge/media` served by Apollo HearMeOut on Node 2) | `https://apollo-node-2.hostless.app` |
 | HearMeOut prepared media / voice bridge | `HEARMEOUT_VOICE_BRIDGE_ORIGIN` | Node 2 loopback worker `http://127.0.0.1:3215` (default in start-node) | donor `/watch/youtube/*`, `/voice-bridge`, `/persona` routes in services/hearmeout-voice; retired Fly origin rejected |
 | HMO spotlight broadcast | `SPOTLIGHT_ENDPOINT` | DSH community-spotlight on Node 1 when live | `https://apollo-node-1.hostless.app/api/community-spotlight` |
