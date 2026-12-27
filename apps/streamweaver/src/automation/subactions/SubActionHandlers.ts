@@ -5,7 +5,7 @@
 
 import { SubAction } from '../types.js';
 import { ExecutionContext } from '../SubActionExecutor.js';
-import { applySavedSink } from '../automation-host.js';
+import { applySavedSink, setAutomationActionState } from '../automation-host.js';
 import { readAutomationFile, writeAutomationFile } from '../automation-variables-store.js';
 
 export interface SubActionHandlerResult {
@@ -402,7 +402,17 @@ export class MediaHandlers {
     
     try {
       if (typeof Audio === 'undefined') {
-        (globalThis as any).broadcast?.({
+        // Server runtime: playback needs a connected overlay/companion
+        // broadcast road. Nothing in Apollo assigns globalThis.broadcast,
+        // so without one the sound never plays and must not fake success.
+        const broadcast = (globalThis as any).broadcast;
+        if (typeof broadcast !== 'function') {
+          return {
+            success: false,
+            error: 'Play sound is not connected in Apollo yet, so nothing was played.',
+          };
+        }
+        broadcast({
           type: 'play-sound',
           payload: { soundFile, volume, finishBeforeContinuing },
         });
@@ -530,7 +540,7 @@ export class ActionControlHandlers {
 
     if (!actionId) {
       console.log(`[Run Action] No action ID provided`);
-      return { success: true };
+      return { success: false, error: 'Run Action: no action ID provided, so nothing was run.' };
     }
 
     if (!context.runActionById) {
@@ -555,10 +565,15 @@ export class ActionControlHandlers {
             ? 'enable'
             : 'toggle';
     
-    // TODO: Update action state via ActionManager
     console.log(`[Set Action State] Action ID: ${actionId}, State: ${state}`);
-    
-    return { success: true };
+
+    if (!actionId) {
+      return { success: false, error: 'Set Action State: no action ID provided, so nothing was changed.' };
+    }
+    const ok = setAutomationActionState(actionId, state, context.tenantId);
+    return ok
+      ? { success: true, variables: { actionId, actionState: state } }
+      : { success: false, error: `Set Action State: action ${actionId} was not found, so nothing was changed.` };
   }
 }
 

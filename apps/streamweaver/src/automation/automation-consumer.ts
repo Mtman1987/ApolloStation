@@ -63,6 +63,16 @@ export class StreamWeaverAutomationConsumer {
       actionById: (tenantId, actionId) =>
         this.engineFor(tenantId).getActionManager().getAction(actionId) ??
         undefined,
+      setActionState: (tenantId, actionId, state) => {
+        const manager = this.engineFor(tenantId).getActionManager();
+        const action = manager.getAction(actionId);
+        if (!action) return false;
+        const enabled =
+          state === "enable" ? true : state === "disable" ? false : !action.enabled;
+        if (!manager.updateAction(actionId, { enabled })) return false;
+        this.saveConfiguration(tenantId);
+        return true;
+      },
       commandsList: (tenantId) =>
         this.engineFor(tenantId)
           .getCommandManager()
