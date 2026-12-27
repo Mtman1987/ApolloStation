@@ -24,7 +24,7 @@ async function fixture(run){const dir=mkdtempSync(join(tmpdir(),'twitch-bot-'));
  }finally{if(web)await web.close();await service.close();rmSync(dir,{recursive:true,force:true})}}
 const result=r=>new URL(r.headers.get('location')).searchParams;
 test('Twitch bot consent binds owner, cookie, expected account and one-time state',async()=>fixture(async f=>{
- assert.equal((await f.begin('viewer')).response.status,403);assert.equal((await f.begin('other')).response.status,403);assert.equal((await f.begin('owner',{broadcasterId:'unknown'})).response.status,403);
+ assert.equal((await f.begin('viewer')).response.status,403);assert.equal((await f.begin('other')).response.status,403);const unlinked=await f.begin('owner',{broadcasterId:'unknown'});assert.equal(unlinked.response.status,403);assert.match((await unlinked.response.json()).message,/No Twitch link for broadcaster unknown is saved for your account/);
  const p=await f.begin();assert.equal(p.target.origin,'https://id.twitch.tv');assert.equal(p.target.searchParams.get('force_verify'),'true');assert.equal(p.target.searchParams.get('scope'),'chat:read chat:edit');assert.equal(p.target.searchParams.get('redirect_uri'),'https://spmt.test/v1/onboarding/twitch/callback');
  assert.ok(result(await f.callback(p,'viewer')).get('botError'));assert.ok(result(await f.callback(p,'owner','wrong')).get('botError'));assert.equal(f.calls.length,0);
  assert.equal(result(await f.callback(p)).get('botConnected'),'1');assert.match(result(await f.callback(p)).get('botError'),/expired/);assert.equal(f.calls.length,3);
@@ -52,7 +52,7 @@ test('reserved Count identity cannot be authorized or replaced through an ordina
 test('Twitch callback rejects wrong client, missing scope and revoked workspace access',async()=>fixture(async f=>{
  let p=await f.begin();f.setIdentity({client_id:'foreign-client'});assert.match(result(await f.callback(p)).get('botError'),/no longer valid/);
  p=await f.begin();f.setIdentity({client_id:'twitch-client',scopes:['chat:read']});assert.match(result(await f.callback(p)).get('botError'),/no longer valid/);
- p=await f.begin();f.setIdentity({scopes:['chat:read','chat:edit']});f.onLookup(()=>f.service.authority.unlinkProvider('owner','twitch','100'));assert.match(result(await f.callback(p)).get('botError'),/authorization changed/);assert.equal(f.service.providerCredentials.get('a','twitch','200'),undefined);
+ p=await f.begin();f.setIdentity({scopes:['chat:read','chat:edit']});f.onLookup(()=>f.service.authority.unlinkProvider('owner','twitch','100'));assert.match(result(await f.callback(p)).get('botError'),/No Twitch link for broadcaster 100 is saved/);assert.equal(f.service.providerCredentials.get('a','twitch','200'),undefined);
 }));
 test('gateway uses discovered bot, replaces its sender and stops after disconnect',async()=>fixture(async f=>{
  assert.equal(result(await f.callback(await f.begin())).get('botConnected'),'1');
