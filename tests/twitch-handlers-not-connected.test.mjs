@@ -3,7 +3,7 @@ import test from "node:test";
 import { TwitchHandlers } from "../apps/streamweaver/dist/automation/subactions/TwitchHandlers.js";
 
 // No Apollo host ever injects a Twitch service (setTwitchService has no
-// caller). Send message, timeout/ban/unban, set title/game, and user groups
+// caller). Send message, timeout/ban/unban, set title/game, shoutout, and user groups
 // have real host roads (SPMT provider grants); these handlers do not, so
 // they must fail plainly instead of reporting success for a raid, poll, or
 // reward update that never happened, and get-user-info must not invent
@@ -19,7 +19,7 @@ test("unbound Twitch handlers fail plainly, never fake success", async () => {
     [TwitchHandlers.handleTwitchCreateMarker({ description: "clip" }, ctx), /Twitch create marker is not connected/],
     [TwitchHandlers.handleTwitchRunCommercial({ duration: 30 }, ctx), /Twitch run commercial is not connected/],
     [TwitchHandlers.handleTwitchGetUserInfo({ userName: "someone" }, ctx), /Twitch get user info is not connected/],
-    [TwitchHandlers.handleTwitchSendShoutout({ userName: "someone" }, ctx), /Twitch send shoutout is not connected/],
+    [TwitchHandlers.handleTwitchSendShoutout({ userName: "someone" }, ctx), /shoutout was rejected or Twitch shoutout access is not connected/],
     [TwitchHandlers.handleTwitchStartRaid({ userName: "someone" }, ctx), /Twitch start raid is not connected/],
     [TwitchHandlers.handleTwitchCancelRaid({}, ctx), /Twitch cancel raid is not connected/],
     [TwitchHandlers.handleTwitchUpdateReward({ rewardId: "r1", updates: {} }, ctx), /Twitch update reward is not connected/],

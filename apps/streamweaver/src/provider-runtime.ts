@@ -345,6 +345,25 @@ export class StreamWeaverProviderRuntime {
         return response.ok;
       } catch { return false; }
     } : undefined;
+    const twitchShoutout = grants ? async (request: import("./automation/automation-host.js").AutomationTwitchShoutoutRequest): Promise<boolean> => {
+      // Same login cleaning the Twitch command adapter's sendShoutout uses.
+      const login = request.userName.trim().replace(/^@/, "").toLowerCase();
+      if (!/^[a-z0-9_]{1,25}$/.test(login)) return false;
+      const grant = await grants.getGrant({ tenantId: request.tenantId, capability: "shoutouts:manage" });
+      if (grant.status !== "ready") return false;
+      const fetchImpl = options.providerFetch ?? fetch;
+      const headers = { "client-id": grant.clientId, authorization: `Bearer ${grant.accessToken}`, accept: "application/json" };
+      try {
+        const userResponse = await fetchImpl(`https://api.twitch.tv/helix/users?login=${encodeURIComponent(login)}`, { headers, signal: AbortSignal.timeout(15_000) });
+        if (!userResponse.ok) return false;
+        const userJson = await userResponse.json() as { data?: Array<{ id?: string }> };
+        const targetId = userJson.data?.[0]?.id;
+        if (!targetId) return false;
+        const moderatorId = grant.moderatorId ?? grant.broadcasterId;
+        const response = await fetchImpl(`https://api.twitch.tv/helix/chat/shoutouts?from_broadcaster_id=${encodeURIComponent(grant.broadcasterId)}&to_broadcaster_id=${encodeURIComponent(targetId)}&moderator_id=${encodeURIComponent(moderatorId)}`, { method: "POST", headers, signal: AbortSignal.timeout(15_000) });
+        return response.ok;
+      } catch { return false; }
+    } : undefined;
     this.automation = new StreamWeaverAutomationConsumer({
       databasePath: options.databasePath,
       economy: this.economy,
@@ -353,6 +372,7 @@ export class StreamWeaverProviderRuntime {
       enabled: options.allowProviderWrites === true && options.simulation !== true,
       ...(twitchModeration ? { twitchModeration } : {}),
       ...(twitchChannel ? { twitchChannel } : {}),
+      ...(twitchShoutout ? { twitchShoutout } : {}),
       botName: (tenantId) => this.settings.get(tenantId)?.displayName,
       // %broadcastUser% is the tenant's own Twitch channel login (the
       // desired Twitch connection's channelId), never a hardcoded name.
