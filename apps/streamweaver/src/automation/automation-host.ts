@@ -63,6 +63,14 @@ export interface AutomationTwitchShoutoutRequest {
   tenantId: string;
 }
 
+export interface AutomationTwitchRewardRequest {
+  /** The channel-point custom reward id to update. */
+  rewardId: string;
+  /** Helix custom-reward fields to change (allowlisted by the host). */
+  updates: Record<string, unknown>;
+  tenantId: string;
+}
+
 export interface AutomationTwitchChannelRequest {
   operation: "set-title" | "set-game";
   /** The new stream title, or the game/category name to search for. */
@@ -104,6 +112,12 @@ export interface AutomationHostServices {
    * sendShoutout already uses). */
   twitchShoutout?: (
     request: AutomationTwitchShoutoutRequest,
+  ) => Promise<boolean>;
+  /** Updates a channel-point reward through the tenant's SPMT provider
+   * grant (rewards:manage, the same grant the Twitch command adapter's
+   * reward methods already use). */
+  twitchReward?: (
+    request: AutomationTwitchRewardRequest,
   ) => Promise<boolean>;
   /** Sends a Discord message through the connected Discord service. */
   discordSend?: (channelId: string, message: string) => Promise<void>;
@@ -338,6 +352,19 @@ export async function sendTwitchShoutout(
   if (!services.twitchShoutout) return false;
   return services.twitchShoutout({
     userName,
+    tenantId: requireTenant(tenantId),
+  });
+}
+
+export async function updateTwitchReward(
+  rewardId: string,
+  updates: Record<string, unknown>,
+  tenantId?: string,
+): Promise<boolean> {
+  if (!services.twitchReward) return false;
+  return services.twitchReward({
+    rewardId,
+    updates,
     tenantId: requireTenant(tenantId),
   });
 }

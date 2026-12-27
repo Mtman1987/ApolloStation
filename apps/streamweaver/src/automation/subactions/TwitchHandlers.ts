@@ -6,7 +6,7 @@
 import { SubAction } from '../types.js';
 import { ExecutionContext } from '../SubActionExecutor.js';
 import { SubActionHandlerResult } from './SubActionHandlers.js';
-import { banUser, getBroadcastUser, sendChatMessage, sendTwitchShoutout, setTwitchChannelGame, setTwitchChannelTitle, timeoutUser, unbanUser } from '../automation-host.js';
+import { banUser, getBroadcastUser, sendChatMessage, sendTwitchShoutout, setTwitchChannelGame, setTwitchChannelTitle, timeoutUser, unbanUser, updateTwitchReward } from '../automation-host.js';
 import {
   addUserToGroup,
   removeUserFromGroup,
@@ -14,11 +14,11 @@ import {
 } from '../automation-variables-store.js';
 
 // No Apollo host ever injects a Twitch service (setTwitchService has no
-// caller). Send message, timeout/ban/unban, set title/game, shoutout, and user groups
-// have real host roads (SPMT provider grants); the handlers below do not,
-// so they must fail plainly instead of reporting success for a raid, poll,
-// or reward update that never happened, and get-user-info must not invent
-// empty variables.
+// caller). Send message, timeout/ban/unban, set title/game, shoutout,
+// channel-point reward update/pause, and user groups have real host roads
+// (SPMT provider grants); the handlers below do not, so they must fail
+// plainly instead of reporting success for a raid or poll that never
+// happened, and get-user-info must not invent empty variables.
 function notConnected(action: string): SubActionHandlerResult {
   return {
     success: false,
@@ -394,9 +394,11 @@ export class TwitchHandlers {
     try {
       console.log(`[Twitch] Update reward: ${rewardId}`);
       
-      if (!this.twitchService) return notConnected('update reward');
       if (this.twitchService) {
         await this.twitchService.updateChannelPointReward(rewardId, updates);
+      } else {
+        const ok = await updateTwitchReward(rewardId, updates, context.tenantId);
+        if (!ok) throw new Error('reward update was rejected or Twitch reward access is not connected');
       }
       
       return { success: true };
@@ -412,9 +414,11 @@ export class TwitchHandlers {
     try {
       console.log(`[Twitch] ${paused ? 'Pause' : 'Unpause'} reward: ${rewardId}`);
       
-      if (!this.twitchService) return notConnected('pause reward');
       if (this.twitchService) {
         await this.twitchService.updateChannelPointReward(rewardId, { is_paused: paused });
+      } else {
+        const ok = await updateTwitchReward(rewardId, { is_paused: paused }, context.tenantId);
+        if (!ok) throw new Error('reward pause was rejected or Twitch reward access is not connected');
       }
       
       return { success: true };

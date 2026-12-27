@@ -364,6 +364,35 @@ export class StreamWeaverProviderRuntime {
         return response.ok;
       } catch { return false; }
     } : undefined;
+    const twitchReward = grants ? async (request: import("./automation/automation-host.js").AutomationTwitchRewardRequest): Promise<boolean> => {
+      const rewardId = request.rewardId.trim();
+      if (!/^[A-Za-z0-9_-]{1,128}$/.test(rewardId)) return false;
+      // Only Helix custom-reward fields, with their real types; anything
+      // else in the donor updates object is dropped, and an update with
+      // no surviving field fails instead of sending an empty PATCH.
+      const allowed: Record<string, "string" | "number" | "boolean"> = {
+        title: "string", prompt: "string", background_color: "string",
+        cost: "number", global_cooldown_seconds: "number", max_per_stream: "number", max_per_user_per_stream: "number",
+        is_enabled: "boolean", is_paused: "boolean", is_user_input_required: "boolean",
+        is_global_cooldown_enabled: "boolean", is_max_per_stream_enabled: "boolean",
+        is_max_per_user_per_stream_enabled: "boolean", should_redemptions_skip_request_queue: "boolean",
+      };
+      const body: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(request.updates ?? {})) {
+        if (allowed[key] === typeof value) body[key] = value;
+      }
+      if (typeof body.title === "string" && (body.title.length < 1 || body.title.length > 45)) return false;
+      if (typeof body.prompt === "string" && body.prompt.length > 200) return false;
+      if (typeof body.cost === "number" && (!Number.isInteger(body.cost) || body.cost < 1)) return false;
+      if (!Object.keys(body).length) return false;
+      const grant = await grants.getGrant({ tenantId: request.tenantId, capability: "rewards:manage" });
+      if (grant.status !== "ready") return false;
+      const fetchImpl = options.providerFetch ?? fetch;
+      try {
+        const response = await fetchImpl(`https://api.twitch.tv/helix/channel_points/custom_rewards?broadcaster_id=${encodeURIComponent(grant.broadcasterId)}&id=${encodeURIComponent(rewardId)}`, { method: "PATCH", headers: { "client-id": grant.clientId, authorization: `Bearer ${grant.accessToken}`, accept: "application/json", "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(15_000) });
+        return response.ok;
+      } catch { return false; }
+    } : undefined;
     this.automation = new StreamWeaverAutomationConsumer({
       databasePath: options.databasePath,
       economy: this.economy,
@@ -373,6 +402,7 @@ export class StreamWeaverProviderRuntime {
       ...(twitchModeration ? { twitchModeration } : {}),
       ...(twitchChannel ? { twitchChannel } : {}),
       ...(twitchShoutout ? { twitchShoutout } : {}),
+      ...(twitchReward ? { twitchReward } : {}),
       botName: (tenantId) => this.settings.get(tenantId)?.displayName,
       // %broadcastUser% is the tenant's own Twitch channel login (the
       // desired Twitch connection's channelId), never a hardcoded name.
