@@ -9,7 +9,8 @@ import { sendDiscordMessage } from '../automation-host.js';
 
 
 // The platform service setters below are never called by the Apollo host
-// (only Discord send-message has a real host road, via sendDiscordMessage),
+// (only Discord send-message has a real host road, via sendDiscordMessage
+// bound in provider-runtime to the tenant's SPMT Discord grant),
 // so these handlers used to log and report success for actions that never
 // happened -- a ban, role change, or DM the streamer believed went through.
 // Fail plainly instead until a real service is bound.
@@ -50,7 +51,7 @@ export class DiscordHandlers {
       } else if (this.discordService?.sendMessage) {
         await this.discordService.sendMessage(channelId, message);
       } else {
-        await sendDiscordMessage(channelId, message);
+        await sendDiscordMessage(channelId, message, context.tenantId);
       }
       
       return { success: true };
