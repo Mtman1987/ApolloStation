@@ -7,6 +7,11 @@ import { SubAction } from '../types.js';
 import { ExecutionContext } from '../SubActionExecutor.js';
 import { SubActionHandlerResult } from './SubActionHandlers.js';
 import { banUser, sendChatMessage, timeoutUser, unbanUser } from '../automation-host.js';
+import {
+  addUserToGroup,
+  removeUserFromGroup,
+  userInGroup,
+} from '../automation-variables-store.js';
 
 export class TwitchHandlers {
   private static twitchService: any; // Will be injected
@@ -432,9 +437,12 @@ export class TwitchHandlers {
     
     try {
       console.log(`[Twitch] Add ${userName} to group: ${groupName}`);
-      
-      // TODO: Implement user groups in storage
-      
+
+      if (!userName.trim() || !groupName.trim()) {
+        return { success: false, error: 'Add user to group needs a user name and a group name' };
+      }
+      await addUserToGroup(userName, groupName, context.tenantId);
+
       return { success: true };
     } catch (error) {
       return { success: false, error: `Failed to add user to group: ${error}` };
@@ -447,9 +455,12 @@ export class TwitchHandlers {
     
     try {
       console.log(`[Twitch] Remove ${userName} from group: ${groupName}`);
-      
-      // TODO: Implement user groups in storage
-      
+
+      if (!userName.trim() || !groupName.trim()) {
+        return { success: false, error: 'Remove user from group needs a user name and a group name' };
+      }
+      await removeUserFromGroup(userName, groupName, context.tenantId);
+
       return { success: true };
     } catch (error) {
       return { success: false, error: `Failed to remove user from group: ${error}` };
@@ -463,8 +474,10 @@ export class TwitchHandlers {
     try {
       console.log(`[Twitch] Check if ${userName} in group: ${groupName}`);
       
-      // TODO: Implement user groups in storage
-      const inGroup = false; // Placeholder
+      if (!userName.trim() || !groupName.trim()) {
+        return { success: false, error: 'Check user in group needs a user name and a group name' };
+      }
+      const inGroup = await userInGroup(userName, groupName, context.tenantId);
       
       return { 
         success: true,

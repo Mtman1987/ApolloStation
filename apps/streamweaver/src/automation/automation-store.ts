@@ -11,6 +11,10 @@ import { DatabaseSync } from "node:sqlite";
 export interface AutomationVariablesDataV1 {
   global: Record<string, unknown>;
   users: Record<string, Record<string, unknown>>;
+  /** Twitch user groups (donor Streamer.bot parity): group name -> member
+   * logins (lowercase). Optional so rows written before groups existed
+   * read back unchanged. */
+  groups?: Record<string, string[]>;
 }
 
 const EMPTY_VARIABLES: AutomationVariablesDataV1 = { global: {}, users: {} };
@@ -77,6 +81,7 @@ export class StreamWeaverAutomationStore {
           parsed.users && typeof parsed.users === "object" && !Array.isArray(parsed.users)
             ? (parsed.users as Record<string, Record<string, unknown>>)
             : {},
+        groups: sanitizeGroups(parsed.groups),
       };
     } catch {
       return structuredClone(EMPTY_VARIABLES);
@@ -95,4 +100,16 @@ export class StreamWeaverAutomationStore {
   close(): void {
     this.db.close();
   }
+}
+
+function sanitizeGroups(value: unknown): Record<string, string[]> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const groups: Record<string, string[]> = {};
+  for (const [name, members] of Object.entries(value as Record<string, unknown>)) {
+    if (!Array.isArray(members)) continue;
+    groups[name] = members.filter(
+      (member): member is string => typeof member === "string" && member.length > 0,
+    );
+  }
+  return groups;
 }

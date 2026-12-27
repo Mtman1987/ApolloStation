@@ -205,6 +205,12 @@ export class SubActionExecutor {
         result = await TwitchHandlers.handleTwitchRunCommercial(subAction, context);
       } else if (subAction.type === SubActionType.GET_USER_INFO || subAction.type === SubActionType.GET_USER_INFO_BY_LOGIN) {
         result = await TwitchHandlers.handleTwitchGetUserInfo(subAction, context);
+      } else if (subAction.type === SubActionType.TWITCH_ADD_USER_TO_GROUP) {
+        result = await TwitchHandlers.handleTwitchAddUserToGroup(subAction, context);
+      } else if (subAction.type === SubActionType.TWITCH_REMOVE_USER_FROM_GROUP) {
+        result = await TwitchHandlers.handleTwitchRemoveUserFromGroup(subAction, context);
+      } else if (subAction.type === SubActionType.TWITCH_USER_IN_GROUP) {
+        result = await TwitchHandlers.handleTwitchUserInGroup(subAction, context);
       }
       
       // OBS Handlers
