@@ -401,6 +401,43 @@ export class SubActionRegistry {
       handler: 'handleTwitchGetUserInfoByLogin'
     });
 
+    // Twitch - User Groups
+    this.register({
+      id: 2011,
+      name: 'Add User to Group',
+      category: 'Twitch/User',
+      description: 'Add a user to a named user group (created if it does not exist)',
+      fields: [
+        { name: 'userName', type: 'text', label: 'User Name (leave empty for trigger user)', required: false },
+        { name: 'groupName', type: 'text', label: 'Group Name', required: true }
+      ],
+      handler: 'handleTwitchAddUserToGroup'
+    });
+
+    this.register({
+      id: 2012,
+      name: 'Remove User from Group',
+      category: 'Twitch/User',
+      description: 'Remove a user from a named user group',
+      fields: [
+        { name: 'userName', type: 'text', label: 'User Name (leave empty for trigger user)', required: false },
+        { name: 'groupName', type: 'text', label: 'Group Name', required: true }
+      ],
+      handler: 'handleTwitchRemoveUserFromGroup'
+    });
+
+    this.register({
+      id: 2013,
+      name: 'Check User in Group',
+      category: 'Twitch/User',
+      description: 'Check whether a user is in a named user group; result is stored in the userInGroup variable',
+      fields: [
+        { name: 'userName', type: 'text', label: 'User Name (leave empty for trigger user)', required: false },
+        { name: 'groupName', type: 'text', label: 'Group Name', required: true }
+      ],
+      handler: 'handleTwitchUserInGroup'
+    });
+
     // OBS Studio - Scenes
     this.register({
       id: 25,

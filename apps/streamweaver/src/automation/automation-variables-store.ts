@@ -44,6 +44,7 @@ export async function replaceAutomationVariables(
   const clean: AutomationVariablesData = {
     global: next?.global ?? {},
     users: next?.users ?? {},
+    groups: next?.groups ?? {},
   };
   if (boundStore) {
     boundStore.setVariables(key, clean);
@@ -124,4 +125,81 @@ export async function deleteUserVariable(
   const data = await readAutomationVariables(tenantId);
   if (data.users[user]) delete data.users[user][key];
   await replaceAutomationVariables(data, tenantId);
+}
+
+/**
+ * Twitch user groups (donor Streamer.bot parity). Group names match
+ * case-insensitively and keep the spelling first created with; member
+ * logins are stored lowercase without a leading @, matching Twitch login
+ * identity. Groups live in the same per-tenant variables row as global and
+ * user variables, so they survive redeploys with the rest of the engine
+ * state and need no new table.
+ */
+export function normalizeGroupUser(userName: string): string {
+  return userName.trim().replace(/^@/, "").toLowerCase();
+}
+
+function findGroupKey(
+  groups: Record<string, string[]>,
+  groupName: string,
+): string | undefined {
+  const wanted = groupName.trim().toLowerCase();
+  return Object.keys(groups).find((name) => name.toLowerCase() === wanted);
+}
+
+export async function listUserGroups(
+  tenantId?: string,
+): Promise<Record<string, string[]>> {
+  const data = await readAutomationVariables(tenantId);
+  return structuredClone(data.groups ?? {});
+}
+
+export async function addUserToGroup(
+  userName: string,
+  groupName: string,
+  tenantId?: string,
+): Promise<boolean> {
+  const user = normalizeGroupUser(userName);
+  const group = groupName.trim();
+  if (!user || !group) return false;
+  const data = await readAutomationVariables(tenantId);
+  data.groups = data.groups ?? {};
+  const key = findGroupKey(data.groups, group) ?? group;
+  const members = data.groups[key] ?? [];
+  if (members.includes(user)) return true;
+  data.groups[key] = [...members, user];
+  await replaceAutomationVariables(data, tenantId);
+  return true;
+}
+
+export async function removeUserFromGroup(
+  userName: string,
+  groupName: string,
+  tenantId?: string,
+): Promise<boolean> {
+  const user = normalizeGroupUser(userName);
+  const group = groupName.trim();
+  if (!user || !group) return false;
+  const data = await readAutomationVariables(tenantId);
+  data.groups = data.groups ?? {};
+  const key = findGroupKey(data.groups, group);
+  if (!key) return true;
+  const members = (data.groups[key] ?? []).filter((member) => member !== user);
+  if (members.length) data.groups[key] = members;
+  else delete data.groups[key];
+  await replaceAutomationVariables(data, tenantId);
+  return true;
+}
+
+export async function userInGroup(
+  userName: string,
+  groupName: string,
+  tenantId?: string,
+): Promise<boolean> {
+  const user = normalizeGroupUser(userName);
+  const group = groupName.trim();
+  if (!user || !group) return false;
+  const groups = await listUserGroups(tenantId);
+  const key = findGroupKey(groups, group);
+  return key ? (groups[key] ?? []).includes(user) : false;
 }
