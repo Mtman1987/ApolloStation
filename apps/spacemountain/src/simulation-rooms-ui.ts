@@ -14,7 +14,7 @@ export function simulationRoomSlot(value: string | null | undefined): { roomId?:
 }
 
 const CSS = `
-.simulation-content{display:grid;gap:12px;color:#eef2fa;background:#0c1220;padding:12px;border-radius:16px;min-width:0}.simulation-content *{box-sizing:border-box}.simulation-content [hidden]{display:none!important}.simulation-toolbar,.simulation-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.simulation-toolbar{justify-content:space-between}.simulation-toolbar h2,.simulation-content p{margin:0}.simulation-content small,.simulation-help{color:#aab7cd;font-size:12px}.simulation-content button,.simulation-content select,.simulation-content textarea,.simulation-content input{font:inherit;color:inherit;background:#19243a;border:1px solid #485b7c;border-radius:8px;padding:9px;min-height:38px}.simulation-content button{cursor:pointer}.simulation-content button[aria-selected=true]{background:#294a7e;border-color:#77b5ff}.simulation-content button:disabled{opacity:.5;cursor:default}.simulation-rooms-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:10px}.simulation-room-card{padding:14px;border:1px solid #3b4b65;border-radius:12px;display:grid;gap:8px;background:#121e30}.simulation-room-card strong{overflow-wrap:anywhere}.simulation-studio{display:grid;gap:12px;min-width:0}.simulation-stage{width:100%;aspect-ratio:16/9;position:relative;overflow:hidden;border:1px solid #435675;border-radius:12px;background:radial-gradient(ellipse at center,#263a56,#060c17)}.simulation-stage iframe{display:block;width:100%;height:100%;border:0;background:transparent}.simulation-stage-caption{position:absolute;top:12px;left:12px;color:#b6c5d9;font-size:12px;pointer-events:none}.simulation-chat-panel{width:100%;aspect-ratio:16/9;display:flex;flex-direction:column;min-height:0;overflow:hidden;border:1px solid #435675;border-radius:12px;background:#101929}.simulation-chat-panel[data-provider=discord]{background:#313338;aspect-ratio:auto;min-height:440px;max-height:75vh}.simulation-chat-title{padding:9px 12px;border-bottom:1px solid #46516a;font-weight:600}.simulation-conversation{flex:1;overflow:auto;min-height:0;padding:10px;display:flex;flex-direction:column;gap:10px}.simulation-message{padding:8px 10px;border-left:2px solid #7b95bb;background:#ffffff05;overflow-wrap:anywhere}.simulation-message[data-direction=ingress]{border-color:#78b7ff}.simulation-message[data-direction=egress]{border-color:#74d5ba}.simulation-message header{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap;margin-bottom:4px}.simulation-message p{white-space:pre-wrap}.simulation-compose{display:flex;align-items:end;gap:8px;border-top:1px solid #46516a;padding:8px}.simulation-compose label{flex:1;min-width:0}.simulation-compose textarea{display:block;width:100%;resize:none;height:42px;min-height:42px}.simulation-status{color:#c5d9f7;white-space:pre-wrap}.simulation-embed{border-left:4px solid #5865f2;padding:12px;background:#2b2d31;border-radius:4px;max-width:520px;display:grid;gap:8px}.simulation-embed p{white-space:pre-wrap}.simulation-embed-fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}.simulation-embed-field{grid-column:1/-1}.simulation-embed-field[data-inline=true]{grid-column:auto}.simulation-embed img{max-width:100%;max-height:260px;object-fit:contain;border-radius:5px}.simulation-embed-thumbnail{float:right;width:72px}.simulation-components{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}.simulation-content a{color:#8fc8ff}.simulation-discord-form{padding:12px;background:#202226;display:grid;gap:10px;max-height:55vh;overflow:auto}.simulation-discord-form label{display:grid;gap:5px}.simulation-discord-form textarea{width:100%;min-height:70px}.simulation-log-empty{color:#aab7cd;padding:12px}.simulation-chat-panel[data-provider=discord] .simulation-conversation{flex:1;min-height:260px}@media(max-width:500px){.simulation-content{padding:8px}.simulation-compose{gap:4px;padding:5px}.simulation-compose button{padding:8px}.simulation-chat-title{padding:5px 8px}.simulation-message{font-size:12px;padding:5px}.simulation-help{font-size:11px}}
+.simulation-content{display:grid;gap:12px;color:#eef2fa;background:#0c1220;padding:12px;border-radius:16px;min-width:0}.simulation-content *{box-sizing:border-box}.simulation-content [hidden]{display:none!important}.simulation-toolbar,.simulation-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.simulation-toolbar{justify-content:space-between}.simulation-toolbar h2,.simulation-content p{margin:0}.simulation-content small,.simulation-help{color:#aab7cd;font-size:12px}.simulation-content button,.simulation-content select,.simulation-content textarea,.simulation-content input{font:inherit;color:inherit;background:#19243a;border:1px solid #485b7c;border-radius:8px;padding:9px;min-height:38px}.simulation-content button{cursor:pointer}.simulation-content button[aria-selected=true]{background:#294a7e;border-color:#77b5ff}.simulation-content button:disabled{opacity:.5;cursor:default}.simulation-rooms-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:10px}.simulation-room-card{padding:14px;border:1px solid #3b4b65;border-radius:12px;display:grid;gap:8px;background:#121e30}.simulation-room-card strong{overflow-wrap:anywhere}.simulation-room-card small{line-height:1.5}.simulation-message header small{line-height:1.4}.simulation-media{display:grid;gap:10px;border:1px solid #435675;border-radius:12px;padding:10px;background:#101929}.simulation-media video{width:100%;max-height:60vh;background:#000;border-radius:8px}.simulation-media audio{width:100%}.simulation-media-form{display:grid;gap:8px}.simulation-media-form label{display:grid;gap:5px}.simulation-media-form input{width:100%}.simulation-content button[aria-pressed=true]{background:#294a7e;border-color:#77b5ff}.simulation-studio{display:grid;gap:12px;min-width:0}.simulation-stage{width:100%;aspect-ratio:16/9;position:relative;overflow:hidden;border:1px solid #435675;border-radius:12px;background:radial-gradient(ellipse at center,#263a56,#060c17)}.simulation-stage iframe{display:block;width:100%;height:100%;border:0;background:transparent}.simulation-stage-caption{position:absolute;top:12px;left:12px;color:#b6c5d9;font-size:12px;pointer-events:none}.simulation-chat-panel{width:100%;aspect-ratio:16/9;display:flex;flex-direction:column;min-height:0;overflow:hidden;border:1px solid #435675;border-radius:12px;background:#101929}.simulation-chat-panel[data-provider=discord]{background:#313338;aspect-ratio:auto;min-height:440px;max-height:75vh}.simulation-chat-title{padding:9px 12px;border-bottom:1px solid #46516a;font-weight:600}.simulation-conversation{flex:1;overflow:auto;min-height:0;padding:10px;display:flex;flex-direction:column;gap:10px}.simulation-message{padding:8px 10px;border-left:2px solid #7b95bb;background:#ffffff05;overflow-wrap:anywhere}.simulation-message[data-direction=ingress]{border-color:#78b7ff}.simulation-message[data-direction=egress]{border-color:#74d5ba}.simulation-message header{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap;margin-bottom:4px}.simulation-message p{white-space:pre-wrap}.simulation-compose{display:flex;align-items:end;gap:8px;border-top:1px solid #46516a;padding:8px}.simulation-compose label{flex:1;min-width:0}.simulation-compose textarea{display:block;width:100%;resize:none;height:42px;min-height:42px}.simulation-status{color:#c5d9f7;white-space:pre-wrap}.simulation-embed{border-left:4px solid #5865f2;padding:12px;background:#2b2d31;border-radius:4px;max-width:520px;display:grid;gap:8px}.simulation-embed p{white-space:pre-wrap}.simulation-embed-fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}.simulation-embed-field{grid-column:1/-1}.simulation-embed-field[data-inline=true]{grid-column:auto}.simulation-embed img{max-width:100%;max-height:260px;object-fit:contain;border-radius:5px}.simulation-embed-thumbnail{float:right;width:72px}.simulation-components{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}.simulation-content a{color:#8fc8ff}.simulation-discord-form{padding:12px;background:#202226;display:grid;gap:10px;max-height:55vh;overflow:auto}.simulation-discord-form label{display:grid;gap:5px}.simulation-discord-form textarea{width:100%;min-height:70px}.simulation-log-empty{color:#aab7cd;padding:12px}.simulation-chat-panel[data-provider=discord] .simulation-conversation{flex:1;min-height:260px}@media(max-width:500px){.simulation-content{padding:8px}.simulation-compose{gap:4px;padding:5px}.simulation-compose button{padding:8px}.simulation-chat-title{padding:5px 8px}.simulation-message{font-size:12px;padding:5px}.simulation-help{font-size:11px}}
 `;
 const escapeHtml = (value: unknown) => String(value ?? "").replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]!);
 function record(value: unknown): Record<string, unknown> { return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {}; }
@@ -49,12 +49,22 @@ export class SimulationRoomsUi {
   private pendingJob: string | undefined;
   private historySignature = "";
   private output: "public" | "personal" = "public";
+  private mediaKind: "watch" | "music" = "watch";
+  private speakResponses = false;
+  private spokenEventIds = new Set<string>();
+  private recognition: any;
+  private dictating = false;
   private outputSignature = "";
   private modalSignature = "";
   private readonly click = (event: Event) => {
     const button = (event.target as HTMLElement).closest<HTMLButtonElement>("button");
     if (!button) return;
     if (button.hasAttribute("data-tab")) { this.provider = button.dataset.tab === "discord" ? "discord" : "twitch"; this.render(); return; }
+    if (button.hasAttribute("data-media-watch")) { this.openMediaForm("watch"); return; }
+    if (button.hasAttribute("data-media-music")) { this.openMediaForm("music"); return; }
+    if (button.hasAttribute("data-media-close")) { this.query("[data-media-form]").hidden = true; return; }
+    if (button.hasAttribute("data-media-speak")) { this.toggleSpeak(); return; }
+    if (button.hasAttribute("data-media-dictate")) { this.toggleDictation(); return; }
     if (this.busy) return;
     if (button.hasAttribute("data-discord-action")) { void this.send(button.textContent?.trim() || "Discord action", { customId: button.dataset.discordAction! }); return; }
     if (button.hasAttribute("data-modal-close")) { this.query("[data-discord-modal]").hidden = true; return; }
@@ -67,6 +77,15 @@ export class SimulationRoomsUi {
   };
   private readonly submit = (event: Event) => {
     const form = event.target as HTMLFormElement;
+    if (form.matches("[data-media-form]")) {
+      event.preventDefault();
+      const url = safeUrl(form.querySelector<HTMLInputElement>("input[name=mediaUrl]")?.value.trim());
+      const title = form.querySelector<HTMLInputElement>("input[name=mediaTitle]")?.value.trim() ?? "";
+      if (!url) { this.mediaNote("That address cannot be shared — use a full https:// link."); return; }
+      this.playMedia(url, title);
+      if (!this.busy) void this.send(this.mediaKind === "watch" ? `Watch together: ${title ? `${title} — ` : ""}${url}` : `Music share: ${title ? `${title} — ` : ""}${url}`);
+      return;
+    }
     if(form.matches("[data-create-room]")){event.preventDefault(); const name=this.query<HTMLInputElement>("[name=roomName]").value.trim();if(name&&!this.busy)void this.create(name);return;}
     if (form.matches("[data-discord-form]")) {
       event.preventDefault();
@@ -91,7 +110,7 @@ export class SimulationRoomsUi {
     if (target.matches("[data-stream-provider]")) { this.provider = target.value === "kick" ? "kick" : "twitch"; this.render(); }
   };
   constructor(private readonly root: HTMLElement, private readonly client: SpmtClient, private readonly tenantId: string, private readonly options: SimulationRoomsUiOptions = {}) {
-    root.innerHTML = `<style>${CSS}</style><div class="simulation-content"><header class="simulation-toolbar"><div><h2>Preview Studio</h2><p class="simulation-help">One room across your apps. Test chat, commands and Discord actions.</p></div><div class="simulation-actions"><button type="button" data-room-create>Create room</button><button type="button" data-room-back>All rooms</button><button type="button" data-room-refresh>Refresh</button></div></header><form class="simulation-actions" data-create-room hidden><label>Room name <input name="roomName" maxlength="120" required placeholder="Live test"></label><button type="submit">Create and open</button></form><p class="simulation-status" role="status"></p><div data-room-actions></div><div class="simulation-rooms-list" data-room-list hidden></div><div class="simulation-studio" data-studio><div class="simulation-actions" role="tablist" aria-label="Preview channel"><button type="button" role="tab" data-tab="twitch">Stream</button><button type="button" role="tab" data-tab="discord">Discord</button></div><div data-stream-tools class="simulation-actions"><label>Overlay Bay output <select data-stage-output><option value="public">Public · current OBS profile</option><option value="personal">Personal · current private profile</option></select></label><label>Chat <select data-stream-provider><option value="twitch">Twitch</option><option value="kick">Kick</option></select></label></div><div class="simulation-stage" data-stage><iframe data-output-frame title="Canonical Overlay Bay output" allow="autoplay"></iframe><span class="simulation-stage-caption" data-stage-caption></span></div><p class="simulation-help" data-stage-help>This is the same canonical Overlay Bay output used by OBS or your signed-in workspace. Change profiles in Overlay Bay, then refresh the room if needed.</p><section class="simulation-chat-panel"><div class="simulation-chat-title"></div><div class="simulation-conversation" role="log" aria-label="Room conversation" aria-live="polite"></div><div data-discord-modal hidden></div><form class="simulation-compose" data-room-compose><label><span class="simulation-help" data-compose-label>Message or !command</span><textarea name="message" rows="1" maxlength="5000" required placeholder="Type a message or !command…"></textarea></label><button type="submit">Send</button></form><p class="simulation-help">Enter sends · Shift+Enter starts a new line</p></section><p class="simulation-help">Uses installed app handlers with separate test state. Nothing posts to live channels. Discord application buttons and forms use the same handlers as Discord.</p></div></div>`;
+    root.innerHTML = `<style>${CSS}</style><div class="simulation-content"><header class="simulation-toolbar"><div><h2>Preview Studio</h2><p class="simulation-help">One room across your apps. Test chat, commands and Discord actions.</p></div><div class="simulation-actions"><button type="button" data-room-create>Create room</button><button type="button" data-room-back>All rooms</button><button type="button" data-room-refresh>Refresh</button></div></header><form class="simulation-actions" data-create-room hidden><label>Room name <input name="roomName" maxlength="120" required placeholder="Live test"></label><button type="submit">Create and open</button></form><p class="simulation-status" role="status"></p><div data-room-actions></div><div class="simulation-rooms-list" data-room-list hidden></div><div class="simulation-studio" data-studio><div class="simulation-actions" role="tablist" aria-label="Preview channel"><button type="button" role="tab" data-tab="twitch">Stream</button><button type="button" role="tab" data-tab="discord">Discord</button></div><div data-stream-tools class="simulation-actions"><label>Overlay Bay output <select data-stage-output><option value="public">Public · current OBS profile</option><option value="personal">Personal · current private profile</option></select></label><label>Chat <select data-stream-provider><option value="twitch">Twitch</option><option value="kick">Kick</option></select></label></div><div class="simulation-stage" data-stage><iframe data-output-frame title="Canonical Overlay Bay output" allow="autoplay"></iframe><span class="simulation-stage-caption" data-stage-caption></span></div><p class="simulation-help" data-stage-help>This is the same canonical Overlay Bay output used by OBS or your signed-in workspace. Change profiles in Overlay Bay, then refresh the room if needed.</p><section class="simulation-media" data-room-media><div class="simulation-actions" role="group" aria-label="Room media and speech"><button type="button" data-media-watch>Watch together</button><button type="button" data-media-music>Share music</button><button type="button" data-media-speak aria-pressed="false">Read responses aloud</button><button type="button" data-media-dictate aria-pressed="false">Dictate</button></div><form class="simulation-media-form" data-media-form hidden><label><span data-media-url-label>Video URL (https)</span><input name="mediaUrl" type="url" required placeholder="https://…"></label><label>Title <input name="mediaTitle" maxlength="160" placeholder="What are we sharing?"></label><div class="simulation-actions"><button type="submit">Play in room</button><button type="button" data-media-close>Close</button></div></form><div data-media-player></div><p class="simulation-help" data-media-status>Watch and music play here in the room, on your device, and the share is posted to the room history. Read responses aloud uses your browser's speech. Dictate uses your microphone where the browser supports it.</p></section><section class="simulation-chat-panel"><div class="simulation-chat-title"></div><div class="simulation-conversation" role="log" aria-label="Room conversation" aria-live="polite"></div><div data-discord-modal hidden></div><form class="simulation-compose" data-room-compose><label><span class="simulation-help" data-compose-label>Message or !command</span><textarea name="message" rows="1" maxlength="5000" required placeholder="Type a message or !command…"></textarea></label><button type="submit">Send</button></form><p class="simulation-help">Enter sends · Shift+Enter starts a new line</p></section><p class="simulation-help">Uses installed app handlers with separate test state. Nothing posts to live channels. Discord application buttons and forms use the same handlers as Discord.</p></div></div>`;
     root.addEventListener("click", this.click); root.addEventListener("submit", this.submit); root.addEventListener("change", this.change); root.addEventListener("keydown", this.keydown);
     this.syncOutputFrame(true);
     this.render();
@@ -104,7 +123,7 @@ export class SimulationRoomsUi {
     if (visible) { void this.refresh(true); this.timer = window.setInterval(() => { if (!document.hidden) void this.refresh(); }, 2000); }
     else { this.generation++; this.loading = false; }
   }
-  destroy() { this.setVisible(false); this.generation++; this.root.removeEventListener("click", this.click); this.root.removeEventListener("submit", this.submit); this.root.removeEventListener("change", this.change); this.root.removeEventListener("keydown", this.keydown); }
+  destroy() { this.setVisible(false); this.generation++; try { window.speechSynthesis?.cancel(); } catch { /* browser may not expose it */ } try { this.recognition?.abort?.(); } catch { /* already ended */ } this.dictating = false; this.root.removeEventListener("click", this.click); this.root.removeEventListener("submit", this.submit); this.root.removeEventListener("change", this.change); this.root.removeEventListener("keydown", this.keydown); }
   private async refresh(force = false) {
     if (this.loading && !force) return;
     const generation = ++this.generation, roomId = this.selected; this.loading = true;
@@ -148,6 +167,90 @@ export class SimulationRoomsUi {
       this.pendingJob = result.job.id; if (interaction?.values) this.query("[data-discord-modal]").hidden = true; const composer=this.query<HTMLTextAreaElement>("[data-room-compose] textarea"); if(!interaction && composer.value.trim()===message)composer.value=""; await this.refresh(true);
     } catch (error) { this.busy = false; this.status = error instanceof Error ? error.message : String(error); }
     this.render();
+  }
+  private mediaNote(text: string) { const node = this.root.querySelector<HTMLElement>("[data-media-status]"); if (node) node.textContent = text; }
+  private openMediaForm(kind: "watch" | "music") {
+    this.mediaKind = kind;
+    this.query("[data-media-url-label]").textContent = kind === "watch" ? "Video URL (https)" : "Audio URL (https)";
+    const form = this.query<HTMLFormElement>("[data-media-form]"); form.hidden = false;
+    form.querySelector<HTMLInputElement>("input[name=mediaUrl]")?.focus();
+  }
+  private playMedia(url: string, title: string) {
+    const player = this.query("[data-media-player]");
+    player.innerHTML = this.mediaKind === "watch"
+      ? `<video controls playsinline src="${escapeHtml(url)}"></video>`
+      : `<audio controls src="${escapeHtml(url)}"></audio>`;
+    this.mediaNote(`${this.mediaKind === "watch" ? "Watching" : "Playing"}: ${title || url} — playing here in the room on your device; the share was posted to the room history.`);
+  }
+  private syncMediaButtons() {
+    this.root.querySelector<HTMLButtonElement>("[data-media-speak]")?.setAttribute("aria-pressed", String(this.speakResponses));
+    this.root.querySelector<HTMLButtonElement>("[data-media-dictate]")?.setAttribute("aria-pressed", String(this.dictating));
+  }
+  private toggleSpeak() {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) { this.mediaNote("Text-to-speech is not available in this browser."); return; }
+    this.speakResponses = !this.speakResponses;
+    if (this.speakResponses) {
+      // Donor tts-listener pattern: only responses that arrive after the toggle are read.
+      this.spokenEventIds = new Set(this.events.map(event => String(event.id)));
+      this.mediaNote("Response reading is on. New stream responses will be read aloud by your browser.");
+    } else {
+      window.speechSynthesis.cancel();
+      this.mediaNote("Response reading is off.");
+    }
+    this.syncMediaButtons();
+  }
+  private speakNewResponses() {
+    if (!this.speakResponses || this.provider === "discord" || typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    const fresh: string[] = [];
+    for (const event of [...this.events].reverse()) {
+      const payload = record(event.payload);
+      if (payload.lane === "overlay" || payload.direction !== "egress") continue;
+      if (payload.provider && payload.provider !== this.provider) continue;
+      const id = String(event.id);
+      if (this.spokenEventIds.has(id)) continue;
+      this.spokenEventIds.add(id);
+      const body = typeof payload.body === "string" ? payload.body.trim() : "";
+      if (body && !body.startsWith("{")) fresh.push(body);
+    }
+    if (!fresh.length) return;
+    // Speak only the newest response; a polling backlog must not queue a monologue.
+    const newest = fresh[fresh.length - 1];
+    if (!newest) return;
+    const utterance = new SpeechSynthesisUtterance(newest.slice(0, 600));
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.speak(utterance);
+  }
+  private toggleDictation() {
+    if (this.dictating) { try { this.recognition?.stop(); } catch { /* onend settles the state */ } return; }
+    const speechWindow = window as unknown as Record<string, unknown>;
+    const Ctor = (speechWindow.SpeechRecognition ?? speechWindow.webkitSpeechRecognition) as (new () => any) | undefined;
+    if (!Ctor) { this.mediaNote("Speech-to-text is not available in this browser. Type your message instead."); return; }
+    // Donor speech-chat-capture pattern: one bounded capture, interim results
+    // preview into the composer, the final text stays for review before sending.
+    const composer = this.query<HTMLTextAreaElement>("[data-room-compose] textarea");
+    const base = composer.value ? `${composer.value.replace(/\s+$/, "")} ` : "";
+    const recognition = new Ctor();
+    this.recognition = recognition;
+    recognition.continuous = false;
+    recognition.interimResults = true;
+    recognition.lang = "en-US";
+    recognition.onresult = (event: any) => {
+      let text = "";
+      for (let i = 0; i < (event.results?.length ?? 0); i++) text += String(event.results[i]?.[0]?.transcript ?? "");
+      composer.value = base + text;
+    };
+    recognition.onerror = (event: any) => {
+      this.dictating = false; this.syncMediaButtons();
+      if (event?.error === "not-allowed") this.mediaNote("Microphone permission is blocked. Allow microphone access and try again, or type your message.");
+      else if (event?.error === "no-speech") this.mediaNote("No speech detected. Try again, or type your message.");
+      else this.mediaNote("Speech-to-text stopped. Type your message instead.");
+    };
+    recognition.onend = () => { this.dictating = false; this.syncMediaButtons(); };
+    try {
+      recognition.start();
+      this.dictating = true; this.syncMediaButtons();
+      this.mediaNote("Listening… speak now; your words land in the message box, ready to send.");
+    } catch { this.dictating = false; this.syncMediaButtons(); this.mediaNote("Speech-to-text could not start. Type your message instead."); }
   }
   private actions(roomId: string, includeOpen: boolean) {
     return `<div class="simulation-actions">${includeOpen ? `<button type="button" data-room-open="${escapeHtml(roomId)}">Open room</button>` : ""}${this.options.canDelete && this.rooms.some(room => room.roomId === roomId) ? `<button type="button" data-room-delete="${escapeHtml(roomId)}">Delete room</button>` : ""}${this.options.onPin ? `<select aria-label="Workspace slot">${[0,1,2].map(slot => `<option value="${slot}">Slot ${slot + 1}</option>`).join("")}</select><button type="button" data-room-pin="${escapeHtml(roomId)}">Pin to Workspace</button>` : ""}</div>`;
@@ -204,6 +307,7 @@ export class SimulationRoomsUi {
     this.renderModal();
     const history = this.history(), log = this.query(".simulation-conversation");
     if (history !== this.historySignature) { const bottom = log.scrollHeight - log.scrollTop - log.clientHeight < 70; log.innerHTML = history; this.historySignature = history; if (bottom) log.scrollTop = log.scrollHeight; }
+    this.speakNewResponses();
     this.root.querySelectorAll<HTMLButtonElement>("[data-create-room] button,[data-room-create],[data-room-compose] button,[data-room-actions] button,[data-room-list] button,[data-discord-action],[data-discord-form] button").forEach(button => { button.disabled = this.busy; });
   }
 }
