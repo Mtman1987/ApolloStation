@@ -12,7 +12,7 @@ export class SpmtStreamWeaverTwitchGrantSource implements StreamWeaverTwitchGran
   async getGrant(input:{tenantId:string;capability:string}):Promise<StreamWeaverTwitchGrantResultV1>{
     const scopes=Object.hasOwn(STREAMWEAVER_TWITCH_COMMAND_SCOPES,input.capability)?STREAMWEAVER_TWITCH_COMMAND_SCOPES[input.capability]:undefined;
     if(!scopes)return {status:"unavailable",reason:"This Twitch command capability is not registered."};
-    if(!this.allowWrites&&["clips:write","channel:manage","shoutouts:manage","rewards:manage","moderation:manage"].includes(input.capability))return {status:"unavailable",reason:"This environment captures provider output and does not allow live Twitch changes."};
+    if(!this.allowWrites&&["clips:write","channel:manage","shoutouts:manage","rewards:manage","moderation:manage","ads:manage"].includes(input.capability))return {status:"unavailable",reason:"This environment captures provider output and does not allow live Twitch changes."};
     const broadcasterId=this.broadcaster(input.tenantId);
     if(!broadcasterId)return {status:"unavailable",reason:"Choose your linked Twitch broadcaster in StreamWeaver Integrations."};
     try{
