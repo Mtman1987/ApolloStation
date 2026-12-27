@@ -77,6 +77,12 @@ export interface AutomationTwitchCommercialRequest {
   tenantId: string;
 }
 
+export interface AutomationTwitchMarkerRequest {
+  /** Optional marker description (Helix caps it at 140 characters). */
+  description: string;
+  tenantId: string;
+}
+
 export interface AutomationTwitchChannelRequest {
   operation: "set-title" | "set-game";
   /** The new stream title, or the game/category name to search for. */
@@ -130,6 +136,13 @@ export interface AutomationHostServices {
    * channel:manage:ads; the Lounge money lane proves the Helix shape). */
   twitchCommercial?: (
     request: AutomationTwitchCommercialRequest,
+  ) => Promise<boolean>;
+  /** Creates a stream marker through the tenant's SPMT provider grant
+   * (channel:manage; its channel:manage:broadcast scope is one of the
+   * two scopes Helix accepts for POST /streams/markers, so no new
+   * capability or reauthorization is needed). */
+  twitchMarker?: (
+    request: AutomationTwitchMarkerRequest,
   ) => Promise<boolean>;
   /** Sends a Discord message through the connected Discord service. */
   discordSend?: (channelId: string, message: string) => Promise<void>;
@@ -388,6 +401,17 @@ export async function runTwitchCommercial(
   if (!services.twitchCommercial) return false;
   return services.twitchCommercial({
     durationSeconds,
+    tenantId: requireTenant(tenantId),
+  });
+}
+
+export async function createTwitchMarker(
+  description: string,
+  tenantId?: string,
+): Promise<boolean> {
+  if (!services.twitchMarker) return false;
+  return services.twitchMarker({
+    description,
     tenantId: requireTenant(tenantId),
   });
 }

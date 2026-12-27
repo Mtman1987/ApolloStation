@@ -6,7 +6,7 @@
 import { SubAction } from '../types.js';
 import { ExecutionContext } from '../SubActionExecutor.js';
 import { SubActionHandlerResult } from './SubActionHandlers.js';
-import { banUser, getBroadcastUser, runTwitchCommercial, sendChatMessage, sendTwitchShoutout, setTwitchChannelGame, setTwitchChannelTitle, timeoutUser, unbanUser, updateTwitchReward } from '../automation-host.js';
+import { banUser, createTwitchMarker, getBroadcastUser, runTwitchCommercial, sendChatMessage, sendTwitchShoutout, setTwitchChannelGame, setTwitchChannelTitle, timeoutUser, unbanUser, updateTwitchReward } from '../automation-host.js';
 import {
   addUserToGroup,
   removeUserFromGroup,
@@ -15,7 +15,7 @@ import {
 
 // No Apollo host ever injects a Twitch service (setTwitchService has no
 // caller). Send message, timeout/ban/unban, set title/game, shoutout,
-// channel-point reward update/pause, run commercial, and user groups have real host roads
+// channel-point reward update/pause, run commercial, create marker, and user groups have real host roads
 // (SPMT provider grants); the handlers below do not, so they must fail
 // plainly instead of reporting success for a raid or poll that never
 // happened, and get-user-info must not invent empty variables.
@@ -218,9 +218,11 @@ export class TwitchHandlers {
     try {
       console.log(`[Twitch] Create marker: ${description}`);
       
-      if (!this.twitchService) return notConnected('create marker');
       if (this.twitchService) {
         await this.twitchService.createStreamMarker(description);
+      } else {
+        const ok = await createTwitchMarker(description, context.tenantId);
+        if (!ok) throw new Error('marker was rejected or Twitch channel access is not connected');
       }
       
       return { success: true };
