@@ -13,6 +13,7 @@ import {
   type AutomationTwitchCommercialRequest,
   type AutomationTwitchMarkerRequest,
   type AutomationTwitchModerationRequest,
+  type AutomationTwitchPollRequest,
   type AutomationTwitchRaidRequest,
   type AutomationTwitchRewardRequest,
   type AutomationTwitchShoutoutRequest,
@@ -68,6 +69,9 @@ export interface StreamWeaverAutomationConsumerOptions {
   ) => Promise<boolean>;
   twitchRaid?: (
     request: AutomationTwitchRaidRequest,
+  ) => Promise<boolean>;
+  twitchPoll?: (
+    request: AutomationTwitchPollRequest,
   ) => Promise<boolean>;
   discordSend?: (channelId: string, message: string) => Promise<void>;
   botName?: (tenantId: string) => string | undefined;
@@ -147,6 +151,9 @@ export class StreamWeaverAutomationConsumer {
         : {}),
       ...(options.twitchRaid
         ? { twitchRaid: options.twitchRaid }
+        : {}),
+      ...(options.twitchPoll
+        ? { twitchPoll: options.twitchPoll }
         : {}),
       ...(options.discordSend ? { discordSend: options.discordSend } : {}),
       ...(options.botName ? { botName: options.botName } : {}),

@@ -3,14 +3,9 @@ import test from "node:test";
 import { TwitchHandlers } from "../apps/streamweaver/dist/automation/subactions/TwitchHandlers.js";
 
 // No Apollo host ever injects a Twitch service (setTwitchService has no
-// caller). Send message, delete message/clear chat, slow mode, raid
-// start/cancel,
-// timeout/ban/unban,
-// set title/game, shoutout, channel-point reward update/pause, run
-// commercial, create marker, get user info, and user groups have real
-// host roads
-// (SPMT provider grants); these handlers do not, so they must fail plainly
-// instead of reporting success for a poll that never happened.
+// caller). Every handler has a real host road (SPMT provider grants);
+// unbound, each must fail plainly instead of reporting success for an
+// action that never happened.
 test("unbound Twitch handlers fail plainly, never fake success", async () => {
   const ctx = { tenantId: "tenant-a", userName: "chatter" };
   const cases = [
@@ -27,8 +22,8 @@ test("unbound Twitch handlers fail plainly, never fake success", async () => {
     [TwitchHandlers.handleTwitchCancelRaid({}, ctx), /cancel raid was rejected or Twitch raid access is not connected/],
     [TwitchHandlers.handleTwitchUpdateReward({ rewardId: "r1", updates: { is_paused: true } }, ctx), /reward update was rejected or Twitch reward access is not connected/],
     [TwitchHandlers.handleTwitchPauseReward({ rewardId: "r1", paused: true }, ctx), /reward pause was rejected or Twitch reward access is not connected/],
-    [TwitchHandlers.handleTwitchCreatePoll({ title: "Pick", choices: ["a", "b"], duration: 60 }, ctx), /Twitch create poll is not connected/],
-    [TwitchHandlers.handleTwitchEndPoll({ pollId: "p1", status: "TERMINATED" }, ctx), /Twitch end poll is not connected/],
+    [TwitchHandlers.handleTwitchCreatePoll({ title: "Pick", choices: ["a", "b"], duration: 60 }, ctx), /create poll was rejected or Twitch poll access is not connected/],
+    [TwitchHandlers.handleTwitchEndPoll({ pollId: "p1", status: "TERMINATED" }, ctx), /end poll was rejected or Twitch poll access is not connected/],
   ];
   for (const [pending, pattern] of cases) {
     const result = await pending;

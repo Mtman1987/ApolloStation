@@ -106,6 +106,22 @@ export interface AutomationTwitchRaidRequest {
   tenantId: string;
 }
 
+export interface AutomationTwitchPollRequest {
+  operation: "create" | "end";
+  /** Create only: poll title (Helix caps it at 60 characters). */
+  title?: string;
+  /** Create only: 2-5 choice titles (Helix caps each at 25). */
+  choices?: string[];
+  /** Create only: seconds the poll runs; Helix accepts 15-1800. */
+  durationSeconds?: number;
+  /** End only: poll to end. Absent ends the broadcaster's active
+   * poll, since a create through this road surfaces no id to store. */
+  pollId?: string;
+  /** End only: TERMINATED or ARCHIVED. */
+  status?: string;
+  tenantId: string;
+}
+
 export interface AutomationTwitchUserInfoRequest {
   /** The Twitch login to look up (a leading @ is stripped by the host). */
   userName: string;
@@ -216,6 +232,14 @@ export interface AutomationHostServices {
    * reauthorization before this road answers). */
   twitchRaid?: (
     request: AutomationTwitchRaidRequest,
+  ) => Promise<boolean>;
+  /** Creates/ends a Twitch poll through the tenant's SPMT provider
+   * grant (polls:manage, registered in twitch-grants with
+   * channel:manage:polls; broadcaster authorization picks the scope
+   * up from that map, so existing authorizations need one
+   * reauthorization before this road answers). */
+  twitchPoll?: (
+    request: AutomationTwitchPollRequest,
   ) => Promise<boolean>;
   /** Sends a Discord message through the connected Discord service. */
   discordSend?: (channelId: string, message: string) => Promise<void>;
@@ -551,6 +575,36 @@ export async function cancelTwitchRaid(
   if (!services.twitchRaid) return false;
   return services.twitchRaid({
     operation: "cancel",
+    tenantId: requireTenant(tenantId),
+  });
+}
+
+export async function createTwitchPoll(
+  title: string,
+  choices: string[],
+  durationSeconds: number,
+  tenantId?: string,
+): Promise<boolean> {
+  if (!services.twitchPoll) return false;
+  return services.twitchPoll({
+    operation: "create",
+    title,
+    choices,
+    durationSeconds,
+    tenantId: requireTenant(tenantId),
+  });
+}
+
+export async function endTwitchPoll(
+  pollId: string,
+  status: string,
+  tenantId?: string,
+): Promise<boolean> {
+  if (!services.twitchPoll) return false;
+  return services.twitchPoll({
+    operation: "end",
+    pollId,
+    status,
     tenantId: requireTenant(tenantId),
   });
 }

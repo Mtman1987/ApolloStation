@@ -511,6 +511,38 @@ export class StreamWeaverProviderRuntime {
         return response.ok;
       } catch { return false; }
     } : undefined;
+    const twitchPoll = grants ? async (request: import("./automation/automation-host.js").AutomationTwitchPollRequest): Promise<boolean> => {
+      // Helix caps: title 60 chars, 2-5 choices of 25 chars, duration
+      // 15-1800 seconds. Anything outside fails plainly instead of
+      // being trimmed into a poll the automation never asked for.
+      const title = (request.title ?? "").trim();
+      const choices = (request.choices ?? []).map((choice) => String(choice).trim());
+      if (request.operation === "create" && (!title || title.length > 60 || choices.length < 2 || choices.length > 5 || choices.some((choice) => !choice || choice.length > 25) || !Number.isInteger(request.durationSeconds) || (request.durationSeconds ?? 0) < 15 || (request.durationSeconds ?? 0) > 1800)) return false;
+      const status = (request.status ?? "TERMINATED").trim().toUpperCase();
+      if (request.operation === "end" && status !== "TERMINATED" && status !== "ARCHIVED") return false;
+      const grant = await grants.getGrant({ tenantId: request.tenantId, capability: "polls:manage" });
+      if (grant.status !== "ready") return false;
+      const fetchImpl = options.providerFetch ?? fetch;
+      const headers = { "client-id": grant.clientId, authorization: `Bearer ${grant.accessToken}`, "content-type": "application/json", accept: "application/json" };
+      try {
+        if (request.operation === "create") {
+          const response = await fetchImpl("https://api.twitch.tv/helix/polls", { method: "POST", headers, body: JSON.stringify({ broadcaster_id: grant.broadcasterId, title, choices: choices.map((choice) => ({ title: choice })), duration: request.durationSeconds }), signal: AbortSignal.timeout(15_000) });
+          return response.ok;
+        }
+        let pollId = (request.pollId ?? "").trim();
+        if (!pollId) {
+          // A create through this road surfaces no id, so an end with
+          // no id ends the broadcaster's currently active poll.
+          const listResponse = await fetchImpl(`https://api.twitch.tv/helix/polls?broadcaster_id=${encodeURIComponent(grant.broadcasterId)}`, { headers, signal: AbortSignal.timeout(15_000) });
+          if (!listResponse.ok) return false;
+          const listJson = await listResponse.json() as { data?: Array<{ id?: string; status?: string }> };
+          pollId = listJson.data?.find((poll) => poll.status === "ACTIVE")?.id ?? "";
+          if (!pollId) return false;
+        }
+        const response = await fetchImpl("https://api.twitch.tv/helix/polls", { method: "PATCH", headers, body: JSON.stringify({ broadcaster_id: grant.broadcasterId, id: pollId, status }), signal: AbortSignal.timeout(15_000) });
+        return response.ok;
+      } catch { return false; }
+    } : undefined;
     this.automation = new StreamWeaverAutomationConsumer({
       databasePath: options.databasePath,
       economy: this.economy,
@@ -527,6 +559,7 @@ export class StreamWeaverProviderRuntime {
       ...(twitchChatModeration ? { twitchChatModeration } : {}),
       ...(twitchSlowMode ? { twitchSlowMode } : {}),
       ...(twitchRaid ? { twitchRaid } : {}),
+      ...(twitchPoll ? { twitchPoll } : {}),
       botName: (tenantId) => this.settings.get(tenantId)?.displayName,
       // %broadcastUser% is the tenant's own Twitch channel login (the
       // desired Twitch connection's channelId), never a hardcoded name.
