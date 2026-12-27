@@ -56,9 +56,9 @@ test("surface contract and manifest carry the navigation group through", async (
   // The synthesized home page's group comes from the manifest's homeGroup
   // input, defaulting to "Home" for apps that do not consolidate their home.
   assert.match(client, /homeGroup \?\? "Home"/);
-  assert.match(client, /spmt-subnav/);
+  assert.match(client, /spmt-page-search/);
   assert.match(client, /metaKey\|\|event\.ctrlKey/);
-  // Avatar Studio no longer needs the grouped subnav's hard-coded link: it
+  // Avatar Studio no longer needs the former grouped subnav's hard-coded link: it
   // is a real manifest page now (see the descriptor test above).
   assert.doesNotMatch(client, /group==='On Screen'/);
 });
