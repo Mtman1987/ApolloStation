@@ -71,6 +71,12 @@ export interface AutomationTwitchRewardRequest {
   tenantId: string;
 }
 
+export interface AutomationTwitchCommercialRequest {
+  /** Commercial length in seconds (Helix allows 30/60/90/120/150/180). */
+  durationSeconds: number;
+  tenantId: string;
+}
+
 export interface AutomationTwitchChannelRequest {
   operation: "set-title" | "set-game";
   /** The new stream title, or the game/category name to search for. */
@@ -118,6 +124,12 @@ export interface AutomationHostServices {
    * reward methods already use). */
   twitchReward?: (
     request: AutomationTwitchRewardRequest,
+  ) => Promise<boolean>;
+  /** Runs a commercial break through the tenant's SPMT provider grant
+   * (ads:manage, already registered in twitch-grants with
+   * channel:manage:ads; the Lounge money lane proves the Helix shape). */
+  twitchCommercial?: (
+    request: AutomationTwitchCommercialRequest,
   ) => Promise<boolean>;
   /** Sends a Discord message through the connected Discord service. */
   discordSend?: (channelId: string, message: string) => Promise<void>;
@@ -365,6 +377,17 @@ export async function updateTwitchReward(
   return services.twitchReward({
     rewardId,
     updates,
+    tenantId: requireTenant(tenantId),
+  });
+}
+
+export async function runTwitchCommercial(
+  durationSeconds: number,
+  tenantId?: string,
+): Promise<boolean> {
+  if (!services.twitchCommercial) return false;
+  return services.twitchCommercial({
+    durationSeconds,
     tenantId: requireTenant(tenantId),
   });
 }

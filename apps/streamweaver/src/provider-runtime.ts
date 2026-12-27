@@ -393,6 +393,18 @@ export class StreamWeaverProviderRuntime {
         return response.ok;
       } catch { return false; }
     } : undefined;
+    const twitchCommercial = grants ? async (request: import("./automation/automation-host.js").AutomationTwitchCommercialRequest): Promise<boolean> => {
+      // Helix only accepts these commercial lengths; anything else fails
+      // plainly instead of sending a request Twitch would reject.
+      if (![30, 60, 90, 120, 150, 180].includes(request.durationSeconds)) return false;
+      const grant = await grants.getGrant({ tenantId: request.tenantId, capability: "ads:manage" });
+      if (grant.status !== "ready") return false;
+      const fetchImpl = options.providerFetch ?? fetch;
+      try {
+        const response = await fetchImpl("https://api.twitch.tv/helix/channels/commercial", { method: "POST", headers: { "client-id": grant.clientId, authorization: `Bearer ${grant.accessToken}`, accept: "application/json", "content-type": "application/json" }, body: JSON.stringify({ broadcaster_id: grant.broadcasterId, length: request.durationSeconds }), signal: AbortSignal.timeout(15_000) });
+        return response.ok;
+      } catch { return false; }
+    } : undefined;
     this.automation = new StreamWeaverAutomationConsumer({
       databasePath: options.databasePath,
       economy: this.economy,
@@ -403,6 +415,7 @@ export class StreamWeaverProviderRuntime {
       ...(twitchChannel ? { twitchChannel } : {}),
       ...(twitchShoutout ? { twitchShoutout } : {}),
       ...(twitchReward ? { twitchReward } : {}),
+      ...(twitchCommercial ? { twitchCommercial } : {}),
       botName: (tenantId) => this.settings.get(tenantId)?.displayName,
       // %broadcastUser% is the tenant's own Twitch channel login (the
       // desired Twitch connection's channelId), never a hardcoded name.

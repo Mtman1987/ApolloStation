@@ -9,6 +9,7 @@ import {
   bindAutomationHostServices,
   runWithAutomationContext,
   type AutomationTwitchChannelRequest,
+  type AutomationTwitchCommercialRequest,
   type AutomationTwitchModerationRequest,
   type AutomationTwitchRewardRequest,
   type AutomationTwitchShoutoutRequest,
@@ -43,6 +44,9 @@ export interface StreamWeaverAutomationConsumerOptions {
   ) => Promise<boolean>;
   twitchReward?: (
     request: AutomationTwitchRewardRequest,
+  ) => Promise<boolean>;
+  twitchCommercial?: (
+    request: AutomationTwitchCommercialRequest,
   ) => Promise<boolean>;
   discordSend?: (channelId: string, message: string) => Promise<void>;
   botName?: (tenantId: string) => string | undefined;
@@ -104,6 +108,9 @@ export class StreamWeaverAutomationConsumer {
         : {}),
       ...(options.twitchReward
         ? { twitchReward: options.twitchReward }
+        : {}),
+      ...(options.twitchCommercial
+        ? { twitchCommercial: options.twitchCommercial }
         : {}),
       ...(options.discordSend ? { discordSend: options.discordSend } : {}),
       ...(options.botName ? { botName: options.botName } : {}),
