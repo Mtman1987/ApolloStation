@@ -84,7 +84,7 @@ test("B1: framed guests hide their own identity chrome at the shared surface roa
   assert.doesNotMatch(js, /\.owned \.hero \.mark\{display:none/);
 });
 
-test("B15: the grouped subnav reads as the app's own bottom bar inside the frame", () => {
+test("B15 + slice 8: the grouped subnav stays a floating pill — never a bottom bar (MT one-footer ruling)", () => {
   const manifest = productSurfaceManifest({
     appId: "streamweaver",
     sceneUrl: "/assets/product/streamweaver-background.webp",
@@ -94,8 +94,14 @@ test("B15: the grouped subnav reads as the app's own bottom bar inside the frame
     ],
   });
   const js = appSurfaceBrowserJs(manifest);
-  assert.match(js, /\.owned\[data-surface="shell"\] \.spmt-subnav\{left:0;right:0;bottom:0;transform:none;max-width:none;border-left:0;border-right:0;border-bottom:0;border-radius:0\}/);
-  assert.match(js, /\.owned\[data-surface="shell"\] main\{padding-bottom:72px!important\}/);
+  // Slice 8 (MT ruling, 2026-12-27): slice 4's shell-mode restyle turned the
+  // pill into a full-width bar pinned to the bottom of the frame — a second
+  // footer beside the shell's universal workspace bar. That restyle is
+  // removed; the only footer in any app is the universal workspace bar.
+  assert.doesNotMatch(js, /\.owned\[data-surface="shell"\] \.spmt-subnav\{left:0;right:0;bottom:0/);
+  assert.doesNotMatch(js, /main\{padding-bottom:72px!important\}/);
+  // What remains is the pre-slice-4 shell-mode pill offset.
+  assert.match(js, /\.owned\[data-surface="shell"\] \.spmt-subnav\{bottom:calc\(12px \+ env\(safe-area-inset-bottom\)\)\}/);
   // The Cmd/Ctrl-K page search the subnav carries is preserved.
   assert.match(js, /spmt-subnav-search/);
   assert.match(js, /event\.key\.toLowerCase\(\)==='k'/);
@@ -119,4 +125,17 @@ test("HearMeOut stylesheet: the corrupted span is restored and the button base r
   assert.match(source, /\.hmo-button\.primary\{background:color-mix\(in srgb,var\(--spmt-accent\) 28%,var\(--spmt-surface-depth-2\)\)\}/);
   assert.match(source, /\.hmo-feature-strip,\.hmo-hero-actions\{display:flex;flex-wrap:wrap;gap:10px;align-items:center\}/);
   assert.match(source, /\.hmo-empty\{padding:24px;border:1px dashed var\(--spmt-border\)/);
+});
+
+test("Slice 8 (one footer): product pages render no workspace footer of their own", async () => {
+  const source = await read("packages/app-foundation/src/product-web.ts");
+  // The per-app <aside class="spmt-overlay-footer"> — a fixed bottom "Workspace"
+  // pill duplicating the shell's universal workspace bar — is gone from the
+  // shared renderer, so no product app renders a footer of its own in any mode.
+  assert.doesNotMatch(source, /spmt-overlay-footer/);
+  assert.doesNotMatch(source, /data-spmt-workspace-menu/);
+  // The personal overlay itself stays: it renders from workspace state and is
+  // controlled from the shell's universal workspace bar.
+  assert.match(source, /data-spmt-personal-overlay/);
+  assert.match(source, /spmt:open-simulation-rooms/);
 });
