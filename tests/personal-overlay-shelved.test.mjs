@@ -25,7 +25,7 @@ test("Slice 14: shell personal overlay is shelved — never created, default off
   assert.match(shellBase, /PERSONAL_OVERLAY_SHELVED = true/);
   assert.match(shellBase, /personalOverlayEnabled", false\)/);
   assert.doesNotMatch(shellBase, /personalOverlayEnabled", true\)/);
-  assert.match(shellBase, /Off — shelved/);
+  assert.match(shellBase, /Off \\u2014 shelved/);
 });
 
 test("Slice 14: personal overlay device host is inert", () => {
