@@ -214,7 +214,9 @@ export class SimulationRoomsUi {
     }
     if (!fresh.length) return;
     // Speak only the newest response; a polling backlog must not queue a monologue.
-    const utterance = new SpeechSynthesisUtterance(fresh[fresh.length - 1].slice(0, 600));
+    const newest = fresh[fresh.length - 1];
+    if (!newest) return;
+    const utterance = new SpeechSynthesisUtterance(newest.slice(0, 600));
     window.speechSynthesis.cancel();
     window.speechSynthesis.speak(utterance);
   }
