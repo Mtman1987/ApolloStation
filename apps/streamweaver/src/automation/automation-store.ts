@@ -15,6 +15,10 @@ export interface AutomationVariablesDataV1 {
    * logins (lowercase). Optional so rows written before groups existed
    * read back unchanged. */
   groups?: Record<string, string[]>;
+  /** Tenant-scoped virtual text files (donor Write/Read File parity):
+   * normalized relative path -> text content. Optional so older rows
+   * read back unchanged. Never a server filesystem path. */
+  files?: Record<string, string>;
 }
 
 const EMPTY_VARIABLES: AutomationVariablesDataV1 = { global: {}, users: {} };
@@ -82,6 +86,7 @@ export class StreamWeaverAutomationStore {
             ? (parsed.users as Record<string, Record<string, unknown>>)
             : {},
         groups: sanitizeGroups(parsed.groups),
+        files: sanitizeFiles(parsed.files),
       };
     } catch {
       return structuredClone(EMPTY_VARIABLES);
@@ -113,3 +118,15 @@ function sanitizeGroups(value: unknown): Record<string, string[]> {
   }
   return groups;
 }
+
+function sanitizeFiles(value: unknown): Record<string, string> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const files: Record<string, string> = {};
+  for (const [name, content] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof content !== "string" || !name) continue;
+    files[name] = content.slice(0, MAX_AUTOMATION_FILE_CHARS);
+  }
+  return files;
+}
+
+export const MAX_AUTOMATION_FILE_CHARS = 262_144;

@@ -16,6 +16,7 @@ import {
   listUserVariables,
   setGlobalVariable,
   setUserVariable,
+  writeAutomationFile,
 } from './automation-variables-store.js';
 
 export interface ExecutionContext {
@@ -438,14 +439,10 @@ export class SubActionExecutor {
   }
 
   private async executeWriteToFile(subAction: SubAction, context: ExecutionContext): Promise<boolean> {
-    const file = this.replaceVariables(subAction.file || '', context);
+    const file = this.replaceVariables(subAction.file || subAction.fileName || '', context);
     const text = this.replaceVariables(subAction.text || '', context);
     const append = subAction.append ?? false;
-    
-    // File operations would need to be implemented based on platform
-    console.log(`${append ? 'Appending to' : 'Writing to'} file ${file}: ${text}`);
-    
-    return true;
+    return writeAutomationFile(file, text, append, context.tenantId);
   }
 
   private async executeGetUserInfo(subAction: SubAction, context: ExecutionContext): Promise<boolean> {

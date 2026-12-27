@@ -6,6 +6,7 @@
 import { SubAction } from '../types.js';
 import { ExecutionContext } from '../SubActionExecutor.js';
 import { applySavedSink } from '../automation-host.js';
+import { readAutomationFile, writeAutomationFile } from '../automation-variables-store.js';
 
 export interface SubActionHandlerResult {
   success: boolean;
@@ -368,40 +369,25 @@ export class VariableHandlers {
  */
 export class FileHandlers {
   static async handleWriteToFile(subAction: SubAction, context: ExecutionContext): Promise<SubActionHandlerResult> {
-    const filePath = replaceVariables(subAction.file || '', context);
+    const filePath = replaceVariables(subAction.file || subAction.fileName || '', context);
     const text = replaceVariables(subAction.text || '', context);
     const append = subAction.append || false;
-    
-    try {
-      // In browser environment, we can't directly write to files
-      // This would need to be sent to the backend
-      console.log(`[File Write] ${filePath}: ${text} (append: ${append})`);
-      
-      // TODO: Send to backend via WebSocket
-      // await sendToBackend('writeFile', { filePath, text, append });
-      
-      return { success: true };
-    } catch (error) {
-      return { success: false, error: `Failed to write to file: ${error}` };
-    }
+    if (!filePath.trim()) return { success: false, error: 'Write to file: no file path given' };
+    const ok = await writeAutomationFile(filePath, text, append, context.tenantId);
+    return ok
+      ? { success: true }
+      : { success: false, error: `Failed to write to file: ${filePath} (empty path or file size cap)` };
   }
 
   static async handleReadFromFile(subAction: SubAction, context: ExecutionContext): Promise<SubActionHandlerResult> {
-    const filePath = replaceVariables(subAction.file || '', context);
+    const filePath = replaceVariables(subAction.file || subAction.fileName || '', context);
     const variableName = subAction.variableName || 'fileContent';
-    
-    try {
-      // TODO: Request from backend via WebSocket
-      // const content = await requestFromBackend('readFile', { filePath });
-      const content = `[File content from ${filePath}]`;
-      
-      return { 
-        success: true, 
-        variables: { [variableName]: content } 
-      };
-    } catch (error) {
-      return { success: false, error: `Failed to read from file: ${error}` };
+    if (!filePath.trim()) return { success: false, error: 'Read from file: no file path given' };
+    const content = await readAutomationFile(filePath, context.tenantId);
+    if (content === undefined) {
+      return { success: false, error: `Failed to read from file: ${filePath} not found` };
     }
+    return { success: true, variables: { [variableName]: content } };
   }
 }
 
