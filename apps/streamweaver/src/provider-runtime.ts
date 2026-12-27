@@ -433,6 +433,30 @@ export class StreamWeaverProviderRuntime {
         return response.ok;
       } catch { return false; }
     } : undefined;
+    const twitchUserInfo = grants ? async (request: import("./automation/automation-host.js").AutomationTwitchUserInfoRequest): Promise<import("./automation/automation-host.js").AutomationTwitchUserInfo | undefined> => {
+      // Same login cleaning the Twitch command adapter's lookups use.
+      const login = request.userName.trim().replace(/^@/, "").toLowerCase();
+      if (!/^[a-z0-9_]{1,25}$/.test(login)) return undefined;
+      // users:read is already registered with no scopes; Helix GET
+      // /users needs no user scope, so no reauthorization is needed.
+      const grant = await grants.getGrant({ tenantId: request.tenantId, capability: "users:read" });
+      if (grant.status !== "ready") return undefined;
+      const fetchImpl = options.providerFetch ?? fetch;
+      try {
+        const response = await fetchImpl(`https://api.twitch.tv/helix/users?login=${encodeURIComponent(login)}`, { headers: { "client-id": grant.clientId, authorization: `Bearer ${grant.accessToken}`, accept: "application/json" }, signal: AbortSignal.timeout(15_000) });
+        if (!response.ok) return undefined;
+        const json = await response.json() as { data?: Array<Record<string, unknown>> };
+        const user = json.data?.[0];
+        if (!user || typeof user.id !== "string" || typeof user.login !== "string") return undefined;
+        // Only the donor variable fields, only when they are strings;
+        // email and anything else Helix returns never crosses.
+        const info: import("./automation/automation-host.js").AutomationTwitchUserInfo = { id: user.id, login: user.login };
+        for (const key of ["display_name", "type", "broadcaster_type", "description", "profile_image_url", "created_at"] as const) {
+          if (typeof user[key] === "string") info[key] = user[key];
+        }
+        return info;
+      } catch { return undefined; }
+    } : undefined;
     this.automation = new StreamWeaverAutomationConsumer({
       databasePath: options.databasePath,
       economy: this.economy,
@@ -445,6 +469,7 @@ export class StreamWeaverProviderRuntime {
       ...(twitchReward ? { twitchReward } : {}),
       ...(twitchCommercial ? { twitchCommercial } : {}),
       ...(twitchMarker ? { twitchMarker } : {}),
+      ...(twitchUserInfo ? { twitchUserInfo } : {}),
       botName: (tenantId) => this.settings.get(tenantId)?.displayName,
       // %broadcastUser% is the tenant's own Twitch channel login (the
       // desired Twitch connection's channelId), never a hardcoded name.
