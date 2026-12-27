@@ -86,6 +86,8 @@ export class SpaceMountainShellUi {
   private lastSyncedSurfacePage = "";
   private surfaceListener: ((event: MessageEvent<unknown>) => void) | undefined;
   private geometryListener: (() => void) | undefined;
+  private trayObserver: MutationObserver | undefined;
+  private trayObserved: HTMLElement | undefined;
 
   constructor(private readonly options: SpaceMountainUiOptions) {
     this.snapshot = options.snapshot;
@@ -99,7 +101,22 @@ export class SpaceMountainShellUi {
   updateForumPosts(forumPosts: object[], force = false) { this.snapshot = { ...this.snapshot, forumPosts: forumPosts as Array<Record<string, unknown>> }; this.base.updateForumPosts(forumPosts, force); }
   openAppId(appId: string) { this.base.openAppId(appId); }
   updatePersonalUsage(usage: SpaceMountainShellSnapshotV1["usage"]) { this.base.updatePersonalUsage(usage); if (usage) this.snapshot = { ...this.snapshot, usage }; this.appFrameHost?.sync(); }
-  destroy() { this.observer?.disconnect(); this.observer = undefined; if (this.surfaceListener) window.removeEventListener("message", this.surfaceListener); this.surfaceListener = undefined; if (this.geometryListener) { window.removeEventListener("resize", this.geometryListener); window.visualViewport?.removeEventListener("resize", this.geometryListener); } this.geometryListener = undefined; this.stopAppFrame(); this.base.destroy(); }
+  destroy() { this.observer?.disconnect(); this.observer = undefined; this.trayObserver?.disconnect(); this.trayObserver = undefined; this.trayObserved = undefined; if (this.surfaceListener) window.removeEventListener("message", this.surfaceListener); this.surfaceListener = undefined; if (this.geometryListener) { window.removeEventListener("resize", this.geometryListener); window.visualViewport?.removeEventListener("resize", this.geometryListener); } this.geometryListener = undefined; this.stopAppFrame(); this.base.destroy(); }
+
+  /** The geometry layer owns the clearance the app makes for the workspace
+   * bar, so it has to hear about tray state changes directly: the base shell
+   * flips the tray's class and hidden state inside syncWorkspaceTray, which
+   * no render, navigation, or resize necessarily follows. Watching the tray
+   * node itself keeps main's bottom edge in step with the bar in every view
+   * (home, apps, workspace, settings, account, and inside an open app),
+   * without touching the bar's contents, slots, or controls. */
+  private observeWorkspaceTray(tray: HTMLElement) {
+    if (this.trayObserved === tray && this.trayObserver) return;
+    this.trayObserver?.disconnect();
+    this.trayObserved = tray;
+    this.trayObserver = new MutationObserver(() => this.applyShellGeometry());
+    this.trayObserver.observe(tray, { attributes: true, attributeFilter: ["class", "hidden"] });
+  }
 
   private installAppFramePresentationContract() {
     const document = this.options.root.ownerDocument;
@@ -183,10 +200,28 @@ export class SpaceMountainShellUi {
     header.style.setProperty("position", "fixed", "important");
     header.style.setProperty("left", `${dockLeft + dockWidth + gap}px`, "important");
     header.style.setProperty("right", `${mobile ? 10 : 16}px`, "important");
+    // The workspace bar is a footer the app makes room for, not an overlay
+    // that deadens the page under it: when the tray is open, main's bottom
+    // edge rises above the tray's topmost visible part (its frames window
+    // when expanded, its footer strip otherwise), so no app surface ever
+    // sits covered underneath the bar. The tray's state lives in the base
+    // shell; this layer only reads its current box, in every view.
+    const tray = root.querySelector<HTMLElement>(".spmt-workspace-tray");
+    let trayClearance = 0;
+    if (tray && root.dataset.workspaceSurface !== "popout") {
+      this.observeWorkspaceTray(tray);
+      if (!tray.hidden && !tray.classList.contains("spmt-in-popout")) {
+        const frames = tray.querySelector<HTMLElement>(".spmt-workspace-frames");
+        const framesRect = tray.classList.contains("expanded") && frames ? frames.getBoundingClientRect() : undefined;
+        const footer = tray.querySelector<HTMLElement>("footer");
+        const trayTop = framesRect && framesRect.height > 0 ? framesRect.top : footer?.getBoundingClientRect().top;
+        if (trayTop !== undefined && trayTop > 0) trayClearance = Math.max(0, Math.ceil(window.innerHeight - trayTop) + gap);
+      }
+    }
     main.style.setProperty("position", "fixed", "important");
     main.style.setProperty("top", `${Math.ceil(headerRect.top) + toggleSize + gap}px`, "important");
     main.style.setProperty("right", `${edge}px`, "important");
-    main.style.setProperty("bottom", `${edge}px`, "important");
+    main.style.setProperty("bottom", `${Math.max(edge, trayClearance)}px`, "important");
     main.style.setProperty("left", `${dockLeft + dockWidth + gap}px`, "important");
     main.style.setProperty("width", "auto", "important");
     main.style.setProperty("max-width", "none", "important");
@@ -218,7 +253,6 @@ export class SpaceMountainShellUi {
     dock.style.setProperty("width", `${dockWidth}px`, "important");
     dock.style.setProperty("padding", "0", "important");
     dock.style.setProperty("border-radius", `${dockWidth > toggleSize ? 26 : Math.ceil(toggleSize / 2)}px`, "important");
-    const tray = root.querySelector<HTMLElement>(".spmt-workspace-tray");
     if (tray) {
       tray.style.setProperty("left", `${mobile ? dockLeft : dockLeft + dockWidth + gap}px`, "important");
       const frames = tray.querySelector<HTMLElement>(".spmt-workspace-frames");
