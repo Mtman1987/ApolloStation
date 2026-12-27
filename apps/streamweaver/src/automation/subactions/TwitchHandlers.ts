@@ -6,7 +6,7 @@
 import { SubAction } from '../types.js';
 import { ExecutionContext } from '../SubActionExecutor.js';
 import { SubActionHandlerResult } from './SubActionHandlers.js';
-import { banUser, clearTwitchChat, createTwitchMarker, deleteTwitchChatMessage, getBroadcastUser, getTwitchUserInfo, runTwitchCommercial, sendChatMessage, sendTwitchShoutout, setTwitchChannelGame, setTwitchChannelTitle, timeoutUser, unbanUser, updateTwitchReward } from '../automation-host.js';
+import { banUser, clearTwitchChat, createTwitchMarker, deleteTwitchChatMessage, getBroadcastUser, getTwitchUserInfo, runTwitchCommercial, sendChatMessage, sendTwitchShoutout, setTwitchChannelGame, setTwitchSlowMode, setTwitchChannelTitle, timeoutUser, unbanUser, updateTwitchReward } from '../automation-host.js';
 import {
   addUserToGroup,
   removeUserFromGroup,
@@ -14,7 +14,8 @@ import {
 } from '../automation-variables-store.js';
 
 // No Apollo host ever injects a Twitch service (setTwitchService has no
-// caller). Send message, delete message/clear chat, timeout/ban/unban,
+// caller). Send message, delete message/clear chat, slow mode,
+// timeout/ban/unban,
 // set title/game, shoutout, channel-point reward update/pause, run
 // commercial, create marker, get user info, and user groups have real
 // host roads
@@ -171,9 +172,11 @@ export class TwitchHandlers {
     try {
       console.log(`[Twitch] Slow mode: ${enabled} (${duration}s)`);
       
-      if (!this.twitchService) return notConnected('slow mode');
       if (this.twitchService) {
         await this.twitchService.setSlowMode(enabled, duration);
+      } else {
+        const ok = await setTwitchSlowMode(enabled, duration, context.tenantId);
+        if (!ok) throw new Error('slow mode was rejected or Twitch chat settings access is not connected');
       }
       
       return { success: true };

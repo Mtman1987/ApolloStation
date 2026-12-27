@@ -3,7 +3,8 @@ import test from "node:test";
 import { TwitchHandlers } from "../apps/streamweaver/dist/automation/subactions/TwitchHandlers.js";
 
 // No Apollo host ever injects a Twitch service (setTwitchService has no
-// caller). Send message, delete message/clear chat, timeout/ban/unban,
+// caller). Send message, delete message/clear chat, slow mode,
+// timeout/ban/unban,
 // set title/game, shoutout, channel-point reward update/pause, run
 // commercial, create marker, get user info, and user groups have real
 // host roads
@@ -14,7 +15,7 @@ test("unbound Twitch handlers fail plainly, never fake success", async () => {
   const cases = [
     [TwitchHandlers.handleTwitchDeleteMessage({ messageId: "m1" }, ctx), /delete message was rejected or Twitch chat moderation access is not connected/],
     [TwitchHandlers.handleTwitchClearChat({}, ctx), /clear chat was rejected or Twitch chat moderation access is not connected/],
-    [TwitchHandlers.handleTwitchSlowMode({ enabled: true, duration: 30 }, ctx), /Twitch slow mode is not connected/],
+    [TwitchHandlers.handleTwitchSlowMode({ enabled: true, duration: 30 }, ctx), /slow mode was rejected or Twitch chat settings access is not connected/],
     [TwitchHandlers.handleTwitchSetTitle({ title: "Live" }, ctx), /title change was rejected or Twitch channel access is not connected/],
     [TwitchHandlers.handleTwitchSetGame({ game: "Chess" }, ctx), /game change was rejected or Twitch channel access is not connected/],
     [TwitchHandlers.handleTwitchCreateMarker({ description: "clip" }, ctx), /marker was rejected or Twitch channel access is not connected/],

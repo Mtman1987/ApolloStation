@@ -15,6 +15,7 @@ import {
   type AutomationTwitchModerationRequest,
   type AutomationTwitchRewardRequest,
   type AutomationTwitchShoutoutRequest,
+  type AutomationTwitchSlowModeRequest,
   type AutomationTwitchUserInfo,
   type AutomationTwitchUserInfoRequest,
 } from "./automation-host.js";
@@ -60,6 +61,9 @@ export interface StreamWeaverAutomationConsumerOptions {
   ) => Promise<AutomationTwitchUserInfo | undefined>;
   twitchChatModeration?: (
     request: AutomationTwitchChatModerationRequest,
+  ) => Promise<boolean>;
+  twitchSlowMode?: (
+    request: AutomationTwitchSlowModeRequest,
   ) => Promise<boolean>;
   discordSend?: (channelId: string, message: string) => Promise<void>;
   botName?: (tenantId: string) => string | undefined;
@@ -133,6 +137,9 @@ export class StreamWeaverAutomationConsumer {
         : {}),
       ...(options.twitchChatModeration
         ? { twitchChatModeration: options.twitchChatModeration }
+        : {}),
+      ...(options.twitchSlowMode
+        ? { twitchSlowMode: options.twitchSlowMode }
         : {}),
       ...(options.discordSend ? { discordSend: options.discordSend } : {}),
       ...(options.botName ? { botName: options.botName } : {}),
