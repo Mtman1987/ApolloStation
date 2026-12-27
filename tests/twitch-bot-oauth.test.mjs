@@ -52,7 +52,7 @@ test('reserved Count identity cannot be authorized or replaced through an ordina
 test('Twitch callback rejects wrong client, missing scope and revoked workspace access',async()=>fixture(async f=>{
  let p=await f.begin();f.setIdentity({client_id:'foreign-client'});assert.match(result(await f.callback(p)).get('botError'),/no longer valid/);
  p=await f.begin();f.setIdentity({client_id:'twitch-client',scopes:['chat:read']});assert.match(result(await f.callback(p)).get('botError'),/no longer valid/);
- p=await f.begin();f.setIdentity({scopes:['chat:read','chat:edit']});f.onLookup(()=>f.service.control.disableApp('a','streamweaver'));assert.match(result(await f.callback(p)).get('botError'),/authorization changed/);assert.equal(f.service.providerCredentials.get('a','twitch','200'),undefined);
+ p=await f.begin();f.setIdentity({scopes:['chat:read','chat:edit']});f.onLookup(()=>f.service.authority.unlinkProvider('owner','twitch','100'));assert.match(result(await f.callback(p)).get('botError'),/authorization changed/);assert.equal(f.service.providerCredentials.get('a','twitch','200'),undefined);
 }));
 test('gateway uses discovered bot, replaces its sender and stops after disconnect',async()=>fixture(async f=>{
  assert.equal(result(await f.callback(await f.begin())).get('botConnected'),'1');
@@ -86,4 +86,23 @@ test('gateway discovers authorized provider connections during read-only live in
  gateway.supervisor.drivers.set('twitch',{provider:'twitch',async open(input){opened.push(input.connection.providerAccountId);return {close(){}}}});
  try{const report=await gateway.reconcile();assert.deepEqual(opened,['200']);assert.equal(report.connections.connected,1);assert.equal(options.connections.find(c=>c.desired).providerAccountId,'200');}
  finally{await gateway.close()}
+}));
+
+test('bot identity comes from the Twitch callback, not a typed login, and app installs are not a prerequisite',async()=>fixture(async f=>{
+ // The production catalog never registers chat-gateway, so an install-based
+ // prerequisite could never pass live; the donor required no install state.
+ f.service.control.disableApp('a','streamweaver');f.service.control.disableApp('a','chat-gateway');
+ const p=await f.begin('owner',{login:'wronghint'});assert.equal(p.response.status,302);assert.equal(p.target.origin,'https://id.twitch.tv');
+ f.setIdentity({user_id:'202',login:'realbot'});
+ assert.equal(result(await f.callback(p)).get('botConnected'),'1');
+ const list=await fetch(f.browser+ROOT+'?tenantId=a',{headers:{cookie:f.sessions.owner}}).then(r=>r.json());
+ assert.equal(list.connections[0].login,'realbot');assert.equal(list.connections[0].botId,'202');assert.equal(list.connections[0].eligible,true);
+ assert.equal(f.service.providerCredentials.get('a','twitch','202').metadata.username,'realbot');
+ assert.equal((await f.discover()).connections[0].desired,true);
+}));
+test('bot start needs no login at all — Twitch decides the account on its own page',async()=>fixture(async f=>{
+ const p=await f.begin('owner',{login:''});assert.equal(p.response.status,302);assert.equal(p.target.origin,'https://id.twitch.tv');assert.equal(p.target.searchParams.get('force_verify'),'true');
+ assert.equal(result(await f.callback(p)).get('botConnected'),'1');
+ const list=await fetch(f.browser+ROOT+'?tenantId=a',{headers:{cookie:f.sessions.owner}}).then(r=>r.json());
+ assert.equal(list.connections[0].login,'testbot');
 }));
