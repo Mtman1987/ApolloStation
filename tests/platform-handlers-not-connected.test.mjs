@@ -1,0 +1,45 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  DiscordHandlers,
+  KickHandlers,
+  YouTubeHandlers,
+} from "../apps/streamweaver/dist/automation/subactions/PlatformHandlers.js";
+
+// The platform service setters are never called by the Apollo host, so these
+// handlers must fail plainly instead of reporting success for a ban, role
+// change, DM, or message that never happened.
+test("unbound Discord/YouTube/Kick handlers fail plainly, never fake success", async () => {
+  const ctx = { tenantId: "tenant-a", userName: "chatter" };
+  const cases = [
+    [DiscordHandlers.handleDiscordSendDM({ userId: "1", message: "hi" }, ctx), /Discord send DM is not connected/],
+    [DiscordHandlers.handleDiscordAddRole({ guildId: "g", userId: "1", roleId: "r" }, ctx), /Discord add role is not connected/],
+    [DiscordHandlers.handleDiscordDeleteChannel({ channelId: "c" }, ctx), /Discord delete channel is not connected/],
+    [YouTubeHandlers.handleYouTubeBanUser({ userId: "1" }, ctx), /YouTube ban user is not connected/],
+    [YouTubeHandlers.handleYouTubeGetViewerCount({}, ctx), /YouTube get viewer count is not connected/],
+    [KickHandlers.handleKickSendMessage({ message: "hi" }, ctx), /Kick send message is not connected/],
+    [KickHandlers.handleKickBanUser({ userName: "someone" }, ctx), /Kick ban user is not connected/],
+  ];
+  for (const [pending, pattern] of cases) {
+    const result = await pending;
+    assert.equal(result.success, false);
+    assert.match(result.error, pattern);
+  }
+});
+
+test("a bound service still runs and reports real success", async () => {
+  const calls = [];
+  DiscordHandlers.setDiscordService({
+    sendDirectMessage: async (userId, message) => calls.push([userId, message]),
+  });
+  try {
+    const result = await DiscordHandlers.handleDiscordSendDM(
+      { userId: "42", message: "hello" },
+      { tenantId: "tenant-a", userName: "chatter" },
+    );
+    assert.equal(result.success, true);
+    assert.deepEqual(calls, [["42", "hello"]]);
+  } finally {
+    DiscordHandlers.setDiscordService(undefined);
+  }
+});
