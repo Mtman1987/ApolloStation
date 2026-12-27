@@ -3,11 +3,11 @@ import test from "node:test";
 import { TwitchHandlers } from "../apps/streamweaver/dist/automation/subactions/TwitchHandlers.js";
 
 // No Apollo host ever injects a Twitch service (setTwitchService has no
-// caller). Send message, timeout/ban/unban, set title/game, shoutout, and user groups
-// have real host roads (SPMT provider grants); these handlers do not, so
-// they must fail plainly instead of reporting success for a raid, poll, or
-// reward update that never happened, and get-user-info must not invent
-// empty variables.
+// caller). Send message, timeout/ban/unban, set title/game, shoutout,
+// channel-point reward update/pause, and user groups have real host roads
+// (SPMT provider grants); these handlers do not, so they must fail plainly
+// instead of reporting success for a raid or poll that never happened, and
+// get-user-info must not invent empty variables.
 test("unbound Twitch handlers fail plainly, never fake success", async () => {
   const ctx = { tenantId: "tenant-a", userName: "chatter" };
   const cases = [
@@ -22,8 +22,8 @@ test("unbound Twitch handlers fail plainly, never fake success", async () => {
     [TwitchHandlers.handleTwitchSendShoutout({ userName: "someone" }, ctx), /shoutout was rejected or Twitch shoutout access is not connected/],
     [TwitchHandlers.handleTwitchStartRaid({ userName: "someone" }, ctx), /Twitch start raid is not connected/],
     [TwitchHandlers.handleTwitchCancelRaid({}, ctx), /Twitch cancel raid is not connected/],
-    [TwitchHandlers.handleTwitchUpdateReward({ rewardId: "r1", updates: {} }, ctx), /Twitch update reward is not connected/],
-    [TwitchHandlers.handleTwitchPauseReward({ rewardId: "r1", paused: true }, ctx), /Twitch pause reward is not connected/],
+    [TwitchHandlers.handleTwitchUpdateReward({ rewardId: "r1", updates: { is_paused: true } }, ctx), /reward update was rejected or Twitch reward access is not connected/],
+    [TwitchHandlers.handleTwitchPauseReward({ rewardId: "r1", paused: true }, ctx), /reward pause was rejected or Twitch reward access is not connected/],
     [TwitchHandlers.handleTwitchCreatePoll({ title: "Pick", choices: ["a", "b"], duration: 60 }, ctx), /Twitch create poll is not connected/],
     [TwitchHandlers.handleTwitchEndPoll({ pollId: "p1", status: "TERMINATED" }, ctx), /Twitch end poll is not connected/],
   ];

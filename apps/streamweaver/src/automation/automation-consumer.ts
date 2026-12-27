@@ -10,6 +10,7 @@ import {
   runWithAutomationContext,
   type AutomationTwitchChannelRequest,
   type AutomationTwitchModerationRequest,
+  type AutomationTwitchRewardRequest,
   type AutomationTwitchShoutoutRequest,
 } from "./automation-host.js";
 import { bindAutomationVariablesStore } from "./automation-variables-store.js";
@@ -39,6 +40,9 @@ export interface StreamWeaverAutomationConsumerOptions {
   ) => Promise<boolean>;
   twitchShoutout?: (
     request: AutomationTwitchShoutoutRequest,
+  ) => Promise<boolean>;
+  twitchReward?: (
+    request: AutomationTwitchRewardRequest,
   ) => Promise<boolean>;
   discordSend?: (channelId: string, message: string) => Promise<void>;
   botName?: (tenantId: string) => string | undefined;
@@ -97,6 +101,9 @@ export class StreamWeaverAutomationConsumer {
         : {}),
       ...(options.twitchShoutout
         ? { twitchShoutout: options.twitchShoutout }
+        : {}),
+      ...(options.twitchReward
+        ? { twitchReward: options.twitchReward }
         : {}),
       ...(options.discordSend ? { discordSend: options.discordSend } : {}),
       ...(options.botName ? { botName: options.botName } : {}),
