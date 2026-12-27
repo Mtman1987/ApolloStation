@@ -10,7 +10,7 @@ import { sendChatMessage } from './automation-host.js';
 import { addPoints, getPoints, setPoints } from './automation-host.js';
 import { normalizeCardPackEvent } from './card-pack-event.js';
 import { cardPackOverlayAliases } from './card-pack-overlay-state.js';
-import { queueCardPackGif } from './card-pack-render-client.js';
+import { deliverCardPackGif } from './card-pack-render-client.js';
 import {
   listGlobalVariables,
   listUserVariables,
@@ -745,8 +745,11 @@ export class SubActionExecutor {
           }, tenantId);
         }
         const captureTenant = aliases.find((value) => !/^\d+$/.test(value)) || aliases[0];
-        void queueCardPackGif(canonical, captureTenant).catch((error) => {
-          console.warn('[Pokemon] Pack GIF queue failed:', error instanceof Error ? error.message : error);
+        void deliverCardPackGif(canonical, captureTenant, async (gifUrl) => {
+          const channel = String(context.variables?.channel || context.args?.channel || '');
+          await sendChatMessage(`@${username} your pack GIF is ready: ${gifUrl}`, 'bot', channel || undefined, context.tenantId);
+        }).catch((error) => {
+          console.warn('[Pokemon] Pack GIF delivery failed:', error instanceof Error ? error.message : error);
         });
       }
       
