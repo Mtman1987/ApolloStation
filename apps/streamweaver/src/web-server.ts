@@ -54,7 +54,10 @@ export const STREAMWEAVER_WEB_DESCRIPTOR: ProductAppWebDescriptorV1 = {
   // Setup & Use). Ids, labels, titles, bodies and functions are unchanged;
   // only each section's home (navigationGroup) and the array order — which
   // is the order the grouped dock, subnav and tabs render the homes in —
-  // follow the consolidation map.
+  // follow the consolidation map. Slice 16 (condensation) then stacks like
+  // sections as scrolling sections of one page (see `pages` below); the
+  // array keeps each condensed page's members contiguous, in the page's
+  // home run, so the homes stay in MT's order everywhere they render.
   sections: [
     {id:"chatdesk",label:"Chat Desk",title:"Shared Chat Desk",body:"Pin, queue and feature chat through Commlink.",glyph:"☰",appOwnedData:true,navigationGroup:"Dashboard"},
     {id:"streamops",label:"Stream Operations",title:"Rewards, Welcomes & Check-ins",body:"Configure stream events and community operations.",glyph:"✦",appOwnedData:true,navigationGroup:"Dashboard"},
@@ -64,22 +67,41 @@ export const STREAMWEAVER_WEB_DESCRIPTOR: ProductAppWebDescriptorV1 = {
     { id: "economy", label: "Points", title: "Streamer Points", body: "Manage your points and see their current value compared with SPMT XP.", glyph:"$", appOwnedData: true, navigationGroup:"Community" },
     { id: "games", appOwnedData:true, label: "Games", title: "Pokémon, Packs & Gym", body: "Collections, packs, trading, teams and gym battles remain tenant-bound under StreamWeaver.", glyph:"○", navigationGroup:"Community", signals: [{ source: "events", label: "Game activity", keywords: ["pokemon", "pokémon", "pack", "card", "trade", "gym", "battle"] }, { source: "jobs", label: "Game jobs", keywords: ["pokemon", "pack", "card", "trade", "gym"] }], emptyTitle: "No game activity published", emptyBody: "No collection, pack, trade, team or gym activity is currently published." },
     { id:"assets",label:"Media Files",title:"Shared Media Files",body:"Store private recordings, avatars and generated media in your shared workspace.",glyph:"▤",appOwnedData:true,navigationGroup:"Library" },
-    { id:"generation",label:"Image & Video Studio",title:"Image & Video Studio",body:"Generate private images, upload or generate video, and play it back from Media Files.",glyph:"▧",appOwnedData:true,navigationGroup:"Library" },
-    { id: "avatar-studio", label: "Avatar Studio", title: "Avatar Studio", body: "Preview GLB models in the 3D room, tune model fit and skin, generate a 3D face from a photo, and rig and activate the avatar your bot wears on stream.", glyph:"◈", appOwnedData: true, navigationGroup:"Library" },
     { id: "overlays", label: "Overlays", title: "Stream Outputs", body: "Compose your stream through the shared Overlay Bay and test outputs in Simulation Rooms.", glyph:"▣", appOwnedData:true, navigationGroup:"Library", signals:[{source:"overlayWidgets",label:"Registered widgets"},{source:"overlayOutputs",label:"Issued outputs"}] },
-    { id:"research",label:"Research",title:"Questions & Knowledge",body:"Choose knowledge packs and approved live sources. Research runs through the shared assistant.",glyph:"?",appOwnedData:true,navigationGroup:"Library" },
     {id:"assistant",label:"Speech & Notes",title:"Voice and Private Notes",body:"Choose your voice, transcribe recordings and keep private notes.",glyph:"✎",appOwnedData:true,navigationGroup:"Library"},
     { id: "commands", label: "My Commands", title: "My Commands & Flows", body: "Manage installed commands, pause flows, customize copies and inspect their steps.", glyph:">", appOwnedData: true, navigationGroup:"Commands" },
-    { id: "voice", label: "Voice Commander", title: "Voice Commander", body: "Dictate to your private persona or send speech to a connected Twitch or Discord channel. Recording begins only when you press the microphone.", glyph:"◉", appOwnedData: true, navigationGroup:"Commands" },
     { id: "builder", label: "Flow Builder", title: "Create & Edit Commands", body: "Build a command, arrange its action steps, or ask the shared assistant for a private draft.", glyph:"✧", appOwnedData: true, navigationGroup:"Actions" },
     { id: "community", label: "Community Flows", title: "Browse, Import & Share Flows", body: "One feature is one portable JSON package. Install only the flows you want, export them, or publish your own for the community.", glyph:"◎", appOwnedData: true, navigationGroup:"Flows" },
     { id: "activity", label: "Activity", title: "Command Run History", body: "Inspect actual command inputs, ordered steps, results and failures.", glyph:"◷", appOwnedData:true, navigationGroup:"Flows" },
     { id: "setup", label: "Setup Guide", title: "Start With Only What You Choose", body: "New StreamWeaver tenants begin with zero command flows. Choose community flows, connect accounts and bot channels, learn Voice Commander, then add the ecosystem Public/Personal overlays.", glyph:"✓", appOwnedData: true , navigationGroup:"Setup & Use" },
     { id: "persona", label: "Bot & Persona", title: "Bot & Persona", body: "Set the name, summon aliases, home channels, instructions and memory boundary for this tenant's assistant presentation.", glyph:"☺", appOwnedData: true, navigationGroup:"Setup & Use" },
+    { id:"research",label:"Research",title:"Questions & Knowledge",body:"Choose knowledge packs and approved live sources. Research runs through the shared assistant.",glyph:"?",appOwnedData:true,navigationGroup:"Setup & Use" },
+    { id:"generation",label:"Image & Video Studio",title:"Image & Video Studio",body:"Generate private images, upload or generate video, and play it back from Media Files.",glyph:"▧",appOwnedData:true,navigationGroup:"Setup & Use" },
+    { id: "voice", label: "Voice Commander", title: "Voice Commander", body: "Dictate to your private persona or send speech to a connected Twitch or Discord channel. Recording begins only when you press the microphone.", glyph:"◉", appOwnedData: true, navigationGroup:"Setup & Use" },
+    { id: "avatar-studio", label: "Avatar Studio", title: "Avatar Studio", body: "Preview GLB models in the 3D room, tune model fit and skin, generate a 3D face from a photo, and rig and activate the avatar your bot wears on stream.", glyph:"◈", appOwnedData: true, navigationGroup:"Setup & Use" },
+  ],
+  // Condensed pages (UI audit slice 16): like things stacked as scrolling
+  // sections of one page instead of separate destinations, in the donor's
+  // own groupings — the donor's single Bot Functions page holds bot
+  // identity, research and knowledge, image generation, voice profile and
+  // the avatar together, and MT named the same grouping himself (bot
+  // voice, bot avatar, bot persona and bot image gen are one Bot & Persona
+  // page). Stream Operations takes the Media & Mixer live-control section
+  // (both are the live desk; the donor's dashboard page likewise combines
+  // its live surfaces), and Accounts & Chat takes Devices & OBS (one
+  // connections page, as the donor's /integrations page is one page).
+  // Member sections keep their ids, titles, bodies and live slots; an old
+  // section address resolves to its page, scrolled to the section. The
+  // absorbed sections are declared under the home their page renders in,
+  // so the record tells the truth about where they live now.
+  pages: [
+    { id: "streamops", label: "Stream Operations", sectionIds: ["streamops", "media"] },
+    { id: "integrations", label: "Accounts & Chat", sectionIds: ["integrations", "devices"] },
+    { id: "persona", label: "Bot & Persona", sectionIds: ["persona", "research", "generation", "voice", "avatar-studio"] },
   ],
 };
 
-const SURFACE = productSurfaceManifest({ appId: STREAMWEAVER_WEB_DESCRIPTOR.appId, sceneUrl: STREAMWEAVER_WEB_DESCRIPTOR.sceneUrl, sections: STREAMWEAVER_WEB_DESCRIPTOR.sections, ...(STREAMWEAVER_WEB_DESCRIPTOR.homeNavigationGroup ? { homeGroup: STREAMWEAVER_WEB_DESCRIPTOR.homeNavigationGroup } : {}), shortcuts: [{ id: "setup", label: "Continue Setup", pageId: "setup" }, { id: "builder", label: "Build a Flow With AI", pageId: "builder" }, { id: "voice", label: "Open Voice Commander", pageId: "voice" }, { id: "community", label: "Browse Community Flows", pageId: "community" }] });
+const SURFACE = productSurfaceManifest({ appId: STREAMWEAVER_WEB_DESCRIPTOR.appId, sceneUrl: STREAMWEAVER_WEB_DESCRIPTOR.sceneUrl, sections: STREAMWEAVER_WEB_DESCRIPTOR.sections, ...(STREAMWEAVER_WEB_DESCRIPTOR.homeNavigationGroup ? { homeGroup: STREAMWEAVER_WEB_DESCRIPTOR.homeNavigationGroup } : {}), pages: (STREAMWEAVER_WEB_DESCRIPTOR.pages ?? []).map((page) => ({ id: page.id, label: page.label, ...(page.glyph ? { glyph: page.glyph } : {}), ...(page.navigationGroup ? { group: page.navigationGroup } : {}), sectionIds: page.sectionIds })), shortcuts: [{ id: "setup", label: "Continue Setup", pageId: "setup" }, { id: "builder", label: "Build a Flow With AI", pageId: "builder" }, { id: "voice", label: "Open Voice Commander", pageId: "persona", sectionId: "voice" }, { id: "community", label: "Browse Community Flows", pageId: "community" }] });
 
 export interface StreamWeaverWebServerOptionsV1 { openAiKey?:string; privateAiDraftsEnabled?:boolean; avatarBuildEnabled?:boolean; spmtOrigin: string; publicOrigin?:string; port?: number; host?: string; buildSha?: string; databasePath?: string; credential?: string; connectionsJson?: string; operationMode?: SpmtOperationModeV1; fetchImpl?: typeof fetch; }
 
