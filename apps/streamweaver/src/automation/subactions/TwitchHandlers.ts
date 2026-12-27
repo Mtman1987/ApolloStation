@@ -6,7 +6,7 @@
 import { SubAction } from '../types.js';
 import { ExecutionContext } from '../SubActionExecutor.js';
 import { SubActionHandlerResult } from './SubActionHandlers.js';
-import { banUser, getBroadcastUser, sendChatMessage, timeoutUser, unbanUser } from '../automation-host.js';
+import { banUser, getBroadcastUser, sendChatMessage, setTwitchChannelGame, setTwitchChannelTitle, timeoutUser, unbanUser } from '../automation-host.js';
 import {
   addUserToGroup,
   removeUserFromGroup,
@@ -14,10 +14,11 @@ import {
 } from '../automation-variables-store.js';
 
 // No Apollo host ever injects a Twitch service (setTwitchService has no
-// caller). Send message, timeout/ban/unban, and user groups have real host
-// roads; the handlers below do not, so they must fail plainly instead of
-// reporting success for a title change, raid, poll, or reward update that
-// never happened, and get-user-info must not invent empty variables.
+// caller). Send message, timeout/ban/unban, set title/game, and user groups
+// have real host roads (SPMT provider grants); the handlers below do not,
+// so they must fail plainly instead of reporting success for a raid, poll,
+// or reward update that never happened, and get-user-info must not invent
+// empty variables.
 function notConnected(action: string): SubActionHandlerResult {
   return {
     success: false,
@@ -179,9 +180,11 @@ export class TwitchHandlers {
     try {
       console.log(`[Twitch] Set title: ${title}`);
       
-      if (!this.twitchService) return notConnected('set title');
       if (this.twitchService) {
         await this.twitchService.setChannelTitle(title);
+      } else {
+        const ok = await setTwitchChannelTitle(title, context.tenantId);
+        if (!ok) throw new Error('title change was rejected or Twitch channel access is not connected');
       }
       
       return { success: true };
@@ -196,9 +199,11 @@ export class TwitchHandlers {
     try {
       console.log(`[Twitch] Set game: ${game}`);
       
-      if (!this.twitchService) return notConnected('set game');
       if (this.twitchService) {
         await this.twitchService.setChannelCategory(game);
+      } else {
+        const ok = await setTwitchChannelGame(game, context.tenantId);
+        if (!ok) throw new Error('game change was rejected or Twitch channel access is not connected');
       }
       
       return { success: true };

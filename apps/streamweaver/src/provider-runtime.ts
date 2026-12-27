@@ -321,6 +321,30 @@ export class StreamWeaverProviderRuntime {
         return response.ok;
       } catch { return false; }
     } : undefined;
+    const twitchChannel = grants ? async (request: import("./automation/automation-host.js").AutomationTwitchChannelRequest): Promise<boolean> => {
+      const value = request.value.trim();
+      // Same bounds the Twitch command adapter enforces for setTitle/setGame.
+      if (!value || /[\r\n\0]/.test(value) || value.length > (request.operation === "set-title" ? 140 : 100)) return false;
+      const grant = await grants.getGrant({ tenantId: request.tenantId, capability: "channel:manage" });
+      if (grant.status !== "ready") return false;
+      const fetchImpl = options.providerFetch ?? fetch;
+      const headers = { "client-id": grant.clientId, authorization: `Bearer ${grant.accessToken}`, accept: "application/json", "content-type": "application/json" };
+      try {
+        let body: { title: string } | { game_id: string };
+        if (request.operation === "set-title") {
+          body = { title: value };
+        } else {
+          const search = await fetchImpl(`https://api.twitch.tv/helix/search/categories?query=${encodeURIComponent(value)}&first=1`, { headers, signal: AbortSignal.timeout(15_000) });
+          if (!search.ok) return false;
+          const searchJson = await search.json() as { data?: Array<{ id?: string }> };
+          const gameId = searchJson.data?.[0]?.id;
+          if (!gameId) return false;
+          body = { game_id: gameId };
+        }
+        const response = await fetchImpl(`https://api.twitch.tv/helix/channels?broadcaster_id=${encodeURIComponent(grant.broadcasterId)}`, { method: "PATCH", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(15_000) });
+        return response.ok;
+      } catch { return false; }
+    } : undefined;
     this.automation = new StreamWeaverAutomationConsumer({
       databasePath: options.databasePath,
       economy: this.economy,
@@ -328,6 +352,7 @@ export class StreamWeaverProviderRuntime {
       egress,
       enabled: options.allowProviderWrites === true && options.simulation !== true,
       ...(twitchModeration ? { twitchModeration } : {}),
+      ...(twitchChannel ? { twitchChannel } : {}),
       botName: (tenantId) => this.settings.get(tenantId)?.displayName,
       // %broadcastUser% is the tenant's own Twitch channel login (the
       // desired Twitch connection's channelId), never a hardcoded name.

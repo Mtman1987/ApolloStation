@@ -57,6 +57,13 @@ export interface AutomationTwitchModerationRequest {
   tenantId: string;
 }
 
+export interface AutomationTwitchChannelRequest {
+  operation: "set-title" | "set-game";
+  /** The new stream title, or the game/category name to search for. */
+  value: string;
+  tenantId: string;
+}
+
 export interface AutomationHostServices {
   economy?: StreamWeaverEconomyStoreV1;
   pokemon?: StreamWeaverPokemonStore;
@@ -79,6 +86,12 @@ export interface AutomationHostServices {
   /** Performs Twitch moderation through the tenant's SPMT provider grant. */
   twitchModeration?: (
     request: AutomationTwitchModerationRequest,
+  ) => Promise<boolean>;
+  /** Updates the Twitch channel title/category through the tenant's SPMT
+   * provider grant (channel:manage, the same grant the Twitch command
+   * adapter's setTitle/setGame already use). */
+  twitchChannel?: (
+    request: AutomationTwitchChannelRequest,
   ) => Promise<boolean>;
   /** Sends a Discord message through the connected Discord service. */
   discordSend?: (channelId: string, message: string) => Promise<void>;
@@ -278,6 +291,30 @@ export async function unbanUser(
   return services.twitchModeration({
     operation: "unban",
     userName,
+    tenantId: requireTenant(tenantId),
+  });
+}
+
+export async function setTwitchChannelTitle(
+  title: string,
+  tenantId?: string,
+): Promise<boolean> {
+  if (!services.twitchChannel) return false;
+  return services.twitchChannel({
+    operation: "set-title",
+    value: title,
+    tenantId: requireTenant(tenantId),
+  });
+}
+
+export async function setTwitchChannelGame(
+  game: string,
+  tenantId?: string,
+): Promise<boolean> {
+  if (!services.twitchChannel) return false;
+  return services.twitchChannel({
+    operation: "set-game",
+    value: game,
     tenantId: requireTenant(tenantId),
   });
 }

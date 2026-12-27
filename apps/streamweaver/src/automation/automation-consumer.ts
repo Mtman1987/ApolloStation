@@ -8,6 +8,7 @@ import { StreamWeaverAutomationStore } from "./automation-store.js";
 import {
   bindAutomationHostServices,
   runWithAutomationContext,
+  type AutomationTwitchChannelRequest,
   type AutomationTwitchModerationRequest,
 } from "./automation-host.js";
 import { bindAutomationVariablesStore } from "./automation-variables-store.js";
@@ -31,6 +32,9 @@ export interface StreamWeaverAutomationConsumerOptions {
   enabled: boolean;
   twitchModeration?: (
     request: AutomationTwitchModerationRequest,
+  ) => Promise<boolean>;
+  twitchChannel?: (
+    request: AutomationTwitchChannelRequest,
   ) => Promise<boolean>;
   discordSend?: (channelId: string, message: string) => Promise<void>;
   botName?: (tenantId: string) => string | undefined;
@@ -83,6 +87,9 @@ export class StreamWeaverAutomationConsumer {
           })),
       ...(options.twitchModeration
         ? { twitchModeration: options.twitchModeration }
+        : {}),
+      ...(options.twitchChannel
+        ? { twitchChannel: options.twitchChannel }
         : {}),
       ...(options.discordSend ? { discordSend: options.discordSend } : {}),
       ...(options.botName ? { botName: options.botName } : {}),
