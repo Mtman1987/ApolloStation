@@ -1284,12 +1284,55 @@ function bindEcosystemEggs(root: HTMLElement, onDockToggle: (collapsed: boolean)
   let rocketClick: number | undefined;
   let follow: ((move: PointerEvent) => void) | undefined;
   let portal: HTMLElement | undefined;
+  let exhaustTimer: number | undefined;
+  let exhaust: Array<{ node: HTMLElement; opacity: number }> = [];
+  let rocketX = 0;
+  let rocketY = 0;
+  let angleDeg = 0;
   const dockParent = rocket?.parentNode;
   const dockNext = rocket?.nextSibling;
+  // Directional flight, carried from MT's original flight controller in
+  // spacemountain-live (AppRocketLogic): the rocket rotates toward its travel
+  // direction - angle = atan2(dy, dx) in degrees + 90 - published as the
+  // --angle custom property the rocket image's transform consumes.
+  const orientRocket = (dx: number, dy: number) => {
+    if (!rocket || Math.hypot(dx, dy) < 0.2) return;
+    angleDeg = Math.atan2(dy, dx) * 180 / Math.PI + 90;
+    rocket.style.setProperty("--angle", `${angleDeg}deg`);
+  };
+  // Exhaust trail, same source: while the rocket is free, one glow particle
+  // is spawned every 45ms at the exhaust point (rocket centre minus the
+  // heading vector x 30, jittered +/-4) and live particles decay 0.15 a tick.
+  const stopExhaust = () => {
+    if (exhaustTimer !== undefined) window.clearInterval(exhaustTimer);
+    exhaustTimer = undefined;
+    exhaust.forEach((particle) => particle.node.remove());
+    exhaust = [];
+  };
+  const startExhaust = () => {
+    if (!rocket || exhaustTimer !== undefined) return;
+    exhaustTimer = window.setInterval(() => {
+      exhaust = exhaust.filter((particle) => {
+        particle.opacity -= 0.15;
+        if (particle.opacity <= 0) { particle.node.remove(); return false; }
+        particle.node.style.opacity = `${particle.opacity * 0.75}`;
+        return true;
+      });
+      const angleRad = angleDeg * Math.PI / 180;
+      const node = document.createElement("div");
+      node.className = "spmt-rocket-exhaust";
+      node.style.left = `${rocketX - Math.sin(angleRad) * 30 + (Math.random() * 8 - 4)}px`;
+      node.style.top = `${rocketY + Math.cos(angleRad) * 30 + (Math.random() * 8 - 4)}px`;
+      node.style.opacity = "0.75";
+      document.body.appendChild(node);
+      exhaust.push({ node, opacity: 1 });
+    }, 45);
+  };
   const restoreRocket = () => {
     if (!rocket) return;
     if (follow) window.removeEventListener("pointermove", follow);
     follow = undefined;
+    stopExhaust();
     portal?.remove();
     portal = undefined;
     rocket.classList.remove("spmt-rocket-free", "free");
@@ -1314,12 +1357,19 @@ function bindEcosystemEggs(root: HTMLElement, onDockToggle: (collapsed: boolean)
     rocket.classList.remove("docked");
     rocket.classList.add("spmt-rocket-free", "free");
     document.body.appendChild(rocket);
-    rocket.style.setProperty("--rocket-x", `${event.clientX}px`);
-    rocket.style.setProperty("--rocket-y", `${event.clientY}px`);
+    rocketX = event.clientX;
+    rocketY = event.clientY;
+    angleDeg = 0;
+    rocket.style.setProperty("--rocket-x", `${rocketX}px`);
+    rocket.style.setProperty("--rocket-y", `${rocketY}px`);
     portal = openRocketPortal(root);
+    startExhaust();
     follow = (move: PointerEvent) => {
-      rocket.style.setProperty("--rocket-x", `${move.clientX}px`);
-      rocket.style.setProperty("--rocket-y", `${move.clientY}px`);
+      orientRocket(move.clientX - rocketX, move.clientY - rocketY);
+      rocketX = move.clientX;
+      rocketY = move.clientY;
+      rocket.style.setProperty("--rocket-x", `${rocketX}px`);
+      rocket.style.setProperty("--rocket-y", `${rocketY}px`);
       const target = portal!.getBoundingClientRect();
       const centerX = target.left + target.width / 2; const centerY = target.top + target.height / 2;
       if (Math.hypot(move.clientX - centerX, move.clientY - centerY) <= Math.min(target.width, target.height) * .42) {
