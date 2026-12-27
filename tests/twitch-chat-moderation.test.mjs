@@ -44,6 +44,8 @@ test("host, consumer, and runtime bind the chat-messages:manage grant road", () 
   // The capability is registered with its real Helix scope and sits
   // behind the same allowWrites gate as the other live changes.
   assert.match(grants, /"chat-messages:manage":\["moderator:manage:chat_messages"\]/);
-  assert.match(grants, /"ads:manage","chat-messages:manage"/);
+  // chat-messages sits before ads:manage, which stays last in the
+  // write-gate list (the commercial test pattern pins ads last).
+  assert.match(grants, /"chat-messages:manage","ads:manage"\]/);
   assert.match(runtime, /capability: "chat-messages:manage"/);
 });
