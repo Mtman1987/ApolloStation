@@ -1267,6 +1267,7 @@ export function createSpmtService(options: SpmtServiceOptions) {
         tursoHydrateReport = await hydrateSpmtFromTurso({
           authority: store as unknown as Parameters<typeof hydrateSpmtFromTurso>[0]["authority"],
           platform: platformStore as unknown as Parameters<typeof hydrateSpmtFromTurso>[0]["platform"],
+          databasePath: options.databasePath,
           fetchImpl,
         });
         if (tursoHydrateReport.enabled) {

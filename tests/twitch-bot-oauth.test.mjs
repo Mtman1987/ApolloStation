@@ -100,6 +100,23 @@ test('bot identity comes from the Twitch callback, not a typed login, and app in
  assert.equal(f.service.providerCredentials.get('a','twitch','202').metadata.username,'realbot');
  assert.equal((await f.discover()).connections[0].desired,true);
 }));
+test('a bot account chosen from the workspace picker binds the callback to that account',async()=>fixture(async f=>{
+ // First authorization decides the account on Twitch's own page and
+ // records it; from then on the account is one the picker can name.
+ assert.equal(result(await f.callback(await f.begin())).get('botConnected'),'1');
+ // Choosing the known account and authorizing a different one is refused,
+ // exactly the way the broadcaster role refuses a different account than
+ // the selected one — the on-page choice is real, not decoration.
+ const p=await f.begin('owner',{login:'testbot'});assert.equal(p.response.status,302);
+ f.setIdentity({user_id:'201',login:'otherbot'});
+ assert.match(result(await f.callback(p)).get('botError'),/selected bot account/);
+ assert.equal(f.service.providerCredentials.get('a','twitch','201'),undefined);
+ const list=await fetch(f.browser+ROOT+'?tenantId=a',{headers:{cookie:f.sessions.owner}}).then(r=>r.json());
+ assert.equal(list.connections.length,1);assert.equal(list.connections[0].login,'testbot');assert.equal(list.connections[0].botId,'200');
+ // Choosing the known account and authorizing that same account connects.
+ f.setIdentity({user_id:'200',login:'testbot'});
+ assert.equal(result(await f.callback(await f.begin('owner',{login:'testbot'}))).get('botConnected'),'1');
+}));
 test('bot start needs no login at all — Twitch decides the account on its own page',async()=>fixture(async f=>{
  const p=await f.begin('owner',{login:''});assert.equal(p.response.status,302);assert.equal(p.target.origin,'https://id.twitch.tv');assert.equal(p.target.searchParams.get('force_verify'),'true');
  assert.equal(result(await f.callback(p)).get('botConnected'),'1');

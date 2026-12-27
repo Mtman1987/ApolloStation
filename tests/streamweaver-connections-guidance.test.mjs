@@ -20,7 +20,14 @@ test('Connections guides broadcaster and personal bot separately without prescri
   assert.match(html, /authorize that separate bot account on Twitch’s own page/);
   assert.match(html, /account you authorize on Twitch is the bot that gets connected/);
   assert.match(html, /no bot username to type here/);
-  assert.match(html, /reserved roles appear only in their configured workspace/);
+  // MT's 2026-12-27 ruling: the bot authorization takes the broadcaster
+  // authorization's shape — an account picker first, then one Authorize —
+  // and the old Bot role dropdown parallel path is gone.
+  assert.match(html, /Bot account<select name="botAccount" data-twitch-bot-accounts/);
+  assert.match(html, /New bot account/);
+  assert.match(html, /same choose-then-authorize shape as your broadcaster/);
+  assert.doesNotMatch(html, /Bot role/);
+  assert.doesNotMatch(html, /data-twitch-bot-roles/);
   assert.doesNotMatch(html, /<strong>mtman1987<\/strong>|<strong>spacemountainlive<\/strong>/);
 });
 

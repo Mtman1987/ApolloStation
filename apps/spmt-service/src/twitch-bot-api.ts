@@ -104,7 +104,17 @@ export class TwitchBotApi {
     // never the mechanism of authorization, and the callback establishes
     // the bot identity from Twitch's validated identity. Pinned roles keep
     // their configured login, which the callback verifies against the pin.
-    const login=pin?.login??'';
+    // MT's 2026-12-27 ruling: the bot authorization takes the broadcaster
+    // authorization's shape — the account is chosen first, then Authorize.
+    // The page's picker can only name accounts this workspace already has
+    // a connection record for, and choosing one of those binds the flow to
+    // it exactly the way the broadcaster role binds its selected account
+    // (and the way the donor bound its privileged roles): the callback
+    // refuses a different account. A login naming no known connection
+    // stays a free hint, so a first authorization still decides the
+    // account on Twitch's own page, donor-style.
+    const knownBot=!pin&&role==='bot'&&hint?this.db.prepare('SELECT 1 FROM twitch_bot_connections WHERE tenant=? AND broadcaster=? AND login=?').get(tenant,broadcaster,hint):undefined;
+    const login=pin?.login??(knownBot?hint:'');
     if(role==='bot'&&(hint==='thecountspmt'||this.options.roles?.some(r=>r.login===hint)))throw new AuthDeniedError('Use the reserved bot role with its owner account');
     const binding:Pending={tenant,owner:p.actorId,broadcaster,login,role,expires:Date.now()+600000,redirectUri:this.options.publicBaseUrl+SHARED_CALLBACK};const startReason=this.allowedReason({...binding,account:'',channel:'',desired:1});if(startReason)throw new AuthDeniedError(startReason);
     const value=randomBytes(32).toString('base64url');this.db.prepare('DELETE FROM twitch_bot_pending WHERE expires<?').run(Date.now());this.db.prepare('INSERT INTO twitch_bot_pending VALUES(?,?,?)').run(hash(value),JSON.stringify(binding),binding.expires);
@@ -118,6 +128,7 @@ export class TwitchBotApi {
    const response=await this.options.fetchImpl('https://id.twitch.tv/oauth2/token',{method:'POST',body:new URLSearchParams({client_id:this.options.client.clientId,client_secret:this.options.client.clientSecret,redirect_uri:pending.redirectUri??this.options.publicBaseUrl+ROOT+'/callback',grant_type:'authorization_code',code}),redirect:'error',signal:AbortSignal.timeout(15000)}),grant=await response.json() as {access_token?:string;refresh_token?:string;expires_in?:number};
    if(!response.ok||!grant.access_token||!grant.refresh_token)throw Error('Twitch could not authorize the bot');const scopes=pending.role==='broadcaster'?BROADCASTER_SCOPES:SCOPES,identity=await this.validate(grant.access_token,scopes);
    if(pin&&identity.user_id!==pin.providerUserId)throw Error('Authorize the selected bot account');
+   if(!pin&&pending.role!=='broadcaster'&&pending.login&&identity.login!.toLowerCase()!==pending.login)throw Error('Authorize the selected bot account');
    if(!pin&&(identity.login!.toLowerCase()==='thecountspmt'||this.options.roles?.some(r=>r.providerUserId===identity.user_id||r.login===identity.login!.toLowerCase())))throw new AuthDeniedError('This bot identity is reserved');
    if(pending.role==='broadcaster'&&identity.user_id!==pending.broadcaster)throw Error('Authorize your selected broadcaster account');
    if(pending.role!=='broadcaster'&&identity.user_id===pending.broadcaster)throw Error('Choose a separate bot account; broadcaster authorization stays in Account');
