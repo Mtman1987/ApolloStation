@@ -91,6 +91,14 @@ export interface AutomationTwitchChatModerationRequest {
   tenantId: string;
 }
 
+export interface AutomationTwitchSlowModeRequest {
+  enabled: boolean;
+  /** Seconds a chatter must wait between messages. Helix accepts
+   * 3-120; anything else fails plainly instead of being clamped. */
+  waitSeconds: number;
+  tenantId: string;
+}
+
 export interface AutomationTwitchUserInfoRequest {
   /** The Twitch login to look up (a leading @ is stripped by the host). */
   userName: string;
@@ -185,6 +193,14 @@ export interface AutomationHostServices {
    * reauthorization before this road answers). */
   twitchChatModeration?: (
     request: AutomationTwitchChatModerationRequest,
+  ) => Promise<boolean>;
+  /** Sets Twitch slow mode through the tenant's SPMT provider grant
+   * (chat-settings:manage, registered in twitch-grants with
+   * moderator:manage:chat_settings; broadcaster authorization picks
+   * the scope up from that map, so existing authorizations need one
+   * reauthorization before this road answers). */
+  twitchSlowMode?: (
+    request: AutomationTwitchSlowModeRequest,
   ) => Promise<boolean>;
   /** Sends a Discord message through the connected Discord service. */
   discordSend?: (channelId: string, message: string) => Promise<void>;
@@ -485,6 +501,19 @@ export async function clearTwitchChat(
 ): Promise<boolean> {
   if (!services.twitchChatModeration) return false;
   return services.twitchChatModeration({
+    tenantId: requireTenant(tenantId),
+  });
+}
+
+export async function setTwitchSlowMode(
+  enabled: boolean,
+  waitSeconds: number,
+  tenantId?: string,
+): Promise<boolean> {
+  if (!services.twitchSlowMode) return false;
+  return services.twitchSlowMode({
+    enabled,
+    waitSeconds,
     tenantId: requireTenant(tenantId),
   });
 }

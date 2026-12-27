@@ -473,6 +473,20 @@ export class StreamWeaverProviderRuntime {
         return response.ok;
       } catch { return false; }
     } : undefined;
+    const twitchSlowMode = grants ? async (request: import("./automation/automation-host.js").AutomationTwitchSlowModeRequest): Promise<boolean> => {
+      // Helix slow_mode_wait_time accepts 3-120 seconds. An enabled
+      // request outside that fails plainly instead of being clamped
+      // into a wait the automation never asked for.
+      if (request.enabled && (!Number.isInteger(request.waitSeconds) || request.waitSeconds < 3 || request.waitSeconds > 120)) return false;
+      const grant = await grants.getGrant({ tenantId: request.tenantId, capability: "chat-settings:manage" });
+      if (grant.status !== "ready") return false;
+      const fetchImpl = options.providerFetch ?? fetch;
+      const moderatorId = grant.moderatorId ?? grant.broadcasterId;
+      try {
+        const response = await fetchImpl(`https://api.twitch.tv/helix/chat/settings?broadcaster_id=${encodeURIComponent(grant.broadcasterId)}&moderator_id=${encodeURIComponent(moderatorId)}`, { method: "PATCH", headers: { "client-id": grant.clientId, authorization: `Bearer ${grant.accessToken}`, "content-type": "application/json", accept: "application/json" }, body: JSON.stringify(request.enabled ? { slow_mode: true, slow_mode_wait_time: request.waitSeconds } : { slow_mode: false }), signal: AbortSignal.timeout(15_000) });
+        return response.ok;
+      } catch { return false; }
+    } : undefined;
     this.automation = new StreamWeaverAutomationConsumer({
       databasePath: options.databasePath,
       economy: this.economy,
@@ -487,6 +501,7 @@ export class StreamWeaverProviderRuntime {
       ...(twitchMarker ? { twitchMarker } : {}),
       ...(twitchUserInfo ? { twitchUserInfo } : {}),
       ...(twitchChatModeration ? { twitchChatModeration } : {}),
+      ...(twitchSlowMode ? { twitchSlowMode } : {}),
       botName: (tenantId) => this.settings.get(tenantId)?.displayName,
       // %broadcastUser% is the tenant's own Twitch channel login (the
       // desired Twitch connection's channelId), never a hardcoded name.
