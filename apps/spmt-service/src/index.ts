@@ -497,6 +497,12 @@ export function createSpmtService(options: SpmtServiceOptions) {
         authorizationUrl.searchParams.set("response_type", "code");
         authorizationUrl.searchParams.set("scope", provider === "twitch" ? "user:read:email" : "identify");
         authorizationUrl.searchParams.set("state", state);
+        // Donor parity (Mtman1987/streamweaver @911595db, src/app/api/auth/twitch/route.ts):
+        // every donor Twitch authorize URL carries force_verify=true, so Twitch
+        // always shows its verify screen and the account authorized there is
+        // explicit — without it, an already-signed-in browser silently links
+        // whichever account it happens to be signed in as.
+        if (provider === "twitch") authorizationUrl.searchParams.set("force_verify", "true");
         response.writeHead(302, { location: authorizationUrl.toString(), "cache-control": "no-store", "set-cookie": setupCookie("spmt_provider_link", pending) });
         return response.end();
       }
@@ -512,6 +518,7 @@ export function createSpmtService(options: SpmtServiceOptions) {
         twitchUrl.searchParams.set("response_type", "code");
         twitchUrl.searchParams.set("scope", "user:read:email");
         twitchUrl.searchParams.set("state", started.state);
+        twitchUrl.searchParams.set("force_verify", "true"); // donor parity, see the provider-link start above
         response.writeHead(302, {
           location: twitchUrl.toString(),
           "cache-control": "no-store",
@@ -836,6 +843,7 @@ export function createSpmtService(options: SpmtServiceOptions) {
         authorizationUrl.searchParams.set("response_type", "code");
         authorizationUrl.searchParams.set("scope", provider === "twitch" ? "user:read:email" : "identify");
         authorizationUrl.searchParams.set("state", state);
+        if (provider === "twitch") authorizationUrl.searchParams.set("force_verify", "true"); // donor parity, see the provider-link start above
         response.writeHead(302, {
           location: authorizationUrl.toString(),
           "cache-control": "no-store",
