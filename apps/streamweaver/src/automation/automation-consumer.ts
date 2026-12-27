@@ -34,6 +34,7 @@ export interface StreamWeaverAutomationConsumerOptions {
   ) => Promise<boolean>;
   discordSend?: (channelId: string, message: string) => Promise<void>;
   botName?: (tenantId: string) => string | undefined;
+  broadcastUser?: (tenantId: string) => string | undefined;
   log?: (message: string) => void;
 }
 
@@ -75,6 +76,9 @@ export class StreamWeaverAutomationConsumer {
         : {}),
       ...(options.discordSend ? { discordSend: options.discordSend } : {}),
       ...(options.botName ? { botName: options.botName } : {}),
+      ...(options.broadcastUser
+        ? { broadcastUser: options.broadcastUser }
+        : {}),
     });
   }
 

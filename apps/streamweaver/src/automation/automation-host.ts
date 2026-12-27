@@ -77,6 +77,8 @@ export interface AutomationHostServices {
   discordSend?: (channelId: string, message: string) => Promise<void>;
   /** The tenant's configured bot name, for `{{BOT_NAME}}` command triggers. */
   botName?: (tenantId: string) => string | undefined;
+  /** The tenant's Twitch channel login, for `%broadcastUser%` variables. */
+  broadcastUser?: (tenantId: string) => string | undefined;
   /** The tenant's OBS configuration section (scene-name mappings). */
   obsConfig?: (tenantId: string) => Record<string, unknown>;
 }
@@ -304,6 +306,16 @@ export async function getConfigSection(
  * has no local playback device, so applying a saved sink is a no-op here —
  * playback sub-actions that need a device run on the overlay/companion. */
 export async function applySavedSink(_audio: unknown): Promise<void> {}
+
+/** The donor's `%broadcastUser%` built-in: the channel the automation runs
+ * in. Apollo resolves it per tenant from the tenant's bound Twitch
+ * connection; an unconfigured tenant gets no name rather than another
+ * streamer's. A leading `#`/`@` (IRC/mention spelling) is stripped. */
+export function getBroadcastUser(tenantId?: string): string {
+  const resolvedTenant = requireTenant(tenantId);
+  const raw = services.broadcastUser?.(resolvedTenant);
+  return typeof raw === "string" ? raw.trim().replace(/^[#@]+/, "") : "";
+}
 
 export function getAIConfig(tenantId?: string): { botName: string } {
   const context = currentAutomationContext();
