@@ -13,6 +13,7 @@ import {
   type AutomationTwitchCommercialRequest,
   type AutomationTwitchMarkerRequest,
   type AutomationTwitchModerationRequest,
+  type AutomationTwitchRaidRequest,
   type AutomationTwitchRewardRequest,
   type AutomationTwitchShoutoutRequest,
   type AutomationTwitchSlowModeRequest,
@@ -64,6 +65,9 @@ export interface StreamWeaverAutomationConsumerOptions {
   ) => Promise<boolean>;
   twitchSlowMode?: (
     request: AutomationTwitchSlowModeRequest,
+  ) => Promise<boolean>;
+  twitchRaid?: (
+    request: AutomationTwitchRaidRequest,
   ) => Promise<boolean>;
   discordSend?: (channelId: string, message: string) => Promise<void>;
   botName?: (tenantId: string) => string | undefined;
@@ -140,6 +144,9 @@ export class StreamWeaverAutomationConsumer {
         : {}),
       ...(options.twitchSlowMode
         ? { twitchSlowMode: options.twitchSlowMode }
+        : {}),
+      ...(options.twitchRaid
+        ? { twitchRaid: options.twitchRaid }
         : {}),
       ...(options.discordSend ? { discordSend: options.discordSend } : {}),
       ...(options.botName ? { botName: options.botName } : {}),
