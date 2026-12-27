@@ -357,7 +357,7 @@ test("password login heals a stale profile tenant list from ownership so the own
     // but the profile's stored tenantIds never learned about it, so a session
     // issued straight from the profile is rejected for the owner's own tenant.
     service.authority.ensureUser("usr_stale_owner");
-    service.data.registerUser({ userId: "usr_stale_owner", username: "staleowner", displayName: "Stale Owner", password: "correct horse battery staple", tenantIds: [] });
+    service.data.registerUser({ userId: "usr_stale_owner", username: "staleowner", displayName: "Stale Owner", password: "correct horse battery staple", tenantIds: ["tenant_unrelated_leftover"] });
     service.control.registerTenant({ tenantId: "tenant_owned_custom", ownerUserId: "usr_stale_owner", displayName: "Owned" });
     service.authority.ensureUser("usr_other_owner");
     service.control.registerTenant({ tenantId: "tenant_someone_elses", ownerUserId: "usr_other_owner", displayName: "Not Yours" });
@@ -367,9 +367,10 @@ test("password login heals a stale profile tenant list from ownership so the own
     const sessionCookie = cookiePair(login.headers.get("set-cookie"));
     assert.ok(sessionCookie.startsWith("spmt" + "_token="));
 
-    // The healed session carries the owned tenant...
+    // The healed session carries the owned tenant, and keeps what was listed.
     const session = await (await fetch(`${base}/v1/session`, { headers: { cookie: sessionCookie } })).json();
     assert.ok(session.tenantIds.includes("tenant_owned_custom"), `session tenantIds: ${JSON.stringify(session.tenantIds)}`);
+    assert.ok(session.tenantIds.includes("tenant_unrelated_leftover"), `session tenantIds: ${JSON.stringify(session.tenantIds)}`);
     // ...and the profile itself is repaired, not just this one session.
     assert.ok(service.data.getProfile("usr_stale_owner").tenantIds.includes("tenant_owned_custom"));
 
