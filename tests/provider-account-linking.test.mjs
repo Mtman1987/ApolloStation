@@ -408,3 +408,61 @@ function cookieValue(value, name) {
 }
 
 function cookiePair(value) { return String(value ?? "").split(";", 1)[0]; }
+
+test("a provider link started from StreamWeaver returns to StreamWeaver", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "spmt-provider-link-return-"));
+  const providerFetch = async (input) => {
+    const url = String(input);
+    if (url === "https://id.twitch.tv/oauth2/token") return Response.json({ access_token: "twitch-access" });
+    if (url === "https://api.twitch.tv/helix/users") return Response.json({ data: [{ id: "twitch-user-9", login: "weaver_live" }] });
+    throw new Error(`Unexpected provider request: ${url}`);
+  };
+  const service = createSpmtService({ runtimeMode: "sandbox",
+    databasePath: join(directory, "spmt.sqlite"),
+    webhookKey: Buffer.alloc(32, 9),
+    host: "127.0.0.1",
+    port: 0,
+    publicBaseUrl: "https://spmt.test",
+    fetchImpl: providerFetch,
+    providerOAuthClients: { twitch: { clientId: "twitch-client", clientSecret: "twitch-secret" } },
+  });
+  let web;
+  try {
+    await service.listen();
+    const address = service.server.address();
+    assert.ok(address && typeof address !== "string");
+    const base = `http://127.0.0.1:${address.port}`;
+    web = createSpaceMountainWebHost({ spmtOrigin: base, host: "127.0.0.1", port: 0 });
+    await web.listen();
+    const webAddress = web.server.address();
+    assert.ok(webAddress && typeof webAddress !== "string");
+    const browserBase = `http://127.0.0.1:${webAddress.port}`;
+    await fetch(`${base}/v1/auth/register`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ displayName: "Weaver", username: "weaver", password: "correct horse battery staple" }) });
+    const login = await fetch(`${base}/v1/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: "weaver", password: "correct horse battery staple" }) });
+    const sessionCookie = cookiePair(login.headers.get("set-cookie"));
+    const session = await (await fetch(`${base}/v1/session`, { headers: { cookie: sessionCookie } })).json();
+    const tenantId = session.tenantIds[0];
+    // The re-anchor hop must preserve the StreamWeaver return target.
+    const proxiedStart = await fetch(`${browserBase}/v1/identity/providers/twitch/start?tenantId=${encodeURIComponent(tenantId)}&returnTo=streamweaver`, { headers: { cookie: sessionCookie }, redirect: "manual" });
+    assert.equal(proxiedStart.status, 302);
+    const canonicalStart = new URL(proxiedStart.headers.get("location"));
+    assert.equal(canonicalStart.searchParams.get("returnTo"), "streamweaver");
+    const start = await fetch(`${base}/v1/identity/providers/twitch/start?tenantId=${encodeURIComponent(tenantId)}&returnTo=streamweaver`, { headers: { cookie: sessionCookie }, redirect: "manual" });
+    assert.equal(start.status, 302);
+    const authorization = new URL(start.headers.get("location"));
+    const state = authorization.searchParams.get("state");
+    assert.ok(state);
+    const pendingCookie = cookiePair(start.headers.get("set-cookie"));
+    assert.match(pendingCookie, /^spmt_provider_link=/);
+    const callback = await fetch(`${base}/v1/onboarding/twitch/callback?state=${encodeURIComponent(state)}&code=twitch-code`, { headers: { cookie: `${sessionCookie}; ${pendingCookie}` }, redirect: "manual" });
+    assert.equal(callback.status, 302);
+    const landed = new URL(callback.headers.get("location"));
+    assert.equal(landed.pathname, "/apps/streamweaver");
+    assert.equal(landed.searchParams.get("providerLinked"), "twitch");
+    assert.equal(landed.searchParams.get("view"), null);
+  } finally {
+    if (web) await web.close();
+    await service.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

@@ -478,16 +478,18 @@ export function createSpmtService(options: SpmtServiceOptions) {
         // start below. Without this hop the cookie is set on the wrong host,
         // the callback arrives cookieless, and the owner is misreported as a
         // failed new-user setup.
+        const returnTo = url.searchParams.get("returnTo") === "streamweaver" ? "streamweaver" as const : undefined;
         const browserHost = header(request, "x-spmt-browser-host");
         const canonicalHost = new URL(publicBaseUrl).host;
         if (browserHost && browserHost.toLowerCase() !== canonicalHost.toLowerCase()) {
           const canonicalStart = new URL(`/v1/identity/providers/${provider}/start`, publicBaseUrl);
           canonicalStart.searchParams.set("tenantId", requestedTenantId);
+          if (returnTo) canonicalStart.searchParams.set("returnTo", returnTo);
           response.writeHead(302, { location: canonicalStart.toString(), "cache-control": "no-store" });
           return response.end();
         }
         const state = randomBytes(24).toString("base64url");
-        const pending = encodeProviderLinkCookie({ schemaVersion: 1, provider, tenantId: requestedTenantId, userId: principal.actorId, state });
+        const pending = encodeProviderLinkCookie({ schemaVersion: 1, provider, tenantId: requestedTenantId, userId: principal.actorId, state, ...(returnTo ? { returnTo } : {}) });
         const redirectUri = `${publicBaseUrl}/v1/onboarding/twitch/callback`;
         const authorizationUrl = provider === "twitch" ? new URL("https://id.twitch.tv/oauth2/authorize") : new URL("https://discord.com/oauth2/authorize");
         authorizationUrl.searchParams.set("client_id", client.clientId);
@@ -579,12 +581,13 @@ export function createSpmtService(options: SpmtServiceOptions) {
             const identity = await exchangeProviderIdentity(pendingLink.provider, code, `${publicBaseUrl}/v1/onboarding/twitch/callback`, client, fetchImpl);
             authority.linkProvider(principal.actorId, pendingLink.provider, identity.id);
             authority.audit({ tenantId: pendingLink.tenantId, actorType: "user", actorId: principal.actorId, action: "identity.providers.link", target: `provider:${pendingLink.provider}:${identity.id}`, outcome: "accepted" });
-            const target = new URL("/", publicBaseUrl);
-            target.searchParams.set("view", "account");
+            const target = pendingLink.returnTo === "streamweaver" ? new URL("/apps/streamweaver", publicBaseUrl) : new URL("/", publicBaseUrl);
+            if (pendingLink.returnTo !== "streamweaver") target.searchParams.set("view", "account");
             target.searchParams.set("providerLinked", pendingLink.provider);
             response.writeHead(302, { location: target.toString(), "cache-control": "no-store", "set-cookie": clearSetupCookie("spmt_provider_link") });
             return response.end();
           } catch (error) {
+            if (pendingLink.returnTo === "streamweaver") { const target = new URL("/apps/streamweaver", publicBaseUrl); target.searchParams.set("providerLinkError", (error instanceof Error ? error.message : "Account linking failed").slice(0, 300)); response.writeHead(302, { location: target.toString(), "cache-control": "no-store", "set-cookie": clearSetupCookie("spmt_provider_link") }); return response.end(); }
             return redirectProviderLinkError(response, publicBaseUrl, error instanceof Error ? error.message : "Account linking failed");
           }
         }
@@ -1425,13 +1428,13 @@ function clearSetupCookie(name: string) { return `${name}=; Path=/; HttpOnly; Se
 // be sent to both nodes so Node 2 can forward it to the canonical Node 1
 // authority for validation. Keep local/dev cookies host-only.
 function browserCookieDomain() { return process.env.NODE_ENV === "production" ? "; Domain=.hostless.app" : ""; }
-interface PendingProviderLinkV1 { schemaVersion: 1; provider: "twitch" | "discord"; tenantId: string; userId: string; state: string; }
+interface PendingProviderLinkV1 { schemaVersion: 1; provider: "twitch" | "discord"; tenantId: string; userId: string; state: string; returnTo?: "streamweaver"; }
 function encodeProviderLinkCookie(value: PendingProviderLinkV1) { return Buffer.from(JSON.stringify(value), "utf8").toString("base64url"); }
 function decodeProviderLinkCookie(value: string | undefined): PendingProviderLinkV1 | undefined {
   if (!value || value.length > 2_000) return undefined;
   try {
     const parsed = JSON.parse(Buffer.from(value, "base64url").toString("utf8")) as Partial<PendingProviderLinkV1>;
-    if (parsed.schemaVersion !== 1 || (parsed.provider !== "twitch" && parsed.provider !== "discord") || !parsed.tenantId || !parsed.userId || !/^[A-Za-z0-9_-]{20,100}$/.test(parsed.state ?? "")) return undefined;
+    if (parsed.schemaVersion !== 1 || (parsed.provider !== "twitch" && parsed.provider !== "discord") || !parsed.tenantId || !parsed.userId || !/^[A-Za-z0-9_-]{20,100}$/.test(parsed.state ?? "") || (parsed.returnTo !== undefined && parsed.returnTo !== "streamweaver")) return undefined;
     return parsed as PendingProviderLinkV1;
   } catch { return undefined; }
 }
@@ -1666,3 +1669,4 @@ function parseSpmtPending(raw: string | undefined): { state: string; verifier: s
 }
 function browserSessionCookie(token: string) { return `${sessionCookie(token)}; Max-Age=34560000`; }
 function donorSessionCookie(token: string) { return `spmt_donor_session=${encodeURIComponent(token)}; Path=/; HttpOnly; Secure; SameSite=Lax`; }
+
