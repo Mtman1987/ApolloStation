@@ -187,7 +187,7 @@ export class SpaceMountainShellUi {
     main.style.setProperty("top", `${Math.ceil(headerRect.top) + toggleSize + gap}px`, "important");
     main.style.setProperty("right", `${edge}px`, "important");
     main.style.setProperty("bottom", `${edge}px`, "important");
-    main.style.setProperty("left", `${groupedDock && !mobile ? dockLeft + dockWidth + gap : edge}px`, "important");
+    main.style.setProperty("left", `${dockLeft + dockWidth + gap}px`, "important");
     main.style.setProperty("width", "auto", "important");
     main.style.setProperty("max-width", "none", "important");
     main.style.setProperty("height", "auto", "important");
@@ -214,6 +214,15 @@ export class SpaceMountainShellUi {
     dock.style.setProperty("width", `${dockWidth}px`, "important");
     dock.style.setProperty("padding", "0", "important");
     dock.style.setProperty("border-radius", `${dockWidth > toggleSize ? 26 : Math.ceil(toggleSize / 2)}px`, "important");
+    const tray = root.querySelector<HTMLElement>(".spmt-workspace-tray");
+    if (tray) {
+      tray.style.setProperty("left", `${mobile ? dockLeft : dockLeft + dockWidth + gap}px`, "important");
+      const frames = tray.querySelector<HTMLElement>(".spmt-workspace-frames");
+      if (frames) {
+        if (tray.classList.contains("maximized") && !mobile) frames.style.setProperty("left", `${dockLeft + dockWidth + gap}px`, "important");
+        else frames.style.removeProperty("left");
+      }
+    }
     const orbit = dock.querySelector<HTMLElement>(".spmt-dock-orbit");
     if (orbit) {
       orbit.style.setProperty("width", `${toggleSize}px`, "important");
