@@ -8,6 +8,7 @@ import { mergeNebulaRuntimeConfig, resolveNebulaServerTarget } from "./nebula-ru
 import { optionalWorkerEnabled } from "./worker-flags.mjs";
 import { superviseServices } from "./service-supervisor.mjs";
 import { restoreLoungeState } from "./lounge-persistence.mjs";
+import { restoreStreamWeaverState } from "./streamweaver-persistence.mjs";
 import { devStoreEnabled } from "./dev-store.mjs";
 
 // Hostless does not guarantee Node environment defaults. Set production explicitly
@@ -290,6 +291,29 @@ if (role === "node2" && process.env.HEARMEOUT_ENABLED !== "0" && devStoreEnabled
   node2.push(["scripts/hostless/lounge-persistence.mjs", { LOUNGE_PERSISTENCE_WATCH: "1" }, { restartOnExit: true, nodeArgs: ["--max-old-space-size=64"] }]);
 } else if (role === "node2") {
   console.warn("[lounge-persistence] deferred: DISCORD_BOT_TOKEN not provisioned on Node 2.");
+}
+// StreamWeaver's runtime database holds each tenant's installed command
+// flows, persona settings, automation configuration and economy state —
+// the streamer's own configuration, which the donor kept as files on the
+// streamer's PC disk. On Node 2 it sits on ephemeral /tmp, so every
+// redeploy erased it and the Chat Gateway booted to an empty store (no
+// command or persona summon could fire even with the bot connected).
+// Restore it from the dev-store before the gateway worker and the
+// StreamWeaver web host open it, and run the snapshot watcher alongside.
+// Existing live file always wins; any failure degrades to a warning and
+// never blocks the node. Bounded wait, same as the Lounge restore.
+if (role === "node2" && devStoreEnabled && process.env.STREAMWEAVER_DATABASE_PATH?.trim()) {
+  try {
+    await Promise.race([
+      restoreStreamWeaverState(),
+      new Promise((resolveRace) => { const timer = setTimeout(resolveRace, 15000); timer.unref?.(); }),
+    ]);
+  } catch (error) {
+    console.warn("[streamweaver-persistence] restore skipped: " + error.message);
+  }
+  node2.push(["scripts/hostless/streamweaver-persistence.mjs", { STREAMWEAVER_PERSISTENCE_WATCH: "1" }, { restartOnExit: true, nodeArgs: ["--max-old-space-size=64"] }]);
+} else if (role === "node2" && process.env.STREAMWEAVER_DATABASE_PATH?.trim()) {
+  console.warn("[streamweaver-persistence] deferred: DISCORD_BOT_TOKEN not provisioned on Node 2.");
 }
 const hearMeOutSpmtOrigin = process.env.SPMT_ORIGIN?.trim() || "https://apollo-node-1.hostless.app";
 if (process.env.HEARMEOUT_ENABLED !== "0") {
