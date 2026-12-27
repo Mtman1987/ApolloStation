@@ -67,6 +67,10 @@ export interface ProductAppWebDescriptorV1 {
   tagline: string;
   description: string;
   sceneUrl: string;
+  /** Navigation group the page's Home tab belongs to when sections are
+   * grouped. Defaults to "Home"; StreamWeaver's consolidation map files its
+   * home page under Dashboard. */
+  homeNavigationGroup?: string;
   sections: readonly ProductAppSectionV1[];
 }
 
@@ -167,7 +171,7 @@ export function renderProductAppWebPage(app: ProductAppWebDescriptorV1, buildSha
   validateDescriptor(app);
   const pages = app.sections.map((section) => `<section class="app-page" data-page="${esc(section.id)}" hidden><header><span class="spmt-product-kicker">${esc(section.label)}</span><h2>${esc(section.title)}</h2><p>${esc(section.body)}</p></header><div class="live spmt-product-glass" data-spmt-depth="2" data-spmt-live-slot="${esc(section.id)}"${section.appOwnedData ? " data-spmt-app-owned-data=\"true\"" : ""} aria-live="polite"><div class="source-heading"><strong>${section.appOwnedData ? "App-owned data" : "SPMT developer surface"}</strong><span class="source-state" data-source-state>Connecting</span></div><small>Loading current app state…</small></div></section>`).join("");
   const navEntries = [
-    { id: "home", label: "Home", glyph: "⌂", ...(app.sections.some((section) => section.navigationGroup) ? { navigationGroup: "Home" } : {}) },
+    { id: "home", label: "Home", glyph: "⌂", ...(app.sections.some((section) => section.navigationGroup) ? { navigationGroup: app.homeNavigationGroup ?? "Home" } : {}) },
     ...app.sections,
   ];
   const tabButton = (entry: (typeof navEntries)[number]) => `<button type="button" data-nav="${esc(entry.id)}" aria-label="${esc(entry.label)}"><i aria-hidden="true">${esc(entry.glyph ?? "◇")}</i><span>${esc(entry.label)}</span></button>`;
