@@ -26,6 +26,17 @@ async function resolveSceneName(raw: string, context: ExecutionContext): Promise
   return name;
 }
 
+// No Apollo host ever registers an OBS connection (setOBSConnection has no
+// caller; OBS runs on the streamer's own computer), so an unbound handler
+// must fail plainly instead of reporting success for a scene change,
+// recording, or stream start that never happened.
+function notConnected(action: string): SubActionHandlerResult {
+  return {
+    success: false,
+    error: `OBS ${action} is not connected in Apollo yet, so nothing was done.`,
+  };
+}
+
 export class OBSHandlers {
   private static obsConnections: Map<string, any> = new Map(); // OBS WebSocket clients
 
@@ -56,6 +67,7 @@ export class OBSHandlers {
       console.log(`[OBS] Set scene: ${sceneName}`);
       
       const obs = this.getOBSConnection(connectionId);
+      if (!obs) return notConnected('set scene');
       if (obs) {
         await obs.call('SetCurrentProgramScene', { sceneName });
       }
@@ -74,6 +86,7 @@ export class OBSHandlers {
       console.log(`[OBS] Get current scene`);
       
       const obs = this.getOBSConnection(connectionId);
+      if (!obs) return notConnected('get current scene');
       let currentScene = '';
       
       if (obs) {
@@ -101,6 +114,7 @@ export class OBSHandlers {
       console.log(`[OBS] Get scene list`);
       
       const obs = this.getOBSConnection(connectionId);
+      if (!obs) return notConnected('get scene list');
       let scenes: any[] = [];
       
       if (obs) {
@@ -134,6 +148,7 @@ export class OBSHandlers {
       console.log(`[OBS] Set source visibility: ${sceneName}/${sourceName} = ${state}`);
       
       const obs = this.getOBSConnection(connectionId);
+      if (!obs) return notConnected('set source visibility');
       if (obs) {
         if (state === 2) { // Toggle
           const currentState = await obs.call('GetSceneItemEnabled', {
@@ -172,6 +187,7 @@ export class OBSHandlers {
       console.log(`[OBS] Set GDI text: ${sourceName} = ${text}`);
       
       const obs = this.getOBSConnection(connectionId);
+      if (!obs) return notConnected('set GDI text');
       if (obs) {
         await obs.call('SetInputSettings', {
           inputName: sourceName,
@@ -196,6 +212,7 @@ export class OBSHandlers {
       console.log(`[OBS] Set FreeType text: ${sourceName} = ${text}`);
       
       const obs = this.getOBSConnection(connectionId);
+      if (!obs) return notConnected('set FreeType text');
       if (obs) {
         await obs.call('SetInputSettings', {
           inputName: sourceName,
@@ -223,6 +240,7 @@ export class OBSHandlers {
       console.log(`[OBS] Set browser source: ${sourceName} = ${url}`);
       
       const obs = this.getOBSConnection(connectionId);
+      if (!obs) return notConnected('set browser source');
       if (obs) {
         await obs.call('SetInputSettings', {
           inputName: sourceName,
@@ -246,6 +264,7 @@ export class OBSHandlers {
       console.log(`[OBS] Refresh browser source: ${sourceName}`);
       
       const obs = this.getOBSConnection(connectionId);
+      if (!obs) return notConnected('refresh browser source');
       if (obs) {
         await obs.call('PressInputPropertiesButton', {
           inputName: sourceName,
@@ -271,6 +290,7 @@ export class OBSHandlers {
       console.log(`[OBS] Set media source: ${sourceName} = ${fileName}`);
       
       const obs = this.getOBSConnection(connectionId);
+      if (!obs) return notConnected('set media source');
       if (obs) {
         await obs.call('SetInputSettings', {
           inputName: sourceName,
@@ -294,6 +314,7 @@ export class OBSHandlers {
       console.log(`[OBS] Media play: ${sourceName}`);
       
       const obs = this.getOBSConnection(connectionId);
+      if (!obs) return notConnected('media play');
       if (obs) {
         await obs.call('TriggerMediaInputAction', {
           inputName: sourceName,
@@ -315,6 +336,7 @@ export class OBSHandlers {
       console.log(`[OBS] Media pause: ${sourceName}`);
       
       const obs = this.getOBSConnection(connectionId);
+      if (!obs) return notConnected('media pause');
       if (obs) {
         await obs.call('TriggerMediaInputAction', {
           inputName: sourceName,
@@ -336,6 +358,7 @@ export class OBSHandlers {
       console.log(`[OBS] Media restart: ${sourceName}`);
       
       const obs = this.getOBSConnection(connectionId);
+      if (!obs) return notConnected('media restart');
       if (obs) {
         await obs.call('TriggerMediaInputAction', {
           inputName: sourceName,
@@ -357,6 +380,7 @@ export class OBSHandlers {
       console.log(`[OBS] Media stop: ${sourceName}`);
       
       const obs = this.getOBSConnection(connectionId);
+      if (!obs) return notConnected('media stop');
       if (obs) {
         await obs.call('TriggerMediaInputAction', {
           inputName: sourceName,
@@ -383,6 +407,7 @@ export class OBSHandlers {
       console.log(`[OBS] Set filter state: ${sourceName}/${filterName} = ${enabled}`);
       
       const obs = this.getOBSConnection(connectionId);
+      if (!obs) return notConnected('set filter state');
       if (obs) {
         await obs.call('SetSourceFilterEnabled', {
           sourceName,
@@ -407,6 +432,7 @@ export class OBSHandlers {
       console.log(`[OBS] Start recording`);
       
       const obs = this.getOBSConnection(connectionId);
+      if (!obs) return notConnected('start recording');
       if (obs) {
         await obs.call('StartRecord');
       }
@@ -424,6 +450,7 @@ export class OBSHandlers {
       console.log(`[OBS] Stop recording`);
       
       const obs = this.getOBSConnection(connectionId);
+      if (!obs) return notConnected('stop recording');
       if (obs) {
         await obs.call('StopRecord');
       }
@@ -441,6 +468,7 @@ export class OBSHandlers {
       console.log(`[OBS] Pause recording`);
       
       const obs = this.getOBSConnection(connectionId);
+      if (!obs) return notConnected('pause recording');
       if (obs) {
         await obs.call('PauseRecord');
       }
@@ -458,6 +486,7 @@ export class OBSHandlers {
       console.log(`[OBS] Resume recording`);
       
       const obs = this.getOBSConnection(connectionId);
+      if (!obs) return notConnected('resume recording');
       if (obs) {
         await obs.call('ResumeRecord');
       }
@@ -478,6 +507,7 @@ export class OBSHandlers {
       console.log(`[OBS] Start streaming`);
       
       const obs = this.getOBSConnection(connectionId);
+      if (!obs) return notConnected('start streaming');
       if (obs) {
         await obs.call('StartStream');
       }
@@ -495,6 +525,7 @@ export class OBSHandlers {
       console.log(`[OBS] Stop streaming`);
       
       const obs = this.getOBSConnection(connectionId);
+      if (!obs) return notConnected('stop streaming');
       if (obs) {
         await obs.call('StopStream');
       }
@@ -515,6 +546,7 @@ export class OBSHandlers {
       console.log(`[OBS] Start virtual camera`);
       
       const obs = this.getOBSConnection(connectionId);
+      if (!obs) return notConnected('start virtual camera');
       if (obs) {
         await obs.call('StartVirtualCam');
       }
@@ -532,6 +564,7 @@ export class OBSHandlers {
       console.log(`[OBS] Stop virtual camera`);
       
       const obs = this.getOBSConnection(connectionId);
+      if (!obs) return notConnected('stop virtual camera');
       if (obs) {
         await obs.call('StopVirtualCam');
       }
@@ -554,6 +587,7 @@ export class OBSHandlers {
       console.log(`[OBS] Save screenshot: ${sourceName} to ${filePath}`);
       
       const obs = this.getOBSConnection(connectionId);
+      if (!obs) return notConnected('save screenshot');
       if (obs) {
         await obs.call('SaveSourceScreenshot', {
           sourceName,
