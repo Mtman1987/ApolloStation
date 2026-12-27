@@ -4,6 +4,8 @@ import { SqliteDshRoleAwareBannerService, DshRoleAwareBannerMediaSource } from "
 import { DshClipAcquisitionWorker } from "./clip-acquisition.js";
 import { SqliteDshClipGifStore, DshClipGifSpotlightMediaSource } from "./clip-gif-library.js";
 import { SqliteDshSignalSeekerStore, dshSignalSeekerPanelPayload, dshSignalDropInteractionPayload, dshSignalDropClue } from "./signal-seeker.js";
+import { DSH_SIGNAL_EGG_EVENT_TYPE, handleDshSignalPrize, parseDshSignalPrizeText } from "./signal-prize.js";
+import { resolveProviderIdentity } from "@spmt/sdk/provider-identity";
 import { DshMtFixItIntake } from "./mtfixit-intake.js";
 import { AsyncDshMtFixItIntake } from "./async-mtfixit-intake.js";
 import { DshMemberDirectoryStore, DshMemberDirectoryWorker } from "./member-directory.js";
@@ -334,6 +336,18 @@ export class SupervisedDshLiveService {
                 posted++;
               }
             }
+            // The prize spend: `!signal <message>` from a player who has
+            // stabilized the Lost Signal reposts their message highlighted
+            // (signal-prize.ts, restored from the donor's signal-system).
+            const prizeText=record&&!record.isBot?parseDshSignalPrizeText(record.text):undefined;
+            if(record&&prizeText&&allowedGuilds.includes(guildId)){
+              await handleDshSignalPrize({
+                listSignalCompletions:(tenant,userId)=>this.client.listEvents(tenant,{type:DSH_SIGNAL_EGG_EVENT_TYPE,sourceAppId:userId,limit:200}),
+                resolveUserId:async(tenant,providerUserId)=>(await resolveProviderIdentity(this.client,tenant,"discord",providerUserId)).userId,
+                createMessage:(tenant,channel,payload)=>this.liveDiscord.createMessage(tenant,channel,payload),
+                deleteMessage:(tenant,channel,messageId)=>this.liveDiscord.deleteMessage(tenant,channel,messageId),
+              },{tenantId,channelId:record.channelId,messageId:record.messageId,providerUserId:record.providerUserId,...(record.canonicalUserId?{canonicalUserId:record.canonicalUserId}:{}),username:record.username,...(record.displayName?{displayName:record.displayName}:{}),signalText:prizeText}).catch(()=>undefined);
+            }
           }
         }
         this.signalSeekers.advanceCursor(tenantId,eventId);cursor=eventId;processed++;
@@ -488,3 +502,4 @@ function memberGroup(value: unknown): DshLiveMemberV1["group"] { if (value !== "
 function loopbackOrigin(value: string) { const url = new URL(value); const clean = !url.username && !url.password && url.pathname === "/" && !url.search && !url.hash; const loopback = ["127.0.0.1", "localhost", "::1"].includes(url.hostname); if (!clean || !(url.protocol === "https:" || (url.protocol === "http:" && loopback))) throw new Error("SPMT_ORIGIN must be a credential-free HTTPS origin or loopback HTTP origin"); return url.origin; }
 function safeReason(value: string) { return value.replace(/\bBearer\s+\S+/gi, "Bearer [REDACTED]").replace(/((?:token|secret|password|authorization)\s*[:=]\s*)\S+/gi, "$1[REDACTED]").slice(0, 500); }
 function pause(ms: number, signal: AbortSignal) { return new Promise<void>((resolve) => { if (signal.aborted) return resolve(); const timer = setTimeout(resolve, ms); signal.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true }); }); }
+
