@@ -83,6 +83,14 @@ export interface AutomationTwitchMarkerRequest {
   tenantId: string;
 }
 
+export interface AutomationTwitchChatModerationRequest {
+  /** The Twitch message id to delete. Absent only for clear chat: Helix
+   * DELETE /moderation/chat without message_id deletes every message, so
+   * a delete with no id must fail before it ever reaches this road. */
+  messageId?: string;
+  tenantId: string;
+}
+
 export interface AutomationTwitchUserInfoRequest {
   /** The Twitch login to look up (a leading @ is stripped by the host). */
   userName: string;
@@ -169,6 +177,15 @@ export interface AutomationHostServices {
   twitchUserInfo?: (
     request: AutomationTwitchUserInfoRequest,
   ) => Promise<AutomationTwitchUserInfo | undefined>;
+  /** Deletes one Twitch chat message, or clears the chat when no message
+   * id is given, through the tenant's SPMT provider grant
+   * (chat-messages:manage, registered in twitch-grants with
+   * moderator:manage:chat_messages; broadcaster authorization picks the
+   * scope up from that map, so existing authorizations need one
+   * reauthorization before this road answers). */
+  twitchChatModeration?: (
+    request: AutomationTwitchChatModerationRequest,
+  ) => Promise<boolean>;
   /** Sends a Discord message through the connected Discord service. */
   discordSend?: (channelId: string, message: string) => Promise<void>;
   /** The tenant's configured bot name, for `{{BOT_NAME}}` command triggers. */
@@ -448,6 +465,26 @@ export async function getTwitchUserInfo(
   if (!services.twitchUserInfo) return undefined;
   return services.twitchUserInfo({
     userName,
+    tenantId: requireTenant(tenantId),
+  });
+}
+
+export async function deleteTwitchChatMessage(
+  messageId: string,
+  tenantId?: string,
+): Promise<boolean> {
+  if (!services.twitchChatModeration) return false;
+  return services.twitchChatModeration({
+    messageId,
+    tenantId: requireTenant(tenantId),
+  });
+}
+
+export async function clearTwitchChat(
+  tenantId?: string,
+): Promise<boolean> {
+  if (!services.twitchChatModeration) return false;
+  return services.twitchChatModeration({
     tenantId: requireTenant(tenantId),
   });
 }

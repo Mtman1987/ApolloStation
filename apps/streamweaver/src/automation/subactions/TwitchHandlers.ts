@@ -6,7 +6,7 @@
 import { SubAction } from '../types.js';
 import { ExecutionContext } from '../SubActionExecutor.js';
 import { SubActionHandlerResult } from './SubActionHandlers.js';
-import { banUser, createTwitchMarker, getBroadcastUser, getTwitchUserInfo, runTwitchCommercial, sendChatMessage, sendTwitchShoutout, setTwitchChannelGame, setTwitchChannelTitle, timeoutUser, unbanUser, updateTwitchReward } from '../automation-host.js';
+import { banUser, clearTwitchChat, createTwitchMarker, deleteTwitchChatMessage, getBroadcastUser, getTwitchUserInfo, runTwitchCommercial, sendChatMessage, sendTwitchShoutout, setTwitchChannelGame, setTwitchChannelTitle, timeoutUser, unbanUser, updateTwitchReward } from '../automation-host.js';
 import {
   addUserToGroup,
   removeUserFromGroup,
@@ -14,9 +14,10 @@ import {
 } from '../automation-variables-store.js';
 
 // No Apollo host ever injects a Twitch service (setTwitchService has no
-// caller). Send message, timeout/ban/unban, set title/game, shoutout,
-// channel-point reward update/pause, run commercial, create marker,
-// get user info, and user groups have real host roads
+// caller). Send message, delete message/clear chat, timeout/ban/unban,
+// set title/game, shoutout, channel-point reward update/pause, run
+// commercial, create marker, get user info, and user groups have real
+// host roads
 // (SPMT provider grants); the handlers below do not, so they must fail
 // plainly instead of reporting success for a raid or poll that never
 // happened.
@@ -65,9 +66,16 @@ export class TwitchHandlers {
     try {
       console.log(`[Twitch] Delete message: ${messageId}`);
       
-      if (!this.twitchService) return notConnected('delete message');
       if (this.twitchService) {
         await this.twitchService.deleteMessage(messageId);
+      } else {
+        // Helix deletes the whole chat when message_id is absent, so a
+        // delete with no id fails here and never becomes a clear.
+        if (!messageId.trim()) {
+          return { success: false, error: 'delete message needs a message id, so nothing was done' };
+        }
+        const ok = await deleteTwitchChatMessage(messageId, context.tenantId);
+        if (!ok) throw new Error('delete message was rejected or Twitch chat moderation access is not connected');
       }
       
       return { success: true };
@@ -80,9 +88,11 @@ export class TwitchHandlers {
     try {
       console.log(`[Twitch] Clear chat`);
       
-      if (!this.twitchService) return notConnected('clear chat');
       if (this.twitchService) {
         await this.twitchService.clearChat();
+      } else {
+        const ok = await clearTwitchChat(context.tenantId);
+        if (!ok) throw new Error('clear chat was rejected or Twitch chat moderation access is not connected');
       }
       
       return { success: true };

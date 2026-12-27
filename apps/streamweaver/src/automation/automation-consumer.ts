@@ -9,6 +9,7 @@ import {
   bindAutomationHostServices,
   runWithAutomationContext,
   type AutomationTwitchChannelRequest,
+  type AutomationTwitchChatModerationRequest,
   type AutomationTwitchCommercialRequest,
   type AutomationTwitchMarkerRequest,
   type AutomationTwitchModerationRequest,
@@ -57,6 +58,9 @@ export interface StreamWeaverAutomationConsumerOptions {
   twitchUserInfo?: (
     request: AutomationTwitchUserInfoRequest,
   ) => Promise<AutomationTwitchUserInfo | undefined>;
+  twitchChatModeration?: (
+    request: AutomationTwitchChatModerationRequest,
+  ) => Promise<boolean>;
   discordSend?: (channelId: string, message: string) => Promise<void>;
   botName?: (tenantId: string) => string | undefined;
   broadcastUser?: (tenantId: string) => string | undefined;
@@ -126,6 +130,9 @@ export class StreamWeaverAutomationConsumer {
         : {}),
       ...(options.twitchUserInfo
         ? { twitchUserInfo: options.twitchUserInfo }
+        : {}),
+      ...(options.twitchChatModeration
+        ? { twitchChatModeration: options.twitchChatModeration }
         : {}),
       ...(options.discordSend ? { discordSend: options.discordSend } : {}),
       ...(options.botName ? { botName: options.botName } : {}),

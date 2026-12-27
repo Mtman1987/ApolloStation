@@ -457,6 +457,22 @@ export class StreamWeaverProviderRuntime {
         return info;
       } catch { return undefined; }
     } : undefined;
+    const twitchChatModeration = grants ? async (request: import("./automation/automation-host.js").AutomationTwitchChatModerationRequest): Promise<boolean> => {
+      // No message id means clear chat, so a present-but-unusable id
+      // fails plainly here instead of degrading into a clear. Twitch
+      // message ids are UUID-shaped; the same id bound the reward road
+      // uses covers them without accepting whitespace or controls.
+      const messageId = request.messageId?.trim();
+      if (request.messageId !== undefined && !/^[A-Za-z0-9_-]{1,128}$/.test(messageId ?? "")) return false;
+      const grant = await grants.getGrant({ tenantId: request.tenantId, capability: "chat-messages:manage" });
+      if (grant.status !== "ready") return false;
+      const fetchImpl = options.providerFetch ?? fetch;
+      const moderatorId = grant.moderatorId ?? grant.broadcasterId;
+      try {
+        const response = await fetchImpl(`https://api.twitch.tv/helix/moderation/chat?broadcaster_id=${encodeURIComponent(grant.broadcasterId)}&moderator_id=${encodeURIComponent(moderatorId)}${messageId ? `&message_id=${encodeURIComponent(messageId)}` : ""}`, { method: "DELETE", headers: { "client-id": grant.clientId, authorization: `Bearer ${grant.accessToken}`, accept: "application/json" }, signal: AbortSignal.timeout(15_000) });
+        return response.ok;
+      } catch { return false; }
+    } : undefined;
     this.automation = new StreamWeaverAutomationConsumer({
       databasePath: options.databasePath,
       economy: this.economy,
@@ -470,6 +486,7 @@ export class StreamWeaverProviderRuntime {
       ...(twitchCommercial ? { twitchCommercial } : {}),
       ...(twitchMarker ? { twitchMarker } : {}),
       ...(twitchUserInfo ? { twitchUserInfo } : {}),
+      ...(twitchChatModeration ? { twitchChatModeration } : {}),
       botName: (tenantId) => this.settings.get(tenantId)?.displayName,
       // %broadcastUser% is the tenant's own Twitch channel login (the
       // desired Twitch connection's channelId), never a hardcoded name.
