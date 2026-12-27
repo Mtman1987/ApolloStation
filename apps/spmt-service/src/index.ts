@@ -230,6 +230,23 @@ export function createSpmtService(options: SpmtServiceOptions) {
   const OWNER_SPMT_USERNAME = "mtman1987";
   const OWNER_DISCORD_ID = "767875979561009173";
   const OWNER_TWITCH_ID = "94371378";
+  // Password sign-in issues the session straight from the profile's stored
+  // tenantIds. Recovery and import paths can restore an owned tenant without
+  // restoring that array (resolveDonorWorkspace documents the same state for
+  // donor bridge sign-ins and repairs it there), which leaves the verified
+  // owner holding a session that tenant-scoped authorization rejects for
+  // their own tenant. Heal the array from tenant ownership at login: owned
+  // active tenants are added, nothing listed is ever removed, and the healed
+  // array is persisted so the profile itself is repaired.
+  const healProfileTenantIds = (profile: { userId: string; tenantIds: string[] }): string[] => {
+    const activeOwnedTenantIds = store.listTenants()
+      .filter((tenant) => tenant.status === "active" && tenant.ownerUserId === profile.userId)
+      .map((tenant) => tenant.id);
+    const tenantIds = [...new Set([...profile.tenantIds, ...activeOwnedTenantIds])];
+    if (tenantIds.length !== profile.tenantIds.length) data.setUserTenants(profile.userId, tenantIds);
+    return tenantIds;
+  };
+
   const resolveDonorWorkspace = (donor: { id: string; username: string; discordId?: unknown; twitchId?: unknown }, allowBootstrap = true): DonorWorkspace => {
     const donorUsername = donor.username.trim().toLowerCase();
     const donorDiscordId = typeof donor.discordId === "string" ? donor.discordId.trim() : "";
@@ -832,7 +849,7 @@ export function createSpmtService(options: SpmtServiceOptions) {
           const username = str(body.username, "username").trim().toLowerCase().replace(/@spmt\.live$/, "");
           const password = str(body.password, "password");
           const completed = accounts.completeLinkedProviderPasswordReset(ticket, username, password);
-          const result = data.login(username, password, USER_SCOPES);
+          const result = data.login(username, password, USER_SCOPES, healProfileTenantIds);
           if (result.profile.userId !== completed.userId) throw new Error("recovery_account_mismatch");
           const browser = auth.issueBrowserSession(result.tokens.accessToken);
           return json(response, 200, { ok: true }, {
@@ -863,7 +880,7 @@ export function createSpmtService(options: SpmtServiceOptions) {
           return response.end();
         }
         try {
-          const result = data.login(username, password, USER_SCOPES);
+          const result = data.login(username, password, USER_SCOPES, healProfileTenantIds);
           const browser = auth.issueBrowserSession(result.tokens.accessToken);
           const home = process.env.SPMT_PUBLIC_URL ?? "https://apollo-node-1.hostless.app";
           response.writeHead(303, {
@@ -891,7 +908,7 @@ export function createSpmtService(options: SpmtServiceOptions) {
         // manually copied token, new secret, or provider key is required.
         if (runtimeMode === "production") {
           try {
-            const result = data.login(username, password, USER_SCOPES);
+            const result = data.login(username, password, USER_SCOPES, healProfileTenantIds);
             const browser = auth.issueBrowserSession(result.tokens.accessToken);
             return json(response, 200, result, { "set-cookie": browserSessionCookie(browser.accessToken) });
           } catch {
@@ -908,7 +925,7 @@ export function createSpmtService(options: SpmtServiceOptions) {
         try {
           const ownerUsername = options.sandboxOwnerUsername?.trim().toLowerCase();
           const isSandboxOwner = runtimeMode === "sandbox" && Boolean(ownerUsername) && username === ownerUsername;
-          const result = data.login(username, password, isSandboxOwner ? [...USER_SCOPES, ...SANDBOX_OWNER_SCOPES] : USER_SCOPES);
+          const result = data.login(username, password, isSandboxOwner ? [...USER_SCOPES, ...SANDBOX_OWNER_SCOPES] : USER_SCOPES, healProfileTenantIds);
           const browser = auth.issueBrowserSession(result.tokens.accessToken);
           return json(response, 200, result, { "set-cookie": browserSessionCookie(browser.accessToken) });
         } catch { return json(response, 401, { error: "invalid_credentials" }); }
