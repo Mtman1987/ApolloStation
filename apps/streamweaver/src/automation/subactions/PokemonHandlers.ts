@@ -26,8 +26,20 @@ export async function handlePokemonPackOpen(context: any, params: any): Promise<
     
     await addPoints(username, -cost);
     const result = await openBoosterPack(setCode, username);
-    
-    if (result && typeof (global as any).broadcast === 'function') {
+
+    if (!result) {
+      // The pack did not open, so the charge must not stand: refund the
+      // exact cost and tell the user plainly instead of staying silent.
+      await addPoints(username, cost);
+      await sendChatMessage(`@${username} your pack could not be opened, so your ${formatCompactPointAmount(cost)} points were refunded.`, 'bot');
+      return;
+    }
+
+    {
+      // Chat result and GIF delivery are not overlay features: nothing in
+      // Apollo assigns global.broadcast, so gating them on it charged the
+      // user and then said nothing. Only the overlay broadcasts below
+      // need that road, and they run exactly as before when it exists.
       const aliases = cardPackOverlayAliases({
         tenantId: context?.tenantId,
         channel: context?.channel,
@@ -39,12 +51,14 @@ export async function handlePokemonPackOpen(context: any, params: any): Promise<
         setName: result.setName,
         username,
       });
-      for (const tenantId of aliases) {
-        (global as any).broadcast({ type: 'card-pack-opened', payload: canonical }, tenantId);
-        (global as any).broadcast({
-          type: 'pokemon-pack-opened',
-          payload: { ...result, username, game: 'pokemon', eventId: canonical.eventId }
-        }, tenantId);
+      if (typeof (global as any).broadcast === 'function') {
+        for (const tenantId of aliases) {
+          (global as any).broadcast({ type: 'card-pack-opened', payload: canonical }, tenantId);
+          (global as any).broadcast({
+            type: 'pokemon-pack-opened',
+            payload: { ...result, username, game: 'pokemon', eventId: canonical.eventId }
+          }, tenantId);
+        }
       }
       const captureTenant = aliases.find((value) => !/^\d+$/.test(value)) || aliases[0];
       void deliverCardPackGif(canonical, captureTenant, async (gifUrl) => {
