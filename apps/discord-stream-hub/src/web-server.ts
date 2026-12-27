@@ -5,6 +5,7 @@ import { DshProposalControls } from "./proposal-controls.js";
 import { DSH_PROPOSAL_BROWSER_JS } from "./proposal-ui.js";
 import { DSH_SHOUTOUT_CSS, DSH_SHOUTOUT_BROWSER_JS } from "./shoutout-ui.js";
 import { SqliteDshMediaStore } from "./nebula-media-worker.js";
+import { createDshCardPackRenderRoute } from "./card-pack-render-route.js";
 import { createProductAppWebServer, productAppSnapshotHandler, productAppSnapshotSources, type ProductAppWebDescriptorV1 } from "@spmt/app-foundation/product-web";
 import type { SpmtOperationModeV1 } from "@spmt/contracts";
 import { appSurfaceBrowserJs, productSurfaceManifest } from "@spmt/app-foundation/surface-client";
@@ -53,6 +54,7 @@ export interface DiscordStreamHubWebServerOptionsV1 {
 
 export function createDiscordStreamHubWebServer(options: DiscordStreamHubWebServerOptionsV1) {
   const media=options.databasePath?new SqliteDshMediaStore(options.databasePath):undefined;
+  const cardPackRender=options.databasePath&&media?createDshCardPackRenderRoute({databasePath:options.databasePath,media,serviceCredential:options.serviceCredential,publicOrigin:options.publicOrigin??"https://apollo-node-1.hostless.app"}):undefined;
   const nebulaOrigin=String(process.env.NEBULA_ARCADE_PUBLIC_ORIGIN??"").trim();
   const gameplayStore=options.databasePath&&nebulaOrigin?new SqliteDshNebulaGameplayStore(options.databasePath):undefined;
   const gameplayAdapter=gameplayStore&&nebulaOrigin?new DshNebulaGameplayHttpAdapter(gameplayStore,new URL("/assets/nebula-arcade/games-showcase.gif?v=3",nebulaOrigin).toString()):undefined;
@@ -90,13 +92,13 @@ export function createDiscordStreamHubWebServer(options: DiscordStreamHubWebServ
     extraCss: DSH_CONTROL_CSS,
     browserJs: appSurfaceBrowserJs(SURFACE) + DSH_PAGE_ALIASES_JS + dshBotInstallBrowserJs(options.discordClientId) + DSH_CONTROL_JS
       + (applications ? DSH_APPLICATION_BROWSER_JS + DSH_PROPOSAL_BROWSER_JS : ""),
-    handleApi: async (request, response, url) => Boolean(handleGameplay(request,response,url)) || Boolean(await media?.handle(request, response, url))
+    handleApi: async (request, response, url) => Boolean(cardPackRender&&await cardPackRender.route.handle(request,response,url)) || Boolean(handleGameplay(request,response,url)) || Boolean(await media?.handle(request, response, url))
       || Boolean(await interactions?.handle(request, response, url))
       || Boolean(await applications?.handle(request, response, url))
       || Boolean(await proposals?.handle(request, response, url))
       || await controls.handle(request, response, url) || await snapshot(request, response, url),
     close: async () => {
-      await media?.close();gameplayStore?.close(); await interactions?.close(); applicationStore?.close();
+      cardPackRender?.close(); await media?.close();gameplayStore?.close(); await interactions?.close(); applicationStore?.close();
       applications?.close(); proposals?.close(); controls.close();
     },
   });

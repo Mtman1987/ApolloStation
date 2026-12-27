@@ -21,7 +21,7 @@ for a split deployment.
 | HMO spotlight broadcast | `SPOTLIGHT_ENDPOINT` | DSH community-spotlight on Node 1 when live | `https://apollo-node-1.hostless.app/api/community-spotlight` |
 | StreamWeaver card-pack overlay page | `STREAMWEAVER_URL` | `https://apollo-node-2.hostless.app` (now the code default; `/overlay/card-pack` page served by StreamWeaver on Node 2, ingress exact-path exception from the Nebula `/overlay/*` rule) | `https://apollo-node-2.hostless.app` |
 | DSH media source origins (card-pack overlay capture) | `DSH_MEDIA_SOURCE_ORIGINS` | extra origins beyond the defaults, comma-separated | Node 1 public origin + `https://apollo-node-2.hostless.app` (StreamWeaver overlay page the DSH renderer fetches) |
-| StreamWeaver card-pack render → DSH | `DISCORD_STREAM_HUB_URL` | `https://apollo-node-1.hostless.app` (now the code default; receiver route still to land on Node 1 DSH) | `https://apollo-node-1.hostless.app` |
+| StreamWeaver card-pack render → DSH | `DISCORD_STREAM_HUB_URL` | `https://apollo-node-1.hostless.app` (now the code default; receiver `/api/internal/card-pack/render` served by DSH on Node 1, Bearer `DSH_SERVICE_SECRET` fail-closed) | `https://apollo-node-1.hostless.app` |
 
 ## Node placement
 

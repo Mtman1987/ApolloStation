@@ -139,6 +139,9 @@ export function createIntegratedSpaceMountainWebHost(options:IntegratedSpaceMoun
     // Chat Gateway loopback receiver on Node 2 (Bearer worker credential
     // enforced there). No Origin header on the worker fetch, so the
     // cross-origin guard above does not apply.
+    // Donor card-pack render receiver: exact donor path proxies to DSH on
+    // Node 1 (Bearer service credential enforced there, fail-closed).
+    if((request.method==='POST'||request.method==='GET')&&url.pathname==='/api/internal/card-pack/render'&&options.greenAppOrigins?.['discord-stream-hub'])return proxyDirect(request,response,options.greenAppOrigins['discord-stream-hub'],url.pathname+url.search,false);
     if(request.method==='POST'&&url.pathname==='/api/internal/hearmeout/lounge-song-unavailable')return proxyDirect(request,response,`http://127.0.0.1:${Number(process.env.LOUNGE_SONG_UNAVAILABLE_PORT??3217)}`,url.pathname,false);
     const activityPath = url.pathname === '/activity' || url.pathname === '/activity-lite' || url.pathname === '/watch' || url.pathname === '/lounge-media/player' || url.pathname === '/spotlight-media' || url.pathname.startsWith('/spotlight-media/') || url.pathname.startsWith('/api/spotlight-media/') || url.pathname === '/api/watch' || url.pathname.startsWith('/api/watch/') || url.pathname === '/api/internal/watch' || url.pathname.startsWith('/api/internal/watch/') || (url.pathname === '/' && url.searchParams.has('frame_id')) || /^\/api\/watch\/sessions\/[^/]+\/(?:state|broadcast\/[^/]+|screen\/[a-f0-9-]{36}\/[^/]+)$/.test(url.pathname) || url.pathname === '/api/discord/interactions';
     const app=activityPath?'hearmeout':greenAppForPath(url.pathname);if(app&&options.greenAppOrigins?.[app]){
