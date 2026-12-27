@@ -42,6 +42,31 @@ export async function queueCardPackGif(event: CardPackOpenedEvent, tenantId?: st
   return data.job as { id: string; status: string; gifUrl?: string };
 }
 
+// Queue the render, wait for the finished GIF, and hand its URL to the
+// caller exactly once. Returns null when the render fails or times out so
+// pack-open chat never announces a dead link. Queueing alone (the old
+// fire-and-forget call) left every finished GIF undelivered: nobody polled
+// waitForCardPackGif, so the donor pack GIF never reached chat.
+export async function deliverCardPackGif(
+  event: CardPackOpenedEvent,
+  tenantId: string | undefined,
+  notify: (gifUrl: string) => Promise<void> | void,
+  deps: {
+    queue?: typeof queueCardPackGif;
+    wait?: typeof waitForCardPackGif;
+  } = {},
+): Promise<string | null> {
+  const queue = deps.queue || queueCardPackGif;
+  const wait = deps.wait || waitForCardPackGif;
+  const job = await queue(event, tenantId);
+  const gifUrl = job?.status === 'ready' && /^https?:\/\//i.test(String(job.gifUrl || ''))
+    ? String(job.gifUrl)
+    : await wait(event.eventId);
+  if (!gifUrl) return null;
+  await notify(gifUrl);
+  return gifUrl;
+}
+
 export async function waitForCardPackGif(eventId: string, timeoutMs = 120_000): Promise<string | null> {
   const startedAt = Date.now();
   while (Date.now() - startedAt < timeoutMs) {

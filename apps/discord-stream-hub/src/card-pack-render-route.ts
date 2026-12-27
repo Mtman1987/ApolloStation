@@ -72,6 +72,9 @@ export function createDshCardPackRenderRoute(options: { databasePath: string; me
   const sourceOrigins = [...new Set([
     new URL(options.publicOrigin).origin,
     "https://apollo-node-2.hostless.app",
+    // Pokemon card art (pokemon-runtime imageUrl default); without it the
+    // renderer silently degrades every card frame to no-art.
+    "https://images.pokemontcg.io",
     ...(process.env.DSH_MEDIA_SOURCE_ORIGINS || "").split(",").map((origin) => origin.trim()).filter(Boolean),
   ])];
   const worker = new DshCardPackRenderWorker(store, new DshNebulaFfmpegRenderer(new DshMediaSource(sourceOrigins)));

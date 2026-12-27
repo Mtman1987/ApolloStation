@@ -3,7 +3,7 @@ import { sendChatMessage } from '../automation-host.js';
 import { addPoints, formatCompactPointAmount, getPoints } from '../automation-host.js';
 import { normalizeCardPackEvent } from '../card-pack-event.js';
 import { cardPackOverlayAliases } from '../card-pack-overlay-state.js';
-import { queueCardPackGif } from '../card-pack-render-client.js';
+import { deliverCardPackGif } from '../card-pack-render-client.js';
 
 export async function handlePokemonPackOpen(context: any, params: any): Promise<void> {
   const { username, args } = context;
@@ -47,8 +47,10 @@ export async function handlePokemonPackOpen(context: any, params: any): Promise<
         }, tenantId);
       }
       const captureTenant = aliases.find((value) => !/^\d+$/.test(value)) || aliases[0];
-      void queueCardPackGif(canonical, captureTenant).catch((error) => {
-        console.warn('[Pokemon] Pack GIF queue failed:', error instanceof Error ? error.message : error);
+      void deliverCardPackGif(canonical, captureTenant, async (gifUrl) => {
+        await sendChatMessage(`@${username} your pack GIF is ready: ${gifUrl}`, 'bot');
+      }).catch((error) => {
+        console.warn('[Pokemon] Pack GIF delivery failed:', error instanceof Error ? error.message : error);
       });
       
       // Show all cards with names and rarities
