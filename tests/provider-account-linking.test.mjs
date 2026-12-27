@@ -66,6 +66,10 @@ test("signed-in users can verify and link Twitch and Discord through the existin
       const authorization = new URL(start.headers.get("location"));
       assert.equal(authorization.hostname, provider === "twitch" ? "id.twitch.tv" : "discord.com");
       assert.equal(authorization.searchParams.get("redirect_uri"), "https://spmt.test/v1/onboarding/twitch/callback");
+      // Donor parity: every donor Twitch authorize URL carries force_verify=true
+      // (Mtman1987/streamweaver src/app/api/auth/twitch/route.ts), so Twitch
+      // shows its verify screen instead of silently linking the signed-in account.
+      assert.equal(authorization.searchParams.get("force_verify"), provider === "twitch" ? "true" : null);
       const state = authorization.searchParams.get("state");
       assert.ok(state);
       const pendingCookie = cookiePair(start.headers.get("set-cookie"));
