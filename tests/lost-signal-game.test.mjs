@@ -142,3 +142,35 @@ test("a recorded win is published as the canonical egg completion event", () => 
   assert.match(server, /type: LOST_SIGNAL_EGG_EVENT_TYPE/);
   assert.match(server, /egg: "signal",\s*\n\s*completed: true,/);
 });
+
+test("the signal routes are awaited delegations, so their errors reach the host catch", () => {
+  // The listener's try/catch only sees awaited delegations (the established
+  // `return await` pattern); a bare `return fn()` lets a WebHostError escape
+  // as an unhandled rejection and kills the process.
+  assert.match(server, /return await lostSignalTransmission\(/);
+  assert.match(server, /\? await lostSignalAppStateRead\(/);
+  assert.match(server, /: await lostSignalAppStateWrite\(/);
+});
+
+test("the signal roads answer through the real host and the host stays alive", async () => {
+  const { createSpaceMountainWebHost } = await import("../apps/spacemountain-web/dist/server.js");
+  const host = createSpaceMountainWebHost({ spmtOrigin: "http://127.0.0.1:9", port: 0, host: "127.0.0.1" });
+  await host.listen();
+  const address = host.server.address();
+  assert.ok(address && typeof address === "object");
+  const base = `http://127.0.0.1:${address.port}`;
+  try {
+    const page = await fetch(`${base}/signal`);
+    assert.equal(page.status, 200);
+    assert.match(await page.text(), /The Lost Signal/);
+    const denied = await fetch(`${base}/api/app-state/spacemountain-live/easter-eggs`);
+    assert.equal(denied.status, 401);
+    assert.match((await denied.json()).message, /SPMT sign-in required/);
+    const crossOrigin = await fetch(`${base}/api/signal/transmission`, { method: "POST" });
+    assert.equal(crossOrigin.status, 403);
+    const alive = await fetch(`${base}/signal`);
+    assert.equal(alive.status, 200, "the host must still answer after the error responses");
+  } finally {
+    await host.close();
+  }
+});
