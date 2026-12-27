@@ -414,21 +414,7 @@ const WORKSPACE_OVERLAY_JS = String.raw`;(()=>{
  // pages. Do not revive or redesign the overlay without MT's own explanation of its purpose.
  function openRooms(roomId){const selected=typeof roomId==='string'&&roomId.length<=200?roomId:undefined;if(window.parent!==window)window.parent.postMessage({protocol:'spmt.surface',version:1,type:'simulation.open',appId:document.body.dataset.app||'',...(selected?{roomId:selected}:{})},location.origin);else location.assign('/?view=workspace&surface=simulation'+(selected?'&roomId='+encodeURIComponent(selected):''))}
  window.addEventListener('spmt:open-simulation-rooms',event=>openRooms(event.detail?.roomId));
-})();`;(()=>{
- const frame=document.querySelector('[data-spmt-personal-overlay]');
- let outputs=null,workspace=null,tenantId='',busy=false,lastRevision='';
- function sync(){
-  const visible=workspace?.personalOverlayEnabled!==false;
-  const raw=outputs?.personal?.url;
-  const url=raw?new URL(new URL(raw,location.origin).pathname,location.origin).href:'';
-  if(frame){frame.hidden=window.parent!==window||!visible||!url||!(workspace?.activePersonalOverlaySceneId??outputs?.personal?.sceneId);if(url&&lastRevision!==String(workspace?.revision)){frame.src=url;lastRevision=String(workspace?.revision)}}
- }
- async function refresh(){if(!tenantId||busy||document.visibilityState!=='visible'||window.parent!==window)return;try{const response=await fetch('/v1/workspace/profile',{credentials:'same-origin',headers:{'x-spmt-tenant':tenantId}});if(response.ok){const next=await response.json();if(next.revision!==workspace?.revision){workspace=next;sync()}}}catch{}}
- function openRooms(roomId){const selected=typeof roomId==='string'&&roomId.length<=200?roomId:undefined;if(window.parent!==window)window.parent.postMessage({protocol:'spmt.surface',version:1,type:'simulation.open',appId:document.body.dataset.app||'',...(selected?{roomId:selected}:{})},location.origin);else location.assign('/?view=workspace&surface=simulation'+(selected?'&roomId='+encodeURIComponent(selected):''))}
- window.addEventListener('spmt:open-simulation-rooms',event=>openRooms(event.detail?.roomId));
- window.addEventListener('spmt:snapshot',event=>{const next=event.detail;if(!next?.workspace||!next.tenantOutputs)return;workspace=next.workspace;outputs=next.tenantOutputs;tenantId=next.tenantId||'';sync()});
- window.setInterval(()=>void refresh(),5000);window.addEventListener('focus',()=>void refresh());sync();
-})();`;
+})();`
 
 function validateDescriptor(value: ProductAppWebDescriptorV1) {
   if (!value.appId || !value.name || !value.sceneUrl || !value.sections.length) throw new Error("Product app web descriptor is incomplete");
