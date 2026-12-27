@@ -79,7 +79,7 @@ export const STREAMWEAVER_WEB_DESCRIPTOR: ProductAppWebDescriptorV1 = {
   ],
 };
 
-const SURFACE = productSurfaceManifest({ appId: STREAMWEAVER_WEB_DESCRIPTOR.appId, sceneUrl: STREAMWEAVER_WEB_DESCRIPTOR.sceneUrl, sections: STREAMWEAVER_WEB_DESCRIPTOR.sections, homeGroup: STREAMWEAVER_WEB_DESCRIPTOR.homeNavigationGroup, shortcuts: [{ id: "setup", label: "Continue Setup", pageId: "setup" }, { id: "builder", label: "Build a Flow With AI", pageId: "builder" }, { id: "voice", label: "Open Voice Commander", pageId: "voice" }, { id: "community", label: "Browse Community Flows", pageId: "community" }] });
+const SURFACE = productSurfaceManifest({ appId: STREAMWEAVER_WEB_DESCRIPTOR.appId, sceneUrl: STREAMWEAVER_WEB_DESCRIPTOR.sceneUrl, sections: STREAMWEAVER_WEB_DESCRIPTOR.sections, ...(STREAMWEAVER_WEB_DESCRIPTOR.homeNavigationGroup ? { homeGroup: STREAMWEAVER_WEB_DESCRIPTOR.homeNavigationGroup } : {}), shortcuts: [{ id: "setup", label: "Continue Setup", pageId: "setup" }, { id: "builder", label: "Build a Flow With AI", pageId: "builder" }, { id: "voice", label: "Open Voice Commander", pageId: "voice" }, { id: "community", label: "Browse Community Flows", pageId: "community" }] });
 
 export interface StreamWeaverWebServerOptionsV1 { openAiKey?:string; privateAiDraftsEnabled?:boolean; avatarBuildEnabled?:boolean; spmtOrigin: string; publicOrigin?:string; port?: number; host?: string; buildSha?: string; databasePath?: string; credential?: string; connectionsJson?: string; operationMode?: SpmtOperationModeV1; fetchImpl?: typeof fetch; }
 
