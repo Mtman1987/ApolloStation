@@ -36,6 +36,7 @@ export async function queueCardPackGif(event: CardPackOpenedEvent, tenantId?: st
       eventId: event.eventId,
       source: event.game,
       renderUrl: buildCardPackRenderUrl(event, tenantId),
+      ...(tenantId ? { tenantId } : {}),
     }),
   });
   return data.job as { id: string; status: string; gifUrl?: string };
