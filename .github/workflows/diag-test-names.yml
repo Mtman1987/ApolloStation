@@ -47,7 +47,7 @@ jobs:
         run: |
           set +e
           npm run build 2>&1 | tee /tmp/build-output.txt
-          node --import ./scripts/offline-network-guard.mjs --test tests/ 2>&1 | tee /tmp/suite-output.txt
+          node --import ./scripts/offline-network-guard.mjs --test tests/*.test.mjs 2>&1 | tee /tmp/suite-output.txt
           true
       - name: Extract totals and failing names
         run: |
