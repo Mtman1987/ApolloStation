@@ -86,7 +86,7 @@ test("home and app navigation remain singular, dynamic and scene-aware", () => {
   assert.doesNotMatch(base, /Launch apps, check Commlink/);
   assert.doesNotMatch(base, /<section class="spmt-quick-grid">/);
   assert.doesNotMatch(base, /One command bridge for every creator tool/);
-  assert.match(base, /data-theme-logo="hero-secondary"/);
+  assert.doesNotMatch(base, /data-theme-logo="hero-secondary"/);
   assert.match(base, /this\.snapshot\.apps\.filter\(\(app\) => app\.installed && app\.enabled/);
   assert.match(base, /APP_DOCK_NAVIGATION/);
   assert.match(base, /"nebula-arcade"[\s\S]*label: "Games"[\s\S]*label: "Play"[\s\S]*label: "Scores"[\s\S]*view=stats&surface=shell/);
@@ -139,7 +139,7 @@ test("header and rocket dock share one complete core navigation icon contract", 
 
 test("Account owns personal identity, Workspace owns shared UI, and apps own product settings", () => {
   assert.match(base, /type SpaceMountainViewV1 = "home" \| "apps" \| "workspace" \| "settings" \| "account"/);
-  assert.match(base, /<button type="button" class="spmt-account-summary"[^>]*title="Account and personal usage"/);
+  assert.match(base, /class="spmt-dock-profile" data-account-menu/);
   assert.match(base, /this\.navigate\("account"\)/);
   assert.match(base, /page\("Your account", "Your plan, personal usage, linked identities, and XP in one private view\./);
   for (const label of ["AI and creation", "AI chat", "AI coding", "Image generation", "Hosted services and storage", "LINKED IDENTITIES"]) assert.match(base, new RegExp(label));
@@ -178,14 +178,15 @@ test("Overlay Bay retains donor editor controls and all source families", () => 
   assert.match(overlay, /Copy Personal URL/);
 });
 
-test("SpaceMountain restores the legacy account identity in the header and dock footer", () => {
+test("SpaceMountain keeps the account identity in the one dock account home (S5)", () => {
   assert.match(base, /@\$\{escapeHtml\(username\)\}/);
   assert.match(base, /this\.snapshot\.xp\?\.balance/);
   assert.match(base, /class="spmt-dock-profile"/);
   assert.match(base, /data-account-open/);
   assert.match(base, /href="https:\/\/spmt\.live\//);
   assert.match(base, /spmt-account-link/);
-  assert.match(base, /display:flex;flex-direction:column;min-width:0/);
+  assert.match(base, /\.spmt-dock-profile-menu\{position:fixed/);
+  assert.doesNotMatch(base, /spmt-account-summary/);
 });
 
 test("Home is only the hero landing page and Commlink owns the forum surface", () => {

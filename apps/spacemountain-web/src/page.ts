@@ -8,7 +8,7 @@ export function renderSpaceMountainPage(nonce: string, buildSha: string, candida
   <meta name="theme-color" content="#f97316">
   <meta name="robots" content="noindex,nofollow,noarchive">
   <meta name="description" content="SPMT ecosystem home, with its Shipyard app catalog, workspace, and connected community services.">
-  <title>SPMT Account · SpaceMountain</title>
+  <title>Home · SpaceMountain</title>
   <link rel="stylesheet" href="/assets/web/spmt-auth.css">
   <script type="importmap" nonce="${nonce}">{"imports":{"@spmt/contracts":"/assets/contracts/index.js","@spmt/contracts/human-reference":"/assets/contracts/human-reference.js","@spmt/embed":"/assets/embed/index.js","@spmt/sdk":"/assets/sdk/index.js","@spmt/sdk/provider-identity":"/assets/sdk/provider-identity.js","@spmt/ui":"/assets/ui/index.js","@spmt/ui/community-calendar":"/assets/ui/community-calendar.js","@spmt/spacemountain":"/assets/spacemountain/index.js","@spmt/spacemountain/ui":"/assets/spacemountain/shell-ui.js"}}</script>
   <script nonce="${nonce}">
@@ -35,7 +35,7 @@ export function renderSpaceMountainPage(nonce: string, buildSha: string, candida
   <main id="auth-view" class="auth-view" data-mode="checking">
     <div class="auth-backdrop" aria-hidden="true" inert>
       <section class="auth-intro">
-        <img class="auth-product-logo" src="/assets/product/themes/solar-flare-spmt.png" alt="">
+        <img class="auth-product-logo" data-theme-logo="spmt" src="/assets/product/themes/solar-flare-spmt.png" alt="">
         <span>THE UNIVERSE ONLINE · SPMT ECOSYSTEM</span>
         <p>Welcome to the SpaceMountain ecosystem. Your apps, workspace, community tools, and live services are connected through SPMT.</p>
         <ul>
@@ -48,7 +48,7 @@ export function renderSpaceMountainPage(nonce: string, buildSha: string, candida
     </div>
     <div class="auth-scrim" aria-hidden="true"></div>
     <section class="gate-card" aria-label="SpaceMountain sign in">
-      <img class="gate-logo" src="/assets/product/themes/solar-flare-spmt.png" alt="SPMT">
+      <img class="gate-logo" data-theme-logo="spmt" src="/assets/product/themes/solar-flare-spmt.png" alt="SPMT">
       <p id="spmt-auth-status" class="spmt-auth-status" role="status" aria-live="polite">Reading your SPMT session…</p>
       <div class="gate-forms">
         <div class="gate-tabs" role="tablist" aria-label="Sign-in method">
@@ -151,9 +151,9 @@ body{background-attachment:scroll}
 .sandbox-guardrail nav{display:flex;flex-wrap:nowrap;justify-content:flex-start;gap:5px;min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:none}.sandbox-guardrail nav::-webkit-scrollbar{display:none}.sandbox-guardrail nav>*{flex:0 0 auto}.sandbox-status{order:0;max-width:145px;flex-basis:auto!important;padding-inline:7px}.sandbox-guardrail button{min-height:30px;padding:5px 9px}.sandbox-guardrail a{display:none}
 #shell-view{padding-top:var(--guard-height)}.sandbox-footer{display:none}
 .spmt-space-root{min-height:100dvh!important;overflow-x:hidden!important}
-.spmt-shell-header-stack{position:fixed!important;top:7px!important;left:8px!important;right:8px!important;width:auto!important;gap:5px!important}
-.spmt-cosmic-header{min-height:54px!important;border-radius:18px!important;padding:6px 8px!important;gap:7px!important;overflow:visible!important}
-.spmt-brand{gap:5px!important}.spmt-brand img{width:40px!important;height:34px!important}.spmt-brand strong{display:none!important}.spmt-header-links,.spmt-header-clocks,.spmt-header-balance{display:none!important}.spmt-header-actions{margin-left:auto!important;gap:5px!important}.spmt-header-actions button{min-width:38px!important;min-height:38px!important;padding:7px!important;border-radius:12px!important}.spmt-account{gap:4px!important}.spmt-account>span,.spmt-account>strong{display:none!important}.spmt-live-tray{position:fixed!important;top:68px!important;left:10px!important;right:10px!important;width:auto!important;max-height:55dvh!important}
+
+
+.spmt-live-tray{position:fixed!important;top:68px!important;left:10px!important;right:10px!important;width:auto!important;max-height:55dvh!important}
 .spmt-space-main{width:100%!important;margin:0!important;padding:78px 12px calc(90px + env(safe-area-inset-bottom)) 12px!important;min-height:100dvh!important}
 .spmt-space-root[data-spmt-view="home"]{height:auto!important;min-height:calc(100dvh - var(--guard-height))!important;overflow-y:auto!important}.spmt-space-root[data-spmt-view="home"] .spmt-space-shell,.spmt-space-root[data-spmt-view="home"] .spmt-space-main{height:auto!important;min-height:calc(100dvh - var(--guard-height))!important}.spmt-space-root[data-spmt-view="home"] .spmt-space-main{display:block!important;padding-bottom:calc(90px + env(safe-area-inset-bottom))!important}.spmt-space-root[data-spmt-view="home"] .spmt-hero{height:auto!important;max-height:none!important;min-height:0!important}
 .spmt-hero{display:grid!important;grid-template-columns:1fr!important;min-height:0!important;border-radius:24px!important;padding:20px 16px!important;gap:18px!important;align-items:start!important}.spmt-hero::after{width:280px!important;height:280px!important;right:-160px!important;top:-170px!important}.spmt-hero-logo,.spmt-hero-logo-large,.spmt-space-root[data-spmt-view="home"] .spmt-hero-logo-large{width:min(300px,90vw)!important;height:76px!important;max-height:none!important;margin:-8px 0 0 -13px!important}.spmt-hero h1{font-size:clamp(30px,10vw,42px)!important;margin:8px 0 10px!important}.spmt-hero p{font-size:13px!important;line-height:1.55!important}.spmt-space-root[data-spmt-view="home"] .spmt-hero-tagline{font-size:11px!important}.actions,.spmt-space-root[data-spmt-view="home"] .actions{display:grid!important;grid-template-columns:1fr!important;width:100%!important;gap:9px!important;margin-top:16px!important}.actions button{width:100%!important;min-height:48px!important}
