@@ -135,13 +135,13 @@ export function createSpaceMountainWebHost(options: SpaceMountainWebHostOptions)
       }
       if (request.method === "POST" && url.pathname === LOST_SIGNAL_TRANSMISSION_PATH) {
         requireSameOrigin(request);
-        return lostSignalTransmission(response, request, spmtOrigin, fetchImpl);
+        return await lostSignalTransmission(response, request, spmtOrigin, fetchImpl);
       }
       if ((request.method === "GET" || request.method === "PUT") && url.pathname === LOST_SIGNAL_APP_STATE_PATH) {
         if (request.method === "PUT") requireSameOrigin(request);
         return request.method === "GET"
-          ? lostSignalAppStateRead(response, request, spmtOrigin, fetchImpl)
-          : lostSignalAppStateWrite(response, request, spmtOrigin, fetchImpl);
+          ? await lostSignalAppStateRead(response, request, spmtOrigin, fetchImpl)
+          : await lostSignalAppStateWrite(response, request, spmtOrigin, fetchImpl);
       }
       // Stable deep link for the production account and provider-linking screen.
       if (request.method === "GET" && url.pathname === "/account") { response.writeHead(302, { location: `/?view=account${url.search}`, "cache-control": "no-store" }); response.end(); return; }
@@ -844,4 +844,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const host = createSpaceMountainWebHost({ spmtOrigin: checked.spmtOrigin, port: Number(process.env.PORT ?? 8080), host: process.env.HOST ?? "0.0.0.0", buildSha: process.env.BUILD_SHA ?? "dev", ...(checked.nebulaArcadeOrigin ? { nebulaArcadeOrigin: checked.nebulaArcadeOrigin } : {}), ...(checked.candidateManifest ? { candidateManifest: checked.candidateManifest } : {}) });
   await host.listen();
 }
+
 
