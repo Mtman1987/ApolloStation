@@ -21,6 +21,7 @@ import { AsyncNebulaGameRuntimeStore } from "./async-game-runtime-store.js";
 import { buildNebulaDiscordDashboard, nebulaDiscordDashboardSignature, SqliteNebulaDiscordDashboardStore, type NebulaDiscordDashboardEgressV1 } from "./discord-dashboard.js";
 import { isNebulaChannelOptedOut, NebulaTagExperienceService, SqliteNebulaTagExperienceStore } from "./nebula-tag-experience.js";
 import { NebulaTagRuntime, SqliteNebulaTagStore } from "./nebula-tag-runtime.js";
+import { evaluateNebulaTagProviderReward } from "./nebula-tag.js";
 import { AsyncNebulaTagRecordStore, type AsyncNebulaTagSettings } from "./async-tag-record-store.js";
 import { AsyncNebulaTagRuntime } from "./async-nebula-tag-runtime.js";
 import { NebulaMosaicRuntime } from "./mosaic-runtime.js";
@@ -224,7 +225,7 @@ export class NebulaArcadeProviderRuntime {
       }
       const gameState=await this.gameStore.get(tenant.tenantId);
       const channel=tenant.channels.find(channel=>resolveNebulaChannelGameIds(gameState,channel.stateChannelId,channel.enabledGameIds).includes("tag")&&!isNebulaChannelOptedOut(this.experienceStore,tenant.tenantId,channel.channelId,channel.stateChannelId));
-      if(presence&&channel){const rotation=await this.tagRuntime.reconcileRotation({tenantId:tenant.tenantId,channelId:channel.channelId,now:this.options.now?.()??new Date().toISOString(),liveUserIds:presence.liveUserIds});rotations.push(rotation);if("result" in rotation&&rotation.result.status==="applied")await this.announce(tenant.tenantId,rotation.result.commandId,rotation.result.message);}
+      if(presence&&channel){const rotation=await this.tagRuntime.reconcileRotation({tenantId:tenant.tenantId,channelId:channel.channelId,now:this.options.now?.()??new Date().toISOString(),liveUserIds:presence.liveUserIds});rotations.push(rotation);if("result" in rotation&&rotation.result.status==="applied"&&!("rotation" in rotation&&rotation.rotation.silent))await this.announce(tenant.tenantId,rotation.result.commandId,rotation.result.message);}
     }
     const dashboard = await this.publishDashboards(false);
     return { schemaVersion: 1 as const, configuredTenants: this.options.config.tenants.length, configuredChannels: this.channels.size, tagDelivery: delivery, dashboard, rotation: rotations.length?{status:"reconciled",results:rotations}:{status:"presence-required",reason:"Automatic Tag rotation is fenced until a fresh canonical presence snapshot is available."} };
@@ -245,7 +246,8 @@ export class NebulaArcadeProviderRuntime {
     const providerIdentity=providerActorId(message),explicitPlayerRejoin=parseNebulaMessage(message.text)?.command==="join"&&!parseNebulaMessage(message.text)?.gameId;if(this.network.blocked(message.tenantId,actorId(message),message.actor.username,channel.stateChannelId,explicitPlayerRejoin)||(providerIdentity!==actorId(message)&&this.network.blocked(message.tenantId,providerIdentity,message.actor.username,channel.stateChannelId,explicitPlayerRejoin)))return;
     if(message.supportEvent){
       const event=message.supportEvent,state=(await this.tagRuntime.getState(message.tenantId)).state,user=tagActorId(message),presence=this.network.presence(message.tenantId,Date.parse(message.occurredAt));
-      if(state.players[user]?.eligible!==false&&state.players[user]&&(event.kind!=="cheer"||event.amount>=100)&&(event.kind!=="raid"||presence?.liveUserIds.includes(user))){
+      const reward=evaluateNebulaTagProviderReward({kind:event.kind,amount:event.amount,channelId:channel.stateChannelId,userId:user,recentlyLive:Boolean(presence?.liveUserIds.includes(user)),occurredAt:message.occurredAt});
+      if(state.players[user]?.eligible!==false&&state.players[user]&&reward.grantPass){
         const result=await this.tagRuntime.execute({schemaVersion:1,tenantId:message.tenantId,channelId:channel.stateChannelId,commandId:`support-event:${message.provider}:${message.messageId}`,actorUserId:"system:nebula-support",isModerator:true,kind:"grant-pass",targetUserId:user,occurredAt:message.occurredAt});if(result.result.status==="applied")await this.reply(message,delivery.deliveryId,"support-pass",result.result.message);
       }
       if(!parseNebulaMessage(message.text))return;
@@ -254,7 +256,7 @@ export class NebulaArcadeProviderRuntime {
     const pendingChoice=await this.activity.choice(message.tenantId,choiceKey,actor,now);
     const rawChoice=/^\d+$/.test(String(message.text||"").trim())&&pendingChoice;
     const parsed=parseNebulaMessage(rawChoice?`spmt ${String(message.text||"").trim()}`:message.text);
-    if (parsed?.command==="optout" && (!parsed.gameId || parsed.gameId==="tag")) {
+    if ((parsed?.command==="optout"||parsed?.command==="opt-out") && (!parsed.gameId || parsed.gameId==="tag")) {
       const outcome=await experience.ingest(toTagMessage(message,"spmt optout"));
       if(outcome.kind==="reply") {
         // A shared-chat source is a separate room, not a receiving-channel alias.
@@ -303,7 +305,7 @@ export class NebulaArcadeProviderRuntime {
     }
     if(!selected && resolution.kind==="choose-game"){await this.activity.saveChoice(message.tenantId,choiceKey,actor,resolution.targets,now);await this.reply(message,delivery.deliveryId,"choose-game",resolution.prompt);return;}
     let targets=selected?[selected]:resolution.targets;
-    if(!targets.length && activeIds.includes("tag") && ["whosit","stats","rank","givepass","away","sleep","wake","players","live","more","mute","unmute","support","ticket","pinrank"].includes(parsed.command))targets=[{gameId:"tag",command:parsed.command,args:parsed.args}];
+    if(!targets.length && activeIds.includes("tag") && ["whosit","stats","rank","givepass","away","sleep","wake","players","live","more","mute","unmute","support","ticket","doctor","opt-out","pinrank"].includes(parsed.command))targets=[{gameId:"tag",command:parsed.command,args:parsed.args}];
     const enrollment=this.network.enrollment(actor);
     const joined=[...new Set([...await this.activity.joinedGames(message.tenantId,channel.stateChannelId,actor),...(enrollment.enrolled?activeIds.filter(id=>!enrollment.excludedGames.includes(id)):[])])].filter(id=>!enrollment.excludedGames.includes(id));
     if(!targets.length && !parsed.gameId)targets=activeIds.filter(id=>joined.includes(id)&&NEBULA_CONTINUATION_GAMES.has(id)).map(gameId=>({gameId,command:"input",args:[parsed.body]}));

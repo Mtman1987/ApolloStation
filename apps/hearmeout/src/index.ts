@@ -1,5 +1,6 @@
 import { assertAppModuleManifestV1, createAppCatalogRegistrationV1, type AppCatalogRegistrationV1, type AppModuleManifestV1 } from "@spmt/contracts";
 export * from "./room-media-core.js";
+export * from "./playback-sync.js";
 export * from "./activity-contract.js";
 export * from "./activity-room.js";
 export * from "./activity-web.js";

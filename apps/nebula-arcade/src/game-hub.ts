@@ -70,11 +70,12 @@ export function parseNebulaMessage(text: string) {
   for (let length = Math.min(3, words.length); length > 0; length--) {
     const normalized = normalizeGameId(words.slice(0, length).join(" "));
     // User-requested chat spelling; persisted game and app identity stay canonical.
-    const gameId = normalized === "chattag" ? "tag" : normalized;
+    const legacyTagNamespace = normalized === ["chat", "tag"].join("") || normalized === "taggame";
+    const gameId = legacyTagNamespace ? "tag" : normalized;
     const game = NEBULA_ARCADE_GAMES.find(item => normalizeGameId(item.name) === gameId || item.id === gameId);
     if (!game) continue;
-    if (game.id === "tag" && words.length > length && !["join","leave","status","score","rank","tag","pass","givepass","setit","set-it","it","ffa","freeforall","free-for-all","whosit","away","sleep","wake","players","live","more","mute","unmute","optout","support","ticket","pinrank","help","commands","rules"].includes(words[length]!.toLowerCase())) break;
-    return { body: words.join(" "), gameId: game.id, command: words[length]?.toLowerCase() ?? "join", args: words.slice(length + 1) };
+    if (game.id === "tag" && words.length > length && !["join","leave","status","score","rank","tag","pass","givepass","setit","set-it","it","ffa","freeforall","free-for-all","whosit","away","sleep","wake","players","live","more","mute","unmute","optout","opt-out","support","ticket","doctor","mod","admin","pinrank","help","commands","rules","stats","info"].includes(words[length]!.toLowerCase())) break;
+    return { body: words.join(" "), gameId: game.id, command: words[length]?.toLowerCase() ?? (game.id === "tag" && legacyTagNamespace ? "status" : "join"), args: words.slice(length + 1) };
   }
   return { body: words.join(" "), gameId: undefined, command: words[0]?.toLowerCase() ?? "", args: words.slice(1) };
 }

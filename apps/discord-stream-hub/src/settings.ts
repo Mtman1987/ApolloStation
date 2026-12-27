@@ -74,3 +74,35 @@ function parseRoleMappings(input: unknown): Record<string, Record<string, DshMem
   }
   return result;
 }
+
+export interface DshEffectiveSettingsV1 {
+  pollIntervalSeconds: number;
+  spotlightEnabled: boolean;
+  spotlightChannelId?: string;
+  groupChannels: Record<string, string>;
+  revision: number;
+  /** Which layer supplied the poll interval, for owner diagnostics. */
+  pollSource: "saved" | "config";
+}
+
+/**
+ * Effective-settings resolution in one place: saved tenant settings win
+ * once the tenant has actually saved (revision > 0); before that the
+ * deployment config poll interval stands, so a fresh tenant never polls
+ * at a default nobody chose. Spotlight/group channels come from saved
+ * settings when present. Pure so worker, UI, and tests agree.
+ */
+export function resolveDshEffectiveSettings(
+  config: { pollIntervalSeconds: number },
+  saved: Pick<DshTenantSettingsV1, "pollIntervalSeconds" | "spotlightEnabled" | "spotlightChannelId" | "groupChannels" | "revision"> | undefined,
+): DshEffectiveSettingsV1 {
+  const hasSaved = Boolean(saved && saved.revision > 0);
+  return {
+    pollIntervalSeconds: hasSaved ? saved!.pollIntervalSeconds : config.pollIntervalSeconds,
+    spotlightEnabled: saved?.spotlightEnabled ?? true,
+    ...(saved?.spotlightChannelId ? { spotlightChannelId: saved.spotlightChannelId } : {}),
+    groupChannels: { ...(saved?.groupChannels ?? {}) },
+    revision: saved?.revision ?? 0,
+    pollSource: hasSaved ? "saved" : "config",
+  };
+}

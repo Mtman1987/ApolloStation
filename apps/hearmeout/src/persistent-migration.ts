@@ -61,3 +61,26 @@ export async function migrateHearMeOutPersistentRoom(input: HearMeOutPersistentM
     throw error;
   }
 }
+
+/** Worker cutover: activate a staged migration target only when its receipt
+ * matches the expected tenant/checksum, keeping the prior authority as the
+ * rollback file. Refuses silent overwrite of a different tenant. */
+export function activateHearMeOutPersistentMigration(input:{targetPath:string;activePath:string;rollbackPath:string;tenantId:string;sourceDatabaseSha256:string}) {
+  const targetPath=resolve(input.targetPath),activePath=resolve(input.activePath),rollbackPath=resolve(input.rollbackPath);
+  if(new Set([targetPath,activePath,rollbackPath]).size!==3)throw Error("Cutover target, active and rollback paths must differ");
+  if(!existsSync(targetPath))throw Error("Migration target is missing; nothing to cut over");
+  if(existsSync(rollbackPath))throw Error("Rollback point already exists; review it before cutover");
+  const db=new DatabaseSync(targetPath,{readOnly:true}); let receipt:any;
+  try{ if(db.prepare("PRAGMA quick_check").get()?.quick_check!=="ok")throw Error("Migration target integrity failed");
+    const row=db.prepare("SELECT body FROM hmo_migration_receipt WHERE id=1").get() as {body:string}|undefined;
+    if(!row)throw Error("Migration receipt is missing; refusing cutover"); receipt=JSON.parse(row.body);
+  } finally { db.close(); }
+  if(receipt.tenantId!==input.tenantId)throw Error("Migration receipt belongs to another tenant");
+  if(receipt.sourceDatabaseSha256!==input.sourceDatabaseSha256)throw Error("Migration receipt checksum mismatch; refusing cutover");
+  mkdirSync(dirname(activePath),{recursive:true,mode:0o700});
+  const hadActive=existsSync(activePath);
+  if(hadActive)renameSync(activePath,rollbackPath);
+  try{ renameSync(targetPath,activePath); }
+  catch(error){ if(hadActive&&existsSync(rollbackPath))renameSync(rollbackPath,activePath); throw error; }
+  return {...receipt,activatedAt:new Date().toISOString(),rollbackPath:hadActive?rollbackPath:null};
+}

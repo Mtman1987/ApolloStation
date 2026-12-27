@@ -1,13 +1,13 @@
 import { HearMeOutPlaybackSource } from './playback-source.js';
+import { hearMeOutPlaybackSyncDecision, hearMeOutServerClockOffsetMs, hearMeOutSynchronizedPosition, type HearMeOutSyncMode } from './playback-sync.js';
 import type { HearMeOutMediaSessionV1 } from './room-media-core.js';
 
 type RoomMediaSession = HearMeOutMediaSessionV1 & {broadcast?:{playbackUrl:string;configured:boolean}};
 type Lane = 'music' | 'movie';
-type RoomView = { singleBroadcast?: boolean; room: { roomId: string }; member?: boolean; locked?: boolean; move?: { targetRoomId: string }; viewer: { userId: string; canManage: boolean }; music: RoomMediaSession; movie: RoomMediaSession };
+type RoomView = { serverNow?: string; singleBroadcast?: boolean; room: { roomId: string }; member?: boolean; locked?: boolean; move?: { targetRoomId: string }; viewer: { userId: string; canManage: boolean }; music: RoomMediaSession; movie: RoomMediaSession };
 
-export function hearMeOutPlaybackPosition(session: HearMeOutMediaSessionV1, now = Date.now()) {
-  const elapsed = session.playback.status === 'playing' ? Math.max(0, now - Date.parse(session.playback.updatedAt)) / 1000 : 0;
-  return Math.max(0, session.playback.position + (Number.isFinite(elapsed) ? elapsed : 0));
+export function hearMeOutPlaybackPosition(session: HearMeOutMediaSessionV1, now = Date.now(), serverOffsetMs = 0) {
+  return hearMeOutSynchronizedPosition(session.playback, { nowMs: now, serverOffsetMs, durationSeconds: session.current?.item.durationSeconds });
 }
 
 /** One player per room lane. Moving a drawer never creates a second playback source. */
@@ -16,6 +16,7 @@ export class HearMeOutRoomMediaBrowser {
   private players = new Map<Lane, RoomPlayer>();
   private timer: ReturnType<typeof setInterval> | undefined;
   private refreshing = false;
+  private serverOffsetMs = 0;
   private generation = 0;
   private output = localStorage.getItem('hmo-output-device') || '';
   private volume = Number(localStorage.getItem('hmo-master-volume') || 100) / 100;
@@ -32,12 +33,15 @@ export class HearMeOutRoomMediaBrowser {
     for (const lane of ['movie', 'music'] as const) {
       let player = this.players.get(lane);
       if (!player) { player = new RoomPlayer(lane, (action, args) => this.control(lane, action, args)); this.players.set(lane, player); this.parking.append(player.root); }
-      player.apply(room[lane], room.viewer); player.volume(this.volume); void player.output(this.output);
+      player.apply(room[lane], room.viewer, this.serverOffsetMs); player.volume(this.volume); void player.output(this.output);
     }
     if (!this.timer) this.timer = setInterval(() => void this.refresh(), 1500);
   }
   mount(host: HTMLElement, room: RoomView, lane: Lane) { this.bindRoom(room); const player = this.players.get(lane); if (player) host.append(player.root); }
   joinLive() { for (const player of this.players.values()) player.joinLive(); }
+  /** Back from a background tab or a dropped connection: rejoin the room
+   * timeline tightly instead of drifting at the steady-state tolerance. */
+  resync() { for (const player of this.players.values()) player.markReconnect(); this.joinLive(); void this.refresh(); }
   park() { for (const player of this.players.values()) this.parking.append(player.root); }
   setVolume(value: number) { this.volume = Math.max(0, Math.min(1, value)); for (const player of this.players.values()) player.volume(this.volume); }
   async setOutput(value: string) { this.output = value; await Promise.all([...this.players.values()].map(player => player.output(value))); }
@@ -45,15 +49,20 @@ export class HearMeOutRoomMediaBrowser {
     if (!this.room || this.refreshing) return;
     this.refreshing = true; const generation = this.generation, roomId = this.room.room.roomId;
     try {
+      const sentMs = Date.now();
       const response = await fetch('/api/hearmeout/rooms/' + encodeURIComponent(roomId), { credentials: 'same-origin', cache: 'no-store' });
       if (generation !== this.generation) return;
       if ([401, 403, 404].includes(response.status)) { this.close(); return; }
       if (!response.ok) throw Error('Playback update failed. Reconnecting…');
       const next = await response.json() as RoomView;
+      // Clock-offset wiring: the room view stamps serverNow; a skewed device
+      // clock would otherwise join minutes away from the room timeline.
+      const offset = next.serverNow ? hearMeOutServerClockOffsetMs(next.serverNow, sentMs, Date.now()) : undefined;
+      if (offset !== undefined) this.serverOffsetMs = offset;
       if (generation !== this.generation) return;
       if (!next.member || next.locked) { this.close(); if (next.move) window.dispatchEvent(new CustomEvent('hmo:room-moved', { detail: { roomId: next.move.targetRoomId } })); return; }
       this.bindRoom(next);
-    } catch (error) { if (generation === this.generation) for (const player of this.players.values()) player.error(error); }
+    } catch (error) { if (generation === this.generation) for (const player of this.players.values()) { player.markReconnect(); player.error(error); } }
     finally { if (generation === this.generation) this.refreshing = false; }
   }
   private async control(lane: Lane, action: string, args: Record<string, unknown> = {}) {
@@ -64,7 +73,7 @@ export class HearMeOutRoomMediaBrowser {
     });
     const value = await response.json(); if (!response.ok) throw Error(value.message || value.error || 'Playback control failed');
     if (generation !== this.generation) return;
-    room[lane] = {...value,...(room[lane].broadcast?{broadcast:room[lane].broadcast}:{})}; this.players.get(lane)?.apply(room[lane], room.viewer); await this.refresh();
+    room[lane] = {...value,...(room[lane].broadcast?{broadcast:room[lane].broadcast}:{})}; this.players.get(lane)?.apply(room[lane], room.viewer, this.serverOffsetMs); await this.refresh();
   }
   close() { this.generation++; this.refreshing = false; if (this.timer) clearInterval(this.timer); this.timer = undefined; for (const player of this.players.values()) player.close(); this.players.clear(); this.room = undefined; }
 }
@@ -91,6 +100,8 @@ class RoomPlayer {
   private readonly volumeKey: string;
   private source = '';
   private resumeBlocked = false;
+  private syncMode: HearMeOutSyncMode = 'late-join';
+  private serverOffsetMs = 0;
   private outputDevice: string | undefined;
 
   constructor(lane: Lane, private send: (action: string, args?: Record<string, unknown>) => Promise<void>) {
@@ -119,16 +130,16 @@ class RoomPlayer {
     this.media.addEventListener('canplay', () => void this.sync().catch(error => this.error(error)));
     this.media.addEventListener('error', () => this.error(Error('This media could not play. Retry or choose another source; the queue is preserved.')));
     this.media.addEventListener('ended', () => { if (!this.session?.broadcast && this.session?.playback.status === 'playing' && this.canAdvance() && this.endedId !== this.requestId) { this.endedId = this.requestId; void this.advance().catch(error => { this.endedId = ''; this.error(error); }); } });
-    this.media.addEventListener('timeupdate', () => { if (document.activeElement !== this.seek) this.seek.value = String(this.session?.broadcast ? hearMeOutPlaybackPosition(this.session) : this.media.currentTime); });
+    this.media.addEventListener('timeupdate', () => { if (document.activeElement !== this.seek) this.seek.value = String(this.session?.broadcast ? hearMeOutPlaybackPosition(this.session, Date.now(), this.serverOffsetMs) : this.media.currentTime); });
   }
-  apply(session: RoomMediaSession, viewer: RoomView['viewer']) {
-    this.session = session; this.viewer = viewer;
+  apply(session: RoomMediaSession, viewer: RoomView['viewer'], serverOffsetMs = 0) {
+    this.session = session; this.viewer = viewer; this.serverOffsetMs = serverOffsetMs;
     this.controls.hidden = !viewer.canManage;
     this.title.textContent = session.current?.item.title || 'Nothing playing';
     const id = session.current?.requestId || '', url = session.current ? session.broadcast?.playbackUrl || session.current.item.playbackUrl : '';
     if (session.broadcast) this.requestId = id;
     if (id !== this.requestId || url !== this.source) {
-      this.media.pause(); this.requestId = id; this.source = url; this.endedId = ''; this.resumeBlocked = false;
+      this.media.pause(); this.requestId = id; this.source = url; this.endedId = ''; this.resumeBlocked = false; this.syncMode = 'late-join';
       this.playbackSource.load(url, Boolean(session.broadcast) || session.current?.item.metadata?.mediaType === 'hls', Boolean(session.broadcast));
     }
     this.queue.replaceChildren(...session.queue.map((request, index) => {
@@ -147,10 +158,18 @@ class RoomPlayer {
     if (session.broadcast && !session.broadcast.configured) { this.status.textContent = 'The room broadcast worker is not connected yet.'; return; }
     if (this.media.readyState < 1) return;
     const duration = session.broadcast ? session.current.item.durationSeconds : Number.isFinite(this.media.duration) ? this.media.duration : session.current.item.durationSeconds;
-    const target = hearMeOutPlaybackPosition(session);
+    const target = hearMeOutPlaybackPosition(session, Date.now(), this.serverOffsetMs);
     this.seek.max = String(duration ?? Math.max(target, 1)); this.seek.disabled = !duration;
-    if (!session.broadcast && !this.media.seeking && Math.abs(this.media.currentTime - target) > 1.5) {
-      try { this.media.currentTime = Math.min(target, duration ?? target); } catch { /* A live seek range may not be available yet. */ }
+    if (!session.broadcast) {
+      const decision = hearMeOutPlaybackSyncDecision({
+        currentTime: this.media.currentTime, targetPosition: target, status: session.playback.status,
+        readyState: this.media.readyState, seeking: this.media.seeking, mode: this.syncMode, durationSeconds: duration,
+      });
+      if (decision.seekTo !== undefined) {
+        try { this.media.currentTime = decision.seekTo; } catch { /* A live seek range may not be available yet. */ }
+      }
+      // Converged (or corrected): ordinary jitter tolerance from here on.
+      if (!this.media.seeking && (decision.seekTo !== undefined || Math.abs(decision.driftSeconds) <= 0.35)) this.syncMode = 'steady';
     }
     if (session.broadcast || session.playback.status === 'playing') {
       if (!this.resumeBlocked && this.media.paused) {
@@ -163,6 +182,7 @@ class RoomPlayer {
   volume(value: number) { this.master = value; this.media.volume = Math.max(0, Math.min(1, this.level / 100 * value)); this.localVolume.value = String(this.level); this.silence.textContent = this.level ? 'Mute locally' : 'Restore sound'; }
   async output(deviceId: string) { if (deviceId === this.outputDevice) return; try { if ('setSinkId' in this.media) await this.media.setSinkId(deviceId); this.outputDevice = deviceId; } catch { this.status.textContent = 'Selected audio output is unavailable. Choose an output in Audio settings.'; } }
   joinLive() { this.playbackSource.joinLive(); }
+  markReconnect() { if (this.session?.current && this.syncMode === 'steady') this.syncMode = 'reconnect'; }
   error(error: unknown) { this.status.textContent = error instanceof Error ? error.message : String(error); }
   close() { this.playbackSource.clear(); this.root.remove(); }
 }
@@ -170,5 +190,6 @@ class RoomPlayer {
 if (typeof window !== 'undefined') {
   const media = new HearMeOutRoomMediaBrowser(); Object.assign(window, { HearMeOutMedia: media });
   window.addEventListener('pagehide', () => media.close());
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) media.joinLive(); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) media.resync(); });
+  window.addEventListener('online', () => media.resync());
 }
