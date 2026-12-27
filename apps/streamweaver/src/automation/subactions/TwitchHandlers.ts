@@ -6,7 +6,7 @@
 import { SubAction } from '../types.js';
 import { ExecutionContext } from '../SubActionExecutor.js';
 import { SubActionHandlerResult } from './SubActionHandlers.js';
-import { banUser, sendChatMessage, timeoutUser, unbanUser } from '../automation-host.js';
+import { banUser, getBroadcastUser, sendChatMessage, timeoutUser, unbanUser } from '../automation-host.js';
 import {
   addUserToGroup,
   removeUserFromGroup,
@@ -507,8 +507,8 @@ function replaceVariables(text: string, context: ExecutionContext): string {
     message: context.message || '',
     rawInput: context.rawInput || '',
     platform: context.platform || '',
-    broadcastUser: 'Mtman1987', // TODO: Get from config
-    broadcastUserName: 'Mtman1987', // TODO: Get from config
+    broadcastUser: getBroadcastUser(context.tenantId),
+    broadcastUserName: getBroadcastUser(context.tenantId),
     date: new Date().toLocaleDateString(),
     time: new Date().toLocaleTimeString(),
     randomNumber: String(Math.floor(Math.random() * 100) + 1) // 1-100

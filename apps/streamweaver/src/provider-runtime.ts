@@ -329,6 +329,9 @@ export class StreamWeaverProviderRuntime {
       enabled: options.allowProviderWrites === true && options.simulation !== true,
       ...(twitchModeration ? { twitchModeration } : {}),
       botName: (tenantId) => this.settings.get(tenantId)?.displayName,
+      // %broadcastUser% is the tenant's own Twitch channel login (the
+      // desired Twitch connection's channelId), never a hardcoded name.
+      broadcastUser: (tenantId) => (options.connections ?? []).find(connection => connection.tenantId === tenantId && connection.provider === "twitch" && connection.desired)?.channelId,
     });
     this.automation.setProviderEventConnections((options.connections ?? []).filter(connection => connection.provider === "twitch" && connection.desired).map(connection => ({ tenantId: connection.tenantId, connectionId: connection.connectionId, channelId: connection.channelId })));
     this.messageObservers.push({ id: "streamweaver.automation", observe: (message) => this.automation.observe(message) });
