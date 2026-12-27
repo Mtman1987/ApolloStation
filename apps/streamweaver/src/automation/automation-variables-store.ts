@@ -1,3 +1,4 @@
+import { MAX_AUTOMATION_FILE_CHARS } from "./automation-store.js";
 import type {
   AutomationVariablesDataV1,
   StreamWeaverAutomationStore,
@@ -45,6 +46,7 @@ export async function replaceAutomationVariables(
     global: next?.global ?? {},
     users: next?.users ?? {},
     groups: next?.groups ?? {},
+    files: next?.files ?? {},
   };
   if (boundStore) {
     boundStore.setVariables(key, clean);
@@ -202,4 +204,51 @@ export async function userInGroup(
   const groups = await listUserGroups(tenantId);
   const key = findGroupKey(groups, group);
   return key ? (groups[key] ?? []).includes(user) : false;
+}
+
+/**
+ * Tenant-scoped virtual text files (donor Streamer.bot Write/Read File
+ * parity). The donor wrote real files on the streamer's PC; Apollo is a
+ * shared server, so a donor path like `C:\\logs\\deaths.txt` becomes a
+ * normalized relative key inside the tenant's own variables row — never a
+ * server filesystem path, never another tenant's data. Content survives
+ * redeploys with the rest of the engine state and is capped per file.
+ */
+export function normalizeAutomationFilePath(filePath: string): string {
+  const parts = filePath
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/^[a-zA-Z]:/, "")
+    .split("/")
+    .filter((part) => part && part !== "." && part !== "..");
+  return parts.join("/");
+}
+
+export async function writeAutomationFile(
+  filePath: string,
+  text: string,
+  append: boolean,
+  tenantId?: string,
+): Promise<boolean> {
+  const key = normalizeAutomationFilePath(filePath);
+  if (!key) return false;
+  const data = await readAutomationVariables(tenantId);
+  data.files = data.files ?? {};
+  const existing = append ? (data.files[key] ?? "") : "";
+  const separator = existing && !existing.endsWith("\n") ? "\n" : "";
+  const next = existing + separator + text;
+  if (next.length > MAX_AUTOMATION_FILE_CHARS) return false;
+  data.files[key] = next;
+  await replaceAutomationVariables(data, tenantId);
+  return true;
+}
+
+export async function readAutomationFile(
+  filePath: string,
+  tenantId?: string,
+): Promise<string | undefined> {
+  const key = normalizeAutomationFilePath(filePath);
+  if (!key) return undefined;
+  const data = await readAutomationVariables(tenantId);
+  return data.files?.[key];
 }
