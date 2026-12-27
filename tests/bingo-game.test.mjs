@@ -2,6 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   BINGO_CENTER_INDEX,
+  BINGO_WINNING_LINES,
+  bingoWinningLine,
+  normalizeBingoClaimChannel,
   BINGO_CENTER_PLACEHOLDER,
   bingoCardStats,
   claimPersonalBingoSquare,
@@ -53,4 +56,25 @@ test("Bingo records a completed card once and reset clears claims without erasin
   assert.equal(stats.claims, 0);
   assert.equal(stats.completedCards, 0);
   assert.equal(personalBingoView(state, "user-a").centerPhrase, "Center");
+});
+
+test("Bingo winning patterns are exactly the donor 12 lines, in donor order", () => {
+  assert.equal(BINGO_WINNING_LINES.length, 12);
+  const covered = (indexes) => Object.fromEntries(indexes.map((index) => [String(index), {}]));
+  assert.deepEqual(bingoWinningLine(covered([20, 21, 22, 23, 24])), [20, 21, 22, 23, 24]);
+  assert.deepEqual(bingoWinningLine(covered([4, 8, 12, 16, 20, 0, 1, 2, 3, 4])), [0, 1, 2, 3, 4]);
+  // Donor has no four-corners or blackout-only variant.
+  assert.equal(bingoWinningLine(covered([0, 4, 20, 24])), null);
+  assert.equal(bingoWinningLine(covered([0, 1, 2, 3, 25, 26])), null);
+});
+
+test("Bingo one-claim-per-stream uses donor channel normalization", () => {
+  assert.equal(normalizeBingoClaimChannel(" #MtMan1987 "), "mtman1987");
+  const state = defaultBingoState();
+  claimPersonalBingoSquare(state, "user-a", 0, { channel: "#Alpha" });
+  assert.throws(() => claimPersonalBingoSquare(state, "user-a", 1, { channel: "alpha" }), /already contributed/);
+  assert.throws(() => claimPersonalBingoSquare(state, "user-a", 1, { streamerChannel: "ALPHA" }), /already contributed/);
+  const result = claimPersonalBingoSquare(state, "user-a", 1, { channel: "beta" });
+  assert.equal(result.won, false);
+  assert.equal(result.winningLine, null);
 });

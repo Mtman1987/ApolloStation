@@ -486,6 +486,46 @@ export function simulationDiscordIds(tenantId: string, roomId: string) {
 }
 export function isSimulationDiscordId(value: string) { return /^9999\d{20}$/.test(value); }
 
+/**
+ * Two-tenant isolation guard shared by every consuming app: a record, job,
+ * or message stamped for one tenant must never be read, mutated, or
+ * delivered under another. Throws on mismatch or blank ids so callers fail
+ * closed instead of leaking across tenants; returns the tenant id so it can
+ * wrap an expression. Labels name the surface, never the other tenant.
+ */
+export function assertSameTenantV1(expectedTenantId: string, actualTenantId: string, label = "record"): string {
+  const expected = String(expectedTenantId ?? "").trim();
+  const actual = String(actualTenantId ?? "").trim();
+  if (!expected || !actual || expected !== actual) throw new Error(`${label} belongs to another tenant`);
+  return expected;
+}
+
+/** Tenant-scoped storage key: length-prefixed so tenant "a:b" + id "c" can
+ * never collide with tenant "a" + id "b:c" in a shared store. */
+export function tenantScopedKeyV1(tenantId: string, id: string): string {
+  const tenant = String(tenantId ?? "").trim(), rest = String(id ?? "");
+  if (!tenant || !rest) throw new Error("Tenant-scoped key needs a tenant and an id");
+  return `${tenant.length}:${tenant}:${rest}`;
+}
+
+/** Shared migration/restart/rollback evidence: a cutover receipt must name
+ * source, target, recovery point and checksum before activation, and the
+ * rollback plan is the exact reverse of the forward steps so a failed
+ * restart restores the recovery point instead of improvising. */
+export interface MigrationReceiptV1 { schemaVersion:1; appId:string; tenantId:string; source:string; target:string; recoveryPoint:string; checksum:string; createdAt:string; }
+export function assertMigrationReceiptV1(value:MigrationReceiptV1):MigrationReceiptV1 {
+  if(!value||value.schemaVersion!==1)throw new Error("Migration receipt schemaVersion must be 1");
+  for(const key of ["appId","tenantId","source","target","recoveryPoint"] as const)if(!String(value[key]??"").trim())throw new Error(`Migration receipt ${key} is required`);
+  if(new Set([value.source,value.target,value.recoveryPoint]).size!==3)throw new Error("Migration source, target and recovery point must differ");
+  if(!/^[a-f0-9]{64}$/.test(value.checksum))throw new Error("Migration receipt checksum must be sha256");
+  if(!Number.isFinite(Date.parse(value.createdAt)))throw new Error("Migration receipt createdAt is invalid");
+  return value;
+}
+export function migrationRollbackPlanV1(receipt:MigrationReceiptV1):string[] {
+  assertMigrationReceiptV1(receipt);
+  return [`stop:${receipt.appId}`,`quarantine:${receipt.target}`,`restore:${receipt.recoveryPoint}->${receipt.source}`,`verify:${receipt.checksum}`,`restart:${receipt.appId}`];
+}
+
 export interface SimulationRoomSummaryV1 {
   roomId: string;
   name: string;
@@ -495,7 +535,7 @@ export interface SimulationRoomSummaryV1 {
   sourceAppIds: string[];
 }
 
-export interface NebulaProviderSupportEventV1 { kind:"subscription"|"resub"|"gift-subscriptions"|"cheer"|"raid"; amount:number; }
+export interface NebulaProviderSupportEventV1 { kind:"follow"|"subscription"|"resub"|"gift-subscriptions"|"cheer"|"raid"; amount:number; }
 
 export interface NormalizedChatMessageV1 {
   guildId?:string;
@@ -659,7 +699,7 @@ export function assertNormalizedChatMessageV1(value: NormalizedChatMessageV1): N
   }
   if(value.guildId!==undefined&&(value.provider!=="discord"||!/^\d{5,30}$/.test(value.guildId)))throw Error("Chat guild is invalid");
   if(value.rich)normalizeCommlinkRichContent(value.rich);
-  if(value.supportEvent&&(value.provider!=="twitch"||!["subscription","resub","gift-subscriptions","cheer","raid"].includes(value.supportEvent.kind)||!Number.isSafeInteger(value.supportEvent.amount)||value.supportEvent.amount<1))throw new Error("Provider support event is invalid");
+  if(value.supportEvent&&(value.provider!=="twitch"||!["follow","subscription","resub","gift-subscriptions","cheer","raid"].includes(value.supportEvent.kind)||!Number.isSafeInteger(value.supportEvent.amount)||value.supportEvent.amount<1))throw new Error("Provider support event is invalid");
   if (!value.text || value.text.length > 8_000) throw new Error("Chat message text is invalid");
   if (!Number.isFinite(Date.parse(value.occurredAt))) throw new Error("Chat message occurredAt is invalid");
   if (value.actor.avatarUrl) {

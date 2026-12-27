@@ -1,4 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
+import { createHash } from "node:crypto";
 import {
   defaultNebulaGameRuntimeState,
   normalizeNebulaGameRuntimeState,
@@ -40,6 +41,20 @@ export class SqliteNebulaGameRuntimeStore {
       // next mutation. Keep the row untouched so an operator can restore it.
       throw new NebulaGameRuntimeCorruptionError(tenant, key, error);
     }
+  }
+
+  /** Restart checkpoint: flush WAL and return a checksummed snapshot of one
+   * tenant runtime so a restart/restore can prove nothing was lost. */
+  checkpoint(tenantId: string, runtimeKey = "default") {
+    const state = this.get(tenantId, runtimeKey);
+    this.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    const body = JSON.stringify(state);
+    return { schemaVersion: 1 as const, tenantId: cleanId(tenantId,"tenantId"), runtimeKey: cleanId(runtimeKey,"runtimeKey"), checksum: createHash("sha256").update(body).digest("hex"), state };
+  }
+  restoreCheckpoint(snapshot: { tenantId: string; runtimeKey?: string; checksum: string; state: NebulaGameRuntimeStateV1 }, now = new Date()) {
+    const body = JSON.stringify(normalizeNebulaGameRuntimeState(snapshot.state));
+    if (createHash("sha256").update(body).digest("hex") !== snapshot.checksum) throw new Error("Nebula runtime checkpoint checksum mismatch; refusing restore");
+    return this.put(snapshot.tenantId, snapshot.state, snapshot.runtimeKey ?? "default", now);
   }
 
   integrityCheck(): void {

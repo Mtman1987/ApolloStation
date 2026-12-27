@@ -36,7 +36,7 @@ import { DshBotActionAdapter } from "./bot-action-adapter.js";
 import { DshSuiteActionOperations } from "./suite-action-operations.js";
 import { DshSuiteActionWorker } from "./suite-action-worker.js";
 import { DshSimulationRoomDiscordTransport } from "./simulation-room.js";
-import { DshTenantSettingsStore } from './settings.js';
+import { DshTenantSettingsStore, resolveDshEffectiveSettings } from './settings.js';
 import { dshShoutoutGroupSlug } from './shoutout-groups.js';
 import { dshSystemLiveChannelByLogin } from "./system-live-channels.js";
 import { DshRaidPileStore, DEFAULT_DSH_RAID_PILE_SETTINGS } from "./raid-pile.js";
@@ -139,7 +139,7 @@ export class ConfigDirectory implements DshLiveMemberDirectoryV1, DshDiscordBran
   async listLiveTrackedMembers(tenantId: string) { this.require(tenantId); const saved = this.settings?.read(tenantId); return (this.memberDirectory?.trackedMembers(tenantId) ?? structuredClone(this.require(tenantId).members)).map(member => ({ ...member, spotlightEligible: dshSystemLiveChannelByLogin(member.twitchLogin)?.spotlightEligible ?? member.spotlightEligible ?? true, shoutoutChannelId: saved?.groupChannels[dshShoutoutGroupSlug(member.group) || ''] || member.shoutoutChannelId })); }
   members(tenantId: string, guild?: string) { this.require(tenantId); return this.memberDirectory?.members(tenantId, guild) ?? structuredClone(this.require(tenantId).members); }
   getBranding(tenantId: string) { const saved = this.settings?.read(tenantId), base = structuredClone(this.require(tenantId).branding); return { ...base, ...(saved?.spotlightChannelId ? { spotlightChannelId: saved.spotlightChannelId } : {}), ...(saved?.embedTemplates ? { embedTemplates: saved.embedTemplates } : {}), ...(saved ? { spotlightEnabled: saved.spotlightEnabled, groupChannels: saved.groupChannels } : {}) }; }
-  getPollSettings(tenantId: string) { const saved = this.settings?.read(tenantId); return { intervalSeconds: saved?.revision ? saved.pollIntervalSeconds : this.config.pollIntervalSeconds, revision: saved?.revision ?? 0, spotlightEnabled: saved?.spotlightEnabled ?? true }; }
+  getPollSettings(tenantId: string) { const effective = resolveDshEffectiveSettings(this.config, this.settings?.read(tenantId)); return { intervalSeconds: effective.pollIntervalSeconds, revision: effective.revision, spotlightEnabled: effective.spotlightEnabled }; }
   providerUserId(tenantId: string, provider: "twitch" | "discord") { const tenant = this.require(tenantId); return provider === "twitch" ? tenant.twitchProviderUserId ?? "" : tenant.discordProviderUserId; }
   private require(tenantId: string) { const value = this.tenants.get(tenantId); if (!value) throw new Error(`DSH tenant ${tenantId} is not configured`); return value; }
 }
@@ -404,8 +404,25 @@ export class SupervisedDshLiveService {
     for (const tenant of this.options.config.tenants) {
       const period = this.period(tenant.tenantId);
       if (scheduled && this.scheduledPeriods.get(tenant.tenantId) === period) continue;
-      const directoryState = await this.memberSync.sync(tenant.tenantId);
-      const result = await this.poller.poll(tenant.tenantId, period, observedAt);
+      // Mounted-worker tenant isolation: one tenant's failure is reported
+      // for that tenant and the cycle continues with the remaining tenants
+      // instead of taking the whole worker down.
+      let directoryState: Awaited<ReturnType<typeof this.memberSync.sync>>;
+      try { directoryState = await this.memberSync.sync(tenant.tenantId); }
+      catch (error) {
+        const reason = safeReason(error instanceof Error ? error.message : String(error));
+        results.push({ tenantId: tenant.tenantId, status: "unavailable", reason });
+        await this.reportRuntime(tenant.tenantId, "degraded", reason);
+        continue;
+      }
+      let result: Awaited<ReturnType<typeof this.poller.poll>>;
+      try { result = await this.poller.poll(tenant.tenantId, period, observedAt); }
+      catch (error) {
+        const reason = safeReason(error instanceof Error ? error.message : String(error));
+        results.push({ tenantId: tenant.tenantId, status: "unavailable", reason });
+        await this.reportRuntime(tenant.tenantId, "degraded", reason);
+        continue;
+      }
       this.scheduledPeriods.set(tenant.tenantId, period);
       if (result.status === "completed") results.push({ tenantId: tenant.tenantId, status: "completed", liveCount: result.poll.liveCount, memberCount: result.poll.memberCount, delivered: result.result.delivery.delivered, failed: result.result.delivery.failed });
       else results.push({ tenantId: tenant.tenantId, status: result.status, reason: safeReason(result.reason) });

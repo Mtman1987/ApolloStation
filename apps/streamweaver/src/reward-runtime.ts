@@ -12,6 +12,7 @@ export interface StreamRewardResult {
   presentation:{title:string;text:string;mediaUrl:string};
 }
 export class StreamRewardRequestError extends Error {}
+export interface StreamRewardReconcileResult { attempted:number; completed:number; rejected:number; stillPending:number; skippedRecent:number; }
 
 /** The local receipt, first-claim lock and local wallet mutation share one transaction. */
 export class StreamWeaverRewardRuntime {
@@ -53,6 +54,41 @@ export class StreamWeaverRewardRuntime {
     }
     if(record.userId!==userId||record.rewardId!==reward.id||record.currency!==currency)throw new Error("Redemption identifier conflicts with another request");
     if(record.state!=="pending")return record;
+    return this.settlePending(tenantId,key,record,input.requestId);
+  }
+  /**
+   * Restart/provider reconciliation for pending SPMT rewards, following the
+   * donor recovery pattern: bounded attempts per pass, only receipts old
+   * enough that the original request is no longer in flight, and each item
+   * settles through the same idempotent spend key and award transaction as
+   * a same-request retry, so reconciliation can never double charge or
+   * double award. One bad receipt does not block the rest of the pass.
+   */
+  async reconcilePending(tenantId:string,options:{limit?:number;minAgeMs?:number;now?:number}={}):Promise<StreamRewardReconcileResult>{
+    const result:StreamRewardReconcileResult={attempted:0,completed:0,rejected:0,stillPending:0,skippedRecent:0};
+    if(!this.economy.listReceipts)return result;
+    const limit=Math.max(1,Math.min(100,Math.floor(options.limit??25)||25));
+    const minAgeMs=Math.max(0,options.minAgeMs??60_000),now=options.now??Date.now();
+    const pending=this.economy.listReceipts(tenantId,"redeem",500)
+      .filter(receipt=>(receipt.result as unknown as StreamRewardResult).state==="pending");
+    for(const receipt of pending){
+      if(result.attempted>=limit)break;
+      const createdAt=Date.parse(receipt.createdAt);
+      if(Number.isFinite(createdAt)&&now-createdAt<minAgeMs){result.skippedRecent++;continue;}
+      result.attempted++;
+      const record=receipt.result as unknown as StreamRewardResult;
+      const requestId=receipt.operationId.startsWith("reward:")?receipt.operationId.slice("reward:".length):receipt.operationId;
+      try{
+        const settled=await this.settlePending(tenantId,receipt.operationId,record,requestId);
+        if(settled.state==="complete")result.completed++;
+        else if(settled.state==="rejected")result.rejected++;
+        else result.stillPending++;
+      }catch{result.stillPending++;}
+    }
+    return result;
+  }
+  private async settlePending(tenantId:string,key:string,record:StreamRewardResult,requestId:string):Promise<StreamRewardResult>{
+    const userId=record.userId;
     try {
       if(record.cost)await this.client.spendXp(tenantId,userId,record.cost,"streamweaver-reward",key,{rewardId:record.rewardId,lifetimeEligible:false});
     } catch(error) {
@@ -63,7 +99,7 @@ export class StreamWeaverRewardRuntime {
           const current=this.economy.getReceipt(tenantId,key)!.result as unknown as StreamRewardResult;
           if(current.state!=="pending")return current;
           const next={...current,state:"rejected" as const,message:"Insufficient SPMT XP"};
-          if(current.claimKey)this.economy.putReceipt(tenantId,{operationId:current.claimKey,kind:"redeem-claim",result:{requestId:input.requestId,active:false},createdAt:new Date().toISOString()});
+          if(current.claimKey)this.economy.putReceipt(tenantId,{operationId:current.claimKey,kind:"redeem-claim",result:{requestId,active:false},createdAt:new Date().toISOString()});
           this.save(tenantId,key,next);return next;
         });
       }
@@ -74,7 +110,7 @@ export class StreamWeaverRewardRuntime {
       if(current.state!=="pending")return current;
       if(current.localAward)this.economy.adjustBalance(tenantId,userId,current.localAward,true);
       const next={...current,state:"complete" as const};this.save(tenantId,key,next);return next;
-    },{reason:"reward-award",operationId:input.requestId,actorId:userId});
+    },{reason:"reward-award",operationId:requestId,actorId:userId});
   }
   private save(tenant:string,key:string,result:StreamRewardResult){this.economy.putReceipt(tenant,{operationId:key,kind:"redeem",result:result as unknown as Record<string,unknown>,createdAt:new Date().toISOString()});}
 }

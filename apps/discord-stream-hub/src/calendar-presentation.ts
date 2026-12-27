@@ -25,11 +25,31 @@ export function buildDshCalendarMessage(events: readonly DshCalendarEventV1[], i
   ]}]};
 }
 
+/**
+ * Donor DiscordStreamHub generateRaidTrainShoutout, ported as functionality:
+ * an open slot gets the donor open-slot call, a scheduled Captain gets the
+ * next-stop shoutout naming them and (when known) their last game. The donor
+ * AI flow is not copied; this deterministic builder is the live fallback the
+ * donor route needed when generation failed, so the shoutout never blocks.
+ */
+export function buildDshRaidTrainShoutout(input:{username?:string;lastGame?:string}={}) {
+  const clean=(value:unknown,max:number)=>String(value??"").replace(/[\r\n`*_~|\\<>@]/g," ").replace(/\s+/g," ").trim().slice(0,max);
+  const username=clean(input.username,80);
+  if(!username)return{shoutout:"🚂 All aboard the Space Mountain Express! The current time slot is open - any brave Captain ready to join the raid train? Sign up for your adventure through the cosmos!",hasScheduledUser:false as const};
+  const lastGame=clean(input.lastGame,120);
+  const login=username.replace(/[^A-Za-z0-9_]/g,"").slice(0,40);
+  const game=lastGame?` They were last seen navigating the cosmic rails through ${lastGame}.`:"";
+  const link=login?` All passengers, prepare for departure to twitch.tv/${login}!`:" All passengers, prepare for departure!";
+  return{shoutout:`🚂 Next stop on the Space Mountain Express: Captain ${username}'s stellar station!${game}${link}`,username,hasScheduledUser:true as const};
+}
+
 export function buildDshRaidTrainMessage(events:readonly DshCalendarEventV1[],input:{date:string;guildId:string;today:string}) {
   const slots=events.filter(e=>e.type==="raid-train"&&e.dayKey===input.date).sort((a,b)=>a.eventDateTime.localeCompare(b.eventDateTime));
   const hours=new Set(slots.map(e=>Number(e.eventDateTime.slice(11,13))));
   const available=Array.from({length:24},(_,hour)=>hour).filter(hour=>!hours.has(hour));
-  return {embeds:[{title:`Raid Train · ${input.date}`,description:slots.length?slots.map(e=>`${e.eventDateTime.slice(11,16)} UTC — ${e.username.replace(/[\r\n`*_~|\\]/g," ").slice(0,80)}`).join("\n"):"No hourly reservations yet.",color:0xfb923c,fields:[{name:"Available hours (UTC)",value:available.map(hour=>String(hour).padStart(2,"0")+":00").join(", ")||"All 24 hours are claimed"}],footer:{text:`${hours.size}/24 hours claimed · Signup closes on the day`}}],allowed_mentions:{parse:[]},components:[{type:1,components:[
+  const shoutout=buildDshRaidTrainShoutout(slots[0]?{username:slots[0].username}:{}).shoutout;
+  const schedule=slots.length?slots.map(e=>`${e.eventDateTime.slice(11,16)} UTC — ${e.username.replace(/[\r\n`*_~|\\]/g," ").slice(0,80)}`).join("\n"):"No hourly reservations yet.";
+  return {embeds:[{title:`Raid Train · ${input.date}`,description:`${shoutout}\n\n${schedule}`,color:0xfb923c,fields:[{name:"Available hours (UTC)",value:available.map(hour=>String(hour).padStart(2,"0")+":00").join(", ")||"All 24 hours are claimed"}],footer:{text:`${hours.size}/24 hours claimed · Signup closes on the day`}}],allowed_mentions:{parse:[]},components:[{type:1,components:[
     {type:2,style:1,label:"Sign up",custom_id:`raid_signup_${input.date}`,disabled:input.date<=input.today||!available.length},
     {type:2,style:2,label:"View schedule",custom_id:`raid_view_${input.date}`},
     {type:2,style:4,label:"Cancel slot",custom_id:`raid_cancel_${input.date}`},
