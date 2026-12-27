@@ -84,7 +84,7 @@ test("B1: framed guests hide their own identity chrome at the shared surface roa
   assert.doesNotMatch(js, /\.owned \.hero \.mark\{display:none/);
 });
 
-test("B15 + slice 8: the grouped subnav stays a floating pill — never a bottom bar (MT one-footer ruling)", () => {
+test("Slice 12: no app-level bottom navigation — the grouped subnav pill is removed, page search stays (MT ruling)", () => {
   const manifest = productSurfaceManifest({
     appId: "streamweaver",
     sceneUrl: "/assets/product/streamweaver-background.webp",
@@ -94,17 +94,20 @@ test("B15 + slice 8: the grouped subnav stays a floating pill — never a bottom
     ],
   });
   const js = appSurfaceBrowserJs(manifest);
-  // Slice 8 (MT ruling, 2026-12-27): slice 4's shell-mode restyle turned the
-  // pill into a full-width bar pinned to the bottom of the frame — a second
-  // footer beside the shell's universal workspace bar. That restyle is
-  // removed; the only footer in any app is the universal workspace bar.
-  assert.doesNotMatch(js, /\.owned\[data-surface="shell"\] \.spmt-subnav\{left:0;right:0;bottom:0/);
+  // MT ruling (2026-12-27, slice 12): any app-level bottom navigation bar
+  // counts as a second footer beside the shell's universal workspace bar,
+  // and section navigation belongs to the shell's sidebar/dock alone. The
+  // grouped subnav pill — markup, CSS, group heading, section buttons, and
+  // the space reservation slice 4 once added for its bar form — is gone
+  // entirely, in shell mode and standalone alike.
+  assert.doesNotMatch(js, /spmt-subnav/);
+  assert.doesNotMatch(js, /Section navigation/);
   assert.doesNotMatch(js, /main\{padding-bottom:72px!important\}/);
-  // What remains is the pre-slice-4 shell-mode pill offset.
-  assert.match(js, /\.owned\[data-surface="shell"\] \.spmt-subnav\{bottom:calc\(12px \+ env\(safe-area-inset-bottom\)\)\}/);
-  // The Cmd/Ctrl-K page search the subnav carries is preserved.
-  assert.match(js, /spmt-subnav-search/);
+  // The Cmd/Ctrl-K page search the pill carried is preserved on its own
+  // road: the overlay renders only while invoked and is not nav chrome.
+  assert.match(js, /spmt-page-search/);
   assert.match(js, /event\.key\.toLowerCase\(\)==='k'/);
+  assert.match(js, /metaKey\|\|event\.ctrlKey/);
 });
 
 test("Stellar fragments: renderer apps get document scroll in the app view", async () => {
