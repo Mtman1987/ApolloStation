@@ -1,0 +1,16 @@
+typecheck output (errors and tail):
+apps/discord-stream-hub/src/card-pack-render-route.ts(78,44): error TS2379: Argument of type '{ store: SqliteDshCardPackRenderStore; media: SqliteDshMediaStore; serviceCredential: string | undefined; publicOrigin: string; kick: () => Promise<...>; }' is not assignable to parameter of type '{ store: SqliteDshCardPackRenderStore; media: SqliteDshMediaStore; serviceCredential?: string; publicOrigin: string; kick?: () => Promise<...>; }' with 'exactOptionalPropertyTypes: true'. Consider adding 'undefined' to the types of the target's properties.
+apps/discord-stream-hub/src/web-server.ts(57,81): error TS2379: Argument of type '{ databasePath: string; media: SqliteDshMediaStore; serviceCredential: string | undefined; publicOrigin: string; }' is not assignable to parameter of type '{ databasePath: string; media: SqliteDshMediaStore; serviceCredential?: string; publicOrigin: string; }' with 'exactOptionalPropertyTypes: true'. Consider adding 'undefined' to the types of the target's properties.
+--- tail ---
+
+> spmt-ecosystem-core@0.8.0 typecheck
+> tsc -b packages/contracts packages/commlink-core packages/monetization packages/execution-core packages/provider-grants-core packages/app-foundation packages/embed packages/sdk packages/runtime packages/ui packages/authority-core packages/auth-core packages/control-core packages/outbox-core packages/platform-data-core packages/platform-data-sqlite packages/account-recovery-core packages/authority-sqlite packages/recovery-core packages/platform-ops packages/api-adapter packages/cli packages/mcp apps/reference-app apps/spmt-service apps/spacemountain apps/spacemountain-web apps/commlink apps/stellar-core apps/mission-control apps/chat-gateway apps/nebula-arcade apps/discord-stream-hub apps/streamweaver apps/hearmeout apps/mountainview apps/companion --pretty false
+
+apps/discord-stream-hub/src/card-pack-render-route.ts(78,44): error TS2379: Argument of type '{ store: SqliteDshCardPackRenderStore; media: SqliteDshMediaStore; serviceCredential: string | undefined; publicOrigin: string; kick: () => Promise<...>; }' is not assignable to parameter of type '{ store: SqliteDshCardPackRenderStore; media: SqliteDshMediaStore; serviceCredential?: string; publicOrigin: string; kick?: () => Promise<...>; }' with 'exactOptionalPropertyTypes: true'. Consider adding 'undefined' to the types of the target's properties.
+  Types of property 'serviceCredential' are incompatible.
+    Type 'string | undefined' is not assignable to type 'string'.
+      Type 'undefined' is not assignable to type 'string'.
+apps/discord-stream-hub/src/web-server.ts(57,81): error TS2379: Argument of type '{ databasePath: string; media: SqliteDshMediaStore; serviceCredential: string | undefined; publicOrigin: string; }' is not assignable to parameter of type '{ databasePath: string; media: SqliteDshMediaStore; serviceCredential?: string; publicOrigin: string; }' with 'exactOptionalPropertyTypes: true'. Consider adding 'undefined' to the types of the target's properties.
+  Types of property 'serviceCredential' are incompatible.
+    Type 'string | undefined' is not assignable to type 'string'.
+      Type 'undefined' is not assignable to type 'string'.
