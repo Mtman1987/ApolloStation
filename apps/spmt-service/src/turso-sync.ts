@@ -47,9 +47,20 @@ const MIRROR_TABLES: MirrorTable[] = [
   { local:"refresh_tokens", remote:"spmt_refresh_tokens", columns:["id","token_hash","family_id","expires_at","body"], keyColumns:["id"], ddl:'CREATE TABLE IF NOT EXISTS "spmt_refresh_tokens" ("id" TEXT PRIMARY KEY, "token_hash" TEXT NOT NULL, "family_id" TEXT NOT NULL, "expires_at" TEXT NOT NULL, "body" TEXT NOT NULL)' },
   { local:"user_profiles", remote:"spmt_user_profiles", columns:["user_id","username","body"], keyColumns:["user_id"], ddl:'CREATE TABLE IF NOT EXISTS "spmt_user_profiles" ("user_id" TEXT PRIMARY KEY, "username" TEXT NOT NULL, "body" TEXT NOT NULL)' },
   { local:"user_credentials", remote:"spmt_user_credentials", columns:["user_id","salt","password_hash"], keyColumns:["user_id"], ddl:'CREATE TABLE IF NOT EXISTS "spmt_user_credentials" ("user_id" TEXT PRIMARY KEY, "salt" TEXT NOT NULL, "password_hash" TEXT NOT NULL)' },
+  // The Twitch bot connection row and the provider credential it points at
+  // were the two identity records left out of this mirror: they lived only
+  // in the ephemeral local file, so the first Node 1 redeploy after a bot
+  // authorization erased them while every mirrored record around them (the
+  // broadcaster's provider link included) was hydrated back. They ride the
+  // same road now. The credential row carries only sealed (AES-256-GCM)
+  // secrets plus its token-free projection body — the same risk class as
+  // the password hashes and session token hashes already mirrored above.
+  { local:"twitch_bot_connections", remote:"spmt_twitch_bot_connections", columns:["tenant","broadcaster","owner","channel","account","login","role","desired"], keyColumns:["tenant","broadcaster"], ddl:'CREATE TABLE IF NOT EXISTS "spmt_twitch_bot_connections" ("tenant" TEXT NOT NULL, "broadcaster" TEXT NOT NULL, "owner" TEXT NOT NULL, "channel" TEXT NOT NULL, "account" TEXT NOT NULL, "login" TEXT NOT NULL, "role" TEXT NOT NULL, "desired" INTEGER NOT NULL, PRIMARY KEY ("tenant", "broadcaster"))' },
+  { local:"provider_credentials", remote:"spmt_provider_credentials", columns:["id","tenant_id","provider","provider_user_id","state","revision","expires_at","refresh_owner","refresh_expires_at","sealed_credentials","updated_at","body"], keyColumns:["id"], ddl:'CREATE TABLE IF NOT EXISTS "spmt_provider_credentials" ("id" TEXT PRIMARY KEY, "tenant_id" TEXT NOT NULL, "provider" TEXT NOT NULL, "provider_user_id" TEXT NOT NULL, "state" TEXT NOT NULL, "revision" INTEGER NOT NULL, "expires_at" TEXT NOT NULL, "refresh_owner" TEXT, "refresh_expires_at" TEXT, "sealed_credentials" TEXT NOT NULL, "updated_at" TEXT NOT NULL, "body" TEXT NOT NULL)' },
 ];
 
 const DIRTY_TABLE = "spmt_turso_sync_dirty";
+const TRACKED_TABLE = "spmt_turso_sync_tracked";
 const ROWS_PER_STATEMENT = 100;
 const STATEMENTS_PER_PIPELINE = 20;
 // Lean cap: syncTable loads every dirty row, its local row and the remote
@@ -119,11 +130,20 @@ export function prepareTursoSyncTracking(options: { databasePath: string }): { t
       revision INTEGER NOT NULL DEFAULT 1,
       PRIMARY KEY (table_name, row_key)
     ) STRICT;`);
+    // Per-table install record: a table added to MIRROR_TABLES later (the
+    // Twitch bot connections and provider credentials are the first such
+    // additions) must pick up triggers and a first dirty-marking on an
+    // install that already tracks the older tables, not only on a fresh
+    // install — otherwise its rows would never be marked and never sync.
+    local.exec(`CREATE TABLE IF NOT EXISTS ${ident(TRACKED_TABLE)} (
+      table_name TEXT PRIMARY KEY
+    ) STRICT;`);
     const tables: string[] = [];
     for (const table of MIRROR_TABLES) {
       if (!tableExists(local, table.local)) continue;
       installTrackingTriggers(local, table);
-      if (freshInstall) {
+      const tracked = Boolean(local.prepare(`SELECT 1 FROM ${ident(TRACKED_TABLE)} WHERE table_name = ?`).get(table.remote));
+      if (freshInstall || !tracked) {
         // Rows already local at first install are mostly hydrated copies of
         // Turso rows, plus anything written before tracking existed. Mark
         // them dirty; the sync compares content remotely and clears
@@ -131,6 +151,7 @@ export function prepareTursoSyncTracking(options: { databasePath: string }): { t
         const keyExpression = "json_array(" + table.keyColumns.map((column) => `CAST(${ident(column)} AS TEXT)`).join(", ") + ")";
         local.exec(`INSERT OR IGNORE INTO ${ident(DIRTY_TABLE)}(table_name, row_key, operation, revision)
           SELECT ${literal(table.remote)}, ${keyExpression}, 'upsert', 1 FROM ${ident(table.local)};`);
+        local.prepare(`INSERT OR IGNORE INTO ${ident(TRACKED_TABLE)}(table_name) VALUES(?)`).run(table.remote);
       }
       tables.push(table.remote);
     }
@@ -299,10 +320,10 @@ export async function syncSpmtToTurso(options: { databasePath: string; fetchImpl
   const remote = new TursoHttpAdapter({ url, authToken:token, ...(options.fetchImpl ? { fetchImpl:options.fetchImpl } : {}) });
   let local: DatabaseSync | undefined;
   try {
-    const probe = new DatabaseSync(options.databasePath, { readOnly:true, timeout:5000 });
-    const trackingInstalled = tableExists(probe, DIRTY_TABLE);
-    probe.close();
-    if (!trackingInstalled) prepareTursoSyncTracking({ databasePath: options.databasePath });
+    // Idempotent and cheap; run every cycle so a table newly added to
+    // MIRROR_TABLES gets its triggers and first dirty-marking on an
+    // existing install too, not only when tracking was never installed.
+    prepareTursoSyncTracking({ databasePath: options.databasePath });
     local = new DatabaseSync(options.databasePath, { timeout:5000 });
     for (const table of MIRROR_TABLES) {
       try {

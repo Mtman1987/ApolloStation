@@ -3,6 +3,7 @@
  * Only fills missing local rows; never writes to Turso or replaces existing accounts.
  * The reverse direction (local writes reaching Turso) lives in turso-sync.ts.
  */
+import { DatabaseSync } from "node:sqlite";
 import { TursoHttpAdapter } from "@spmt/turso-http";
 
 export type TursoHydrateReport = {
@@ -168,7 +169,47 @@ async function columns(db: TursoHttpAdapter, table: string) {
   return r.rows.map(row => String(row[1] ?? ""));
 }
 
-export async function hydrateSpmtFromTurso(options: { authority: AuthorityLike; platform: PlatformLike; now?: () => string; fetchImpl?: typeof fetch; pageSize?: number }): Promise<TursoHydrateReport> {
+function toSqlValue(value: unknown): string | number | bigint | Uint8Array | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value === "string" || typeof value === "number" || typeof value === "bigint") return value;
+  if (value instanceof Uint8Array) return value;
+  return String(value);
+}
+
+// Fill-missing restore for a mirrored table whose rows have no store-level
+// put method: copy remote rows the local table does not already hold,
+// verbatim, keyed by the table's primary key (INSERT OR IGNORE). Revoked
+// and disconnected rows come back in their recorded state, exactly like the
+// store-restored tables above — a restart must never resurrect a revoked
+// credential or a disconnected bot.
+async function fillLocalTable(db: TursoHttpAdapter, local: DatabaseSync, report: TursoHydrateReport, remoteName: string, localName: string, keyColumns: string[], localDdl: string): Promise<void> {
+  if (!(await exists(db, remoteName))) return;
+  const remoteCols = await columns(db, remoteName);
+  // The fill owns the local table's existence: after a full local wipe the
+  // table's owner may not have constructed on the fresh file yet when the
+  // boot hydrate runs, and a restore that silently skips a missing table
+  // is how the bot authorization was lost. The DDL is the owner's own
+  // production CREATE statement, so the shape cannot drift from it.
+  local.exec(localDdl);
+  const localInfo = local.prepare(`PRAGMA table_info(${ident(localName)})`).all() as Array<{ name: string }>;
+  if (!localInfo.length) return;
+  const localCols = new Set(localInfo.map((row) => String(row.name)));
+  const shared = remoteCols.filter((column) => localCols.has(column));
+  if (!shared.length || !keyColumns.every((column) => shared.includes(column))) {
+    report.tables[remoteName] = { remote: 0, inserted: 0, skipped: 0, error: "expected key columns" };
+    return;
+  }
+  const result = await db.execute(`SELECT ${shared.map(ident).join(", ")} FROM ${ident(remoteName)}`, [], true);
+  const insert = local.prepare(`INSERT OR IGNORE INTO ${ident(localName)} (${shared.map(ident).join(", ")}) VALUES (${shared.map(() => "?").join(", ")})`);
+  let inserted = 0, skipped = 0;
+  for (const row of result.rows) {
+    const change = insert.run(...shared.map((_, index) => toSqlValue(row[index])));
+    if (Number(change.changes) > 0) inserted++; else skipped++;
+  }
+  report.tables[remoteName] = { remote: result.rows.length, inserted, skipped };
+}
+
+export async function hydrateSpmtFromTurso(options: { authority: AuthorityLike; platform: PlatformLike; databasePath?: string; now?: () => string; fetchImpl?: typeof fetch; pageSize?: number }): Promise<TursoHydrateReport> {
   const started = Date.now();
   const report: TursoHydrateReport = { enabled: false, tables: {}, durationMs: 0 };
   const url = dbUrl(), token = authToken();
@@ -472,6 +513,22 @@ export async function hydrateSpmtFromTurso(options: { authority: AuthorityLike; 
     }
     report.tables[table] = { remote: result.rows.length, inserted, skipped };
     break;
+  }
+
+  // The Twitch bot connections and the provider credentials they point at
+  // restore by direct fill: neither table has a store-level put method.
+  // Without this, the boot hydrate brought back the broadcaster's provider
+  // link but never the bot connection the link exists to authorize, so the
+  // first redeploy after a bot authorization silently un-authorized the
+  // bot while the rest of the owner's identity state survived around it.
+  if (options.databasePath) {
+    const local = new DatabaseSync(options.databasePath, { timeout: 5000 });
+    try {
+      await fillLocalTable(db, local, report, "spmt_twitch_bot_connections", "twitch_bot_connections", ["tenant", "broadcaster"], "CREATE TABLE IF NOT EXISTS twitch_bot_connections(tenant TEXT NOT NULL,broadcaster TEXT NOT NULL,owner TEXT NOT NULL,channel TEXT NOT NULL,account TEXT NOT NULL,login TEXT NOT NULL,role TEXT NOT NULL,desired INTEGER NOT NULL,PRIMARY KEY(tenant,broadcaster))");
+      await fillLocalTable(db, local, report, "spmt_provider_credentials", "provider_credentials", ["id"], "CREATE TABLE IF NOT EXISTS provider_credentials(id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, provider TEXT NOT NULL, provider_user_id TEXT NOT NULL, state TEXT NOT NULL, revision INTEGER NOT NULL, expires_at TEXT NOT NULL, refresh_owner TEXT, refresh_expires_at TEXT, sealed_credentials TEXT NOT NULL, updated_at TEXT NOT NULL, body TEXT NOT NULL, UNIQUE(tenant_id,provider,provider_user_id)) STRICT");
+    } finally {
+      local.close();
+    }
   }
 
   // Seed-era exports kept profile fields inside the users body and never
