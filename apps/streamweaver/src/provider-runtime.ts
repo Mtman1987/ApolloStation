@@ -35,6 +35,7 @@ import { DefaultStreamWeaverDonorCommandServices } from "./donor-command-service
 import { StreamWeaverDonorCommandConsumer } from "./donor-command-runtime.js";
 import { SqliteStreamWeaverEconomyStore } from "./economy.js";
 import { StreamWeaverPersonaSettingsStore } from "./persona-settings.js";
+import { ensureStreamWeaverPermanentSeed } from "./mt-permanent-seed.js";
 import { StreamWeaverSpmtIdentityResolver } from "./provider-identity-resolver.js";
 import { SqliteStreamWeaverBotRelayStore, StreamWeaverBotRelayConsumer } from "./bot-relay.js";
 import { StreamWeaverBotActionConsumer, type StreamWeaverBotActionExecutorV1 } from "./bot-action-runtime.js";
@@ -126,6 +127,17 @@ export class StreamWeaverProviderRuntime {
     const egress: StreamWeaverChatEgressV1 = options.egress;
     this.relayStore = new SqliteStreamWeaverBotRelayStore(options.databasePath, options.now);
     this.flows = new StreamWeaverFlowPackageStore(options.databasePath, options.now);
+    // MT's permanent test seed (MT 2026-12-27): his Athena persona and
+    // the !hello test command are re-seeded from code whenever absent,
+    // so they survive a wiped StreamWeaver database. Seeding never
+    // overwrites his saved edits, is scoped to his tenant only, and a
+    // seed failure must never take the runtime down (degrade-don't-die).
+    try {
+      const seed = ensureStreamWeaverPermanentSeed(this.settings, this.flows);
+      if (seed.persona === "imported" || seed.flow !== "already-installed") console.info(`[streamweaver] permanent MT test seed ready for tenant ${seed.tenantId}: persona=${seed.persona}, flow=${seed.flow}`);
+    } catch (error) {
+      console.warn("[streamweaver] permanent MT test seed failed; continuing without it:", error instanceof Error ? error.message : "unknown error");
+    }
     this.runtimeSettings = new StreamWeaverRuntimeSettingsStore(options.databasePath);
     this.research=new StreamWeaverResearchConversation(options.databasePath,tenantId=>this.runtimeSettings.research(tenantId),options.nowMs);
     const bicStoreMode=options.simulation===true?"sqlite":process.env.STREAMWEAVER_BIC_STORE??"sqlite";

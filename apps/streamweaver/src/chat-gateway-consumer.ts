@@ -230,11 +230,15 @@ export function planStreamWeaverPersonaRoute(delivery: NormalizedChatDeliveryV1,
   assertConfig(config);
   const message = delivery.message;
   if (message.actor.isBot) return { kind: "ignored", reason: "bot" };
-  // Trigger rules (MT 2026-12-22, corrected same day). aliases[0] is
-  // the bot NAME; the rest are extra aliases, capped at 3, owner/admin
-  // only outside the home stream. Home stream / home server / DM: the
-  // name triggers anywhere — beginning, middle, or end ("isn't that
-  // right Athena?"). Cross-stream Twitch is the strict one: casual
+  // Trigger rules (MT 2026-12-22, corrected same day; donor pattern
+  // reaffirmed by MT 2026-12-27). aliases[0] is the bot NAME; the rest
+  // are extra aliases, capped at 3, owner/admin only outside the home
+  // stream. Home stream / home server / DM use MT's donor pattern
+  // "(?i).*@?athena.*" (with the configured name in place of "athena"):
+  // case-insensitive, an optional @, and the name anywhere in the
+  // message with NO word boundaries — beginning, middle, end, or
+  // inside surrounding characters ("isn't that right Athena?").
+  // Cross-stream Twitch is the strict one: casual
   // name/alias NEVER summons — only the full @botaccount mention or a
   // reply to the bot, and only from the bot owner or that stream's
   // streamer; inside the 10-minute summon window the name must be up
@@ -306,7 +310,10 @@ function channelCommand(text: string, names: string[], verbs: string[], replyToB
 }
 function mentioned(text: string, aliases: string[]): boolean { return aliases.some((alias) => new RegExp("(^|\\s)@" + escapeRegex(alias) + "(?:\\b|$)", "i").test(text)); }
 function addressed(text: string, aliases: string[], anywhere = true): boolean { return aliases.some((alias) => anywhere
-  ? new RegExp("(^|[^a-z0-9_])(?:@|!|hey\\s+)?" + escapeRegex(alias) + "(?:[^a-z0-9_]|$)", "i").test(text)
+  // MT's donor trigger, verbatim in shape: "(?i).*@?<name>.*" — the
+  // name as a plain substring, case-insensitive, optional @, no word
+  // boundaries, so natural chat phrasing always reaches the bot.
+  ? new RegExp(".*@?" + escapeRegex(alias) + ".*", "i").test(text)
   : new RegExp("^(?:hey\\s+|yo\\s+|hi\\s+|hello\\s+)?[!@]?" + escapeRegex(alias) + "(?:[^a-z0-9_]|$)", "i").test(text.trim())); }
 function stripAddress(text: string, aliases: string[]): string { let value = text.trim(); for (const alias of aliases) value = value.replace(new RegExp("^(?:hey\\s+)?[!@]?" + escapeRegex(alias) + "[,!:;\\s-]*", "i"), ""); return value.trim() || text.trim(); }
 function escapeRegex(value: string): string { return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }

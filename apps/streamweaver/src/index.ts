@@ -37,6 +37,7 @@ export * from "./username-matcher.js";
 export * from "./overlay-runtime.js";
 export * from "./pokemon-runtime.js";
 export * from "./persona-settings.js";
+export * from "./mt-permanent-seed.js";
 export * from "./sister-personas.js";
 export * from "./provider-runtime.js";
 export * from "./bot-relay.js";
