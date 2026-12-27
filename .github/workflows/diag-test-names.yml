@@ -29,7 +29,7 @@ jobs:
         run: |
           set +e
           npm run build 2>&1 | tee /tmp/build-output.txt
-          echo "BUILD_EXIT=${{PIPESTATUS[0]}}" | tee /tmp/build-exit.txt
+          echo "BUILD_EXIT=${PIPESTATUS[0]}" | tee /tmp/build-exit.txt
           node --import ./scripts/offline-network-guard.mjs --test tests/guest-chrome-surface.test.mjs tests/app-surface-ui-contract.test.mjs tests/spacemountain-bounded-app-pages.test.mjs tests/bounded-app-product-ui.test.mjs tests/spacemountain-shell-ui.test.mjs tests/spacemountain-shell-geometry-dock.test.mjs tests/spacemountain-shell-header.test.mjs tests/spacemountain-shell-footer-popout.test.mjs tests/spacemountain-home-fit.test.mjs tests/spacemountain-home-geometry.test.mjs tests/product-ui-parity.test.mjs tests/ecosystem-shell-enhancements.test.mjs tests/lounge-decoupling.test.mjs tests/hearmeout-room-console.test.mjs tests/hearmeout-room-navigation.test.mjs tests/hearmeout-ui-api-contracts.test.mjs tests/hearmeout-party-lobby.test.mjs tests/hearmeout-surface-bot-card.test.mjs 2>&1 | tee /tmp/suite-output.txt
           true
       - name: Extract scoped results
