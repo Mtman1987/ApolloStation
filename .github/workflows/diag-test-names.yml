@@ -1,0 +1,52 @@
+name: Diag test names (throwaway)
+
+on:
+  push:
+    branches:
+      - "diag/**"
+    paths-ignore:
+      - "diag-results/**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  names:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Build then probe dist markers
+        run: |
+          set +e
+          npm run build > /tmp/build-output.txt 2>&1
+          echo "BUILD_EXIT=${PIPESTATUS[0]}"
+          mkdir -p diag-results
+          {
+            echo "probe of built dist for slice 6 markers"
+            for f in apps/spacemountain/dist/shell-ui-base.js apps/spacemountain/dist/product-shell-css.js apps/spacemountain/dist/themed-surface-css.js apps/spacemountain/dist/shell-ui.js; do
+              echo "== $f"
+              for pat in 'theme-depth-3' 'spmt-surface-depth-3' 'spmt-surface-depth-4' 'prefers-reduced-motion' 'prefers-contrast:more' 'background:var(--panel)' 'spmt-radius-md'; do
+                printf '%s: ' "$pat"; grep -c -F "$pat" "$f" || true
+              done
+            done
+            echo "== what shell-ui.js exports re SPACE_MOUNTAIN_CSS"
+            grep -o 'SPACE_MOUNTAIN_CSS' apps/spacemountain/dist/shell-ui.js | head -1
+            node -e "import('./apps/spacemountain/dist/shell-ui.js').then(m=>{const c=m.SPACE_MOUNTAIN_CSS||'';console.log('len',c.length);console.log('has theme-depth-3 bg', c.includes('background:var(--theme-depth-3)'));console.log('has reduced-motion', c.includes('prefers-reduced-motion'))})"
+            node -e "import('./apps/spacemountain/dist/themed-surface-css.js').then(m=>{const c=m.THEMED_SURFACE_CSS||'';console.log('themed len',c.length);console.log('has reduced-motion', c.includes('prefers-reduced-motion'));console.log('has contrast', c.includes('prefers-contrast:more'))})"
+            node -e "import('./apps/spacemountain/dist/product-shell-css.js').then(m=>{const c=m.POLISHED_SPACE_MOUNTAIN_CSS||'';console.log('polished len',c.length);console.log('has depth-3 bg', c.includes('background:var(--spmt-surface-depth-3)'));console.log('has depth-4 bg', c.includes('background:var(--spmt-surface-depth-4)'));console.log('has panel bg', c.includes('background:var(--panel)'))})"
+          } > diag-results/names.md
+          cat diag-results/names.md
+      - name: Commit results
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add diag-results/names.md
+          git commit -m "diag: probe"
+          git push origin HEAD
