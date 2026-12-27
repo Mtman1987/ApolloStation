@@ -4,7 +4,7 @@ import { TwitchHandlers } from "../apps/streamweaver/dist/automation/subactions/
 
 // No Apollo host ever injects a Twitch service (setTwitchService has no
 // caller). Send message, timeout/ban/unban, set title/game, shoutout,
-// channel-point reward update/pause, run commercial, and user groups have real host roads
+// channel-point reward update/pause, run commercial, create marker, and user groups have real host roads
 // (SPMT provider grants); these handlers do not, so they must fail plainly
 // instead of reporting success for a raid or poll that never happened, and
 // get-user-info must not invent empty variables.
@@ -16,7 +16,7 @@ test("unbound Twitch handlers fail plainly, never fake success", async () => {
     [TwitchHandlers.handleTwitchSlowMode({ enabled: true, duration: 30 }, ctx), /Twitch slow mode is not connected/],
     [TwitchHandlers.handleTwitchSetTitle({ title: "Live" }, ctx), /title change was rejected or Twitch channel access is not connected/],
     [TwitchHandlers.handleTwitchSetGame({ game: "Chess" }, ctx), /game change was rejected or Twitch channel access is not connected/],
-    [TwitchHandlers.handleTwitchCreateMarker({ description: "clip" }, ctx), /Twitch create marker is not connected/],
+    [TwitchHandlers.handleTwitchCreateMarker({ description: "clip" }, ctx), /marker was rejected or Twitch channel access is not connected/],
     [TwitchHandlers.handleTwitchRunCommercial({ duration: 30 }, ctx), /commercial was rejected or Twitch ads access is not connected/],
     [TwitchHandlers.handleTwitchGetUserInfo({ userName: "someone" }, ctx), /Twitch get user info is not connected/],
     [TwitchHandlers.handleTwitchSendShoutout({ userName: "someone" }, ctx), /shoutout was rejected or Twitch shoutout access is not connected/],

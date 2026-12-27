@@ -417,6 +417,22 @@ export class StreamWeaverProviderRuntime {
         return response.ok;
       } catch { return false; }
     } : undefined;
+    const twitchMarker = grants ? async (request: import("./automation/automation-host.js").AutomationTwitchMarkerRequest): Promise<boolean> => {
+      // Helix caps the optional description at 140 characters; anything
+      // longer (or carrying control characters) fails plainly instead of
+      // sending a request Twitch would reject or silently truncate.
+      const description = request.description.trim();
+      if (description.length > 140 || /[\r\n\0]/.test(description)) return false;
+      // channel:manage already carries channel:manage:broadcast, one of
+      // the two scopes Helix accepts for creating a stream marker.
+      const grant = await grants.getGrant({ tenantId: request.tenantId, capability: "channel:manage" });
+      if (grant.status !== "ready") return false;
+      const fetchImpl = options.providerFetch ?? fetch;
+      try {
+        const response = await fetchImpl("https://api.twitch.tv/helix/streams/markers", { method: "POST", headers: { "client-id": grant.clientId, authorization: `Bearer ${grant.accessToken}`, accept: "application/json", "content-type": "application/json" }, body: JSON.stringify({ user_id: grant.broadcasterId, ...(description ? { description } : {}) }), signal: AbortSignal.timeout(15_000) });
+        return response.ok;
+      } catch { return false; }
+    } : undefined;
     this.automation = new StreamWeaverAutomationConsumer({
       databasePath: options.databasePath,
       economy: this.economy,
@@ -428,6 +444,7 @@ export class StreamWeaverProviderRuntime {
       ...(twitchShoutout ? { twitchShoutout } : {}),
       ...(twitchReward ? { twitchReward } : {}),
       ...(twitchCommercial ? { twitchCommercial } : {}),
+      ...(twitchMarker ? { twitchMarker } : {}),
       botName: (tenantId) => this.settings.get(tenantId)?.displayName,
       // %broadcastUser% is the tenant's own Twitch channel login (the
       // desired Twitch connection's channelId), never a hardcoded name.
