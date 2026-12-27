@@ -6,12 +6,21 @@ export interface AppSurfacePageV1 {
   home?: boolean;
   /** Optional navigation group heading; pages sharing a group render together. */
   group?: string;
+  /** Descriptor section ids stacked as scrolling sections inside this page
+   * when the page is a condensed page (several former pages presented as one
+   * scrolling page, UI audit slice 16). Absent for ordinary one-section
+   * pages. Guests resolve a listed section id to this page and scroll to
+   * the section, so old per-section addresses keep landing. */
+  sections?: string[];
 }
 
 export interface AppSurfaceShortcutV1 {
   id: string;
   label: string;
   pageId: string;
+  /** Optional section inside the target page to scroll to when the target
+   * is a condensed page (one of the page's `sections`). */
+  sectionId?: string;
 }
 
 export interface AppSurfaceManifestV1 {
@@ -40,6 +49,7 @@ export function assertAppSurfaceManifestV1(value: unknown): AppSurfaceManifestV1
   const imagePosition = scene.imagePosition === undefined ? undefined : text(scene.imagePosition, "scene.imagePosition", 120);
   if (!Array.isArray(item.pages) || item.pages.length === 0 || item.pages.length > 40) throw new Error("App surface pages are invalid");
   const seen = new Set<string>();
+  const pageSections = new Map<string, string[]>();
   const pages = item.pages.map((value) => {
     const page = object(value, "page");
     const id = text(page.id, "page.id", 100);
@@ -50,7 +60,19 @@ export function assertAppSurfaceManifestV1(value: unknown): AppSurfaceManifestV1
     const glyph = page.glyph === undefined ? undefined : text(page.glyph, "page.glyph", 16);
     const home = page.home === true ? true : undefined;
     const group = page.group === undefined ? undefined : text(page.group, "page.group", 40);
-    return { id, label, ...(description ? { description } : {}), ...(glyph ? { glyph } : {}), ...(home ? { home } : {}), ...(group ? { group } : {}) };
+    let sections: string[] | undefined;
+    if (page.sections !== undefined) {
+      if (!Array.isArray(page.sections) || page.sections.length === 0 || page.sections.length > 20) throw new Error("App surface page sections are invalid");
+      const memberSeen = new Set<string>();
+      sections = page.sections.map((entry) => {
+        const sectionId = text(entry, "page.sections entry", 100);
+        if (!/^[A-Za-z0-9._:-]+$/.test(sectionId) || memberSeen.has(sectionId)) throw new Error("App surface page section id is invalid or duplicated");
+        memberSeen.add(sectionId);
+        return sectionId;
+      });
+      pageSections.set(id, sections);
+    }
+    return { id, label, ...(description ? { description } : {}), ...(glyph ? { glyph } : {}), ...(home ? { home } : {}), ...(group ? { group } : {}), ...(sections ? { sections } : {}) };
   });
   const homePages = pages.filter((page) => page.home);
   if (homePages.length !== 1) throw new Error("App surface manifest must declare exactly one home page");
@@ -63,7 +85,12 @@ export function assertAppSurfaceManifestV1(value: unknown): AppSurfaceManifestV1
       const label = text(shortcut.label, "shortcut.label", 80);
       const pageId = text(shortcut.pageId, "shortcut.pageId", 100);
       if (!seen.has(pageId)) throw new Error("App surface shortcut references an unknown page");
-      return { id, label, pageId };
+      let sectionId: string | undefined;
+      if (shortcut.sectionId !== undefined) {
+        sectionId = text(shortcut.sectionId, "shortcut.sectionId", 100);
+        if (!/^[A-Za-z0-9._:-]+$/.test(sectionId) || !(pageSections.get(pageId) ?? []).includes(sectionId)) throw new Error("App surface shortcut section is not a section of its page");
+      }
+      return { id, label, pageId, ...(sectionId ? { sectionId } : {}) };
     });
   }
   return {
