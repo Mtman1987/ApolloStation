@@ -20,7 +20,7 @@ scaling:
 
 # One lightweight dispatcher services the Turso-backed queue. Do not create one
 # Hostless cron job per task; task schedules and continuation state live in Turso.
- # RETIRED: keep the dispatcher paused until a separately reviewed activation.
+# RETIRED: keep the dispatcher paused until a separately reviewed activation.
 cron_jobs:
   - name: apollo-bulletin-resumer
     command: "node tools/apollo-bulletin/cron-tick.mjs"
