@@ -1,6 +1,7 @@
 import {DatabaseSync} from 'node:sqlite';
 import {spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
+import {planVoiceRoomSurface} from './voice-translate-tts.js';
 
 export type PersonaRoomScope={tenantId:string;roomId:string};
 export type RoomSpeechPersona={personaId:string;displayName:string;targetTenantId?:string;voice?:string;wakeNames?:string[];avatarUrl?:string;idleAvatarUrl?:string;talkingAvatarUrl?:string};
@@ -67,7 +68,10 @@ export class HearMeOutRoomPersonaSpeech {
   const clip=this.current(scope),now=this.now();
   return {serverTime:now,personas:this.options.personas(scope).map(persona=>({...persona,livekitIdentity:'persona:'+personaWorkerId(persona.personaId),transportHealthy:this.healthy.has(key(scope,persona.personaId))&&this.options.bridgeEnabled(scope)})),
    playback:clip?{id:clip.id,personaId:clip.persona,identity:'persona:'+personaWorkerId(clip.persona),route:clip.route,startedAt:clip.started,duration:clip.duration,audioUrl:'/api/hearmeout/rooms/'+encodeURIComponent(scope.roomId)+'/personas/audio/'+clip.id}:null,
-   notice:this.errors.get(key(scope))||''};
+   notice:this.errors.get(key(scope))||'',voice:{translateTts:true,wakeTrigger:true,fullscreen:true,wakeNames:this.options.personas(scope).flatMap(p=>[p.displayName,...(p.wakeNames??[])])}};
+ }
+ voicePlan(scope:PersonaRoomScope,text:string,opts:{sourceLanguage?:string;targetLanguage?:string;translatedText?:string;ttsEnabled?:boolean;isFullscreen?:boolean;isExpanded?:boolean;requestFullscreenSupported?:boolean;webkitEnterFullscreenSupported?:boolean}={}){
+  return planVoiceRoomSurface({text,...opts,ttsEnabled:opts.ttsEnabled??true,wakeNames:this.options.personas(scope).flatMap(p=>[p.displayName,...(p.wakeNames??[])]),isFullscreen:Boolean(opts.isFullscreen),isExpanded:Boolean(opts.isExpanded),requestFullscreenSupported:Boolean(opts.requestFullscreenSupported)});
  }
  audio(scope:PersonaRoomScope,id:string){
   const clip=this.db.prepare('SELECT * FROM hmo_persona_audio WHERE id=? AND tenant=? AND room=?').get(id,scope.tenantId,scope.roomId) as Clip|undefined;
