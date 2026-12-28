@@ -5,13 +5,14 @@
 import { SubAction } from '../types.js';
 import { ExecutionContext } from '../SubActionExecutor.js';
 import { SubActionHandlerResult } from './SubActionHandlers.js';
-import { addDiscordReaction, addDiscordRole, createDiscordChannel, deleteDiscordChannel, removeDiscordRole, sendDiscordDM, sendDiscordMessage, deleteYouTubeMessage, sendYouTubeMessage, timeoutYouTubeUser, banYouTubeUser, modYouTubeUser } from '../automation-host.js';
+import { addDiscordReaction, addDiscordRole, createDiscordChannel, deleteDiscordChannel, removeDiscordRole, sendDiscordDM, sendDiscordMessage, deleteYouTubeMessage, sendYouTubeMessage, timeoutYouTubeUser, banYouTubeUser, modYouTubeUser, unmodYouTubeUser } from '../automation-host.js';
 
 
 // The platform service setters below are never called by the Apollo host
 // (only Discord send-message, send-DM, add/remove role,
 // create/delete channel, and add reaction, plus YouTube send,
-// delete chat message, timeout user, ban user, and mod user, have real host
+// delete chat message, timeout user, ban user, mod user, and unmod user,
+// have real host
 // roads, bound in provider-runtime to the tenant's SPMT provider
 // grants),
 // so these handlers used to log and report success for actions that never
@@ -379,19 +380,19 @@ export class YouTubeHandlers {
   }
 
   static async handleYouTubeUnmodUser(subAction: SubAction, context: ExecutionContext): Promise<SubActionHandlerResult> {
-    const userId = replaceVariables(subAction.userId || '', context);
+    const userId = replaceVariables(subAction.userId || context.args?.userId || '', context);
     
     try {
       console.log(`[YouTube] Unmod user: ${userId}`);
       
-      if (!this.youtubeService?.unmodUser) {
-      
-        return notConnected('YouTube', 'unmod user');
-      
+      if (!userId) {
+        return { success: false, error: 'YouTube userId is required for unmod user.' };
       }
-      
-      if (this.youtubeService) {
+
+      if (this.youtubeService?.unmodUser) {
         await this.youtubeService.unmodUser(userId);
+      } else {
+        await unmodYouTubeUser(userId, context.tenantId);
       }
       
       return { success: true };
