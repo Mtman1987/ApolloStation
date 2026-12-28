@@ -8,6 +8,11 @@ export interface CompanionLocalAdapterV1 { execute(command: DeviceRelayCommandV1
 const ACTION_CAPABILITY: Record<string, DeviceCommandCapabilityV1> = {
   "obs.scene.set": "obs.scene",
   "obs.source.visibility.set": "obs.scene",
+  "obs.scene.get": "obs.scene",
+  "obs.source.text.set": "obs.scene",
+  "obs.browser.url.set": "obs.scene",
+  "obs.record.start": "obs.stream",
+  "obs.record.stop": "obs.stream",
   "obs.stream.start": "obs.stream",
   "obs.stream.stop": "obs.stream",
   "overlay.window.open": "overlay.window",
@@ -91,7 +96,7 @@ export class SqliteCompanionDeviceRelay {
 }
 
 function validatePayload(command: DeviceRelayCommandV1): void {
-  if(command.action==="obs.source.visibility.set")assertDeviceAutomationPayload(command.action,command.payload);
+  if(command.action.startsWith("obs."))assertDeviceAutomationPayload(command.action,command.payload);
   if (command.action === "media.volume.set") {
     const volume = Number(command.payload.volume);
     if (!Number.isFinite(volume) || volume < 0 || volume > 1) throw new Error("Companion volume must be from 0 through 1");
