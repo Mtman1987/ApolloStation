@@ -34,13 +34,32 @@ async function invoke(roomId,personaId,transcript,key=crypto.randomUUID(),{speak
 function showReply(status,result,name,prefix=''){
  if(result.reply)status.textContent=prefix+name+': '+result.reply+(result.error?' · '+result.error:'');
 }
-function playReply(result,onDone,status){
+function stripWakeName(text,name){
+ const detail={text,wakeNames:[name]};
+ window.dispatchEvent(new CustomEvent('hmo:voice-trigger-check',{detail}));
+ return detail.triggered&&detail.prompt?detail.prompt:text;
+}
+function speakReplyLocally(result,ttsEnabled){
+ // Shared/server room audio wins; browser translate/TTS is only the
+ // fallback for a text-only reply, and only when synthesis is enabled.
+ if(!ttsEnabled||!result.reply||result.audioUrl||result.sharedRoomAudio||result.personaSpeech?.attempted)return;
+ window.dispatchEvent(new CustomEvent('hmo:voice-surface',{detail:{
+  text:result.reply,
+  translatedText:result.translatedReply||result.translatedText||undefined,
+  sourceLanguage:result.sourceLanguage||result.language||undefined,
+  targetLanguage:result.targetLanguage||(navigator.language||'en').split('-')[0],
+  ttsEnabled:true,
+ }}));
+}
+function playReply(result,onDone,status,ttsEnabled=true){
+ speakReplyLocally(result,ttsEnabled);
  if(onDone)Promise.resolve().then(()=>onDone(result)).catch(()=>{status.textContent+=' · Audio could not play. Your text reply is above.'});
 }
 function attachSend(button,input,status,{roomId,personaId,displayName,speech,onDone}){
  let previousMessage,key;
  button.addEventListener('click',async()=>{
-  const message=input.value.trim();if(!message||button.disabled)return;
+  const rawMessage=input.value.trim();if(!rawMessage||button.disabled)return;
+  const message=stripWakeName(rawMessage,displayName);
   if(previousMessage!==message){previousMessage=message;key=crypto.randomUUID()}
   button.disabled=true;button.textContent='Sending…';status.textContent='Sending to '+displayName+'…';
   try{
@@ -49,8 +68,8 @@ function attachSend(button,input,status,{roomId,personaId,displayName,speech,onD
    }});
    showReply(status,result,displayName);
    if(!result.reply)status.textContent=displayName+' accepted the request.';
-   if(input.value.trim()===message)input.value='';previousMessage=undefined;key=undefined;
-   playReply(result,onDone,status);
+   if(input.value.trim()===rawMessage)input.value='';previousMessage=undefined;key=undefined;
+   playReply(result,onDone,status,speech?.synthesis!==false);
   }catch(error){status.textContent=error instanceof Error?error.message:String(error)}
   finally{button.disabled=false;button.textContent='Send'}
  });
@@ -65,8 +84,8 @@ function attach(button,status,{roomId,tenantId,personaId,displayName,speech,onDo
    if(!transcript.trim())throw new Error('I did not hear any words. Please try again.');
    const prefix='You said: '+transcript+' · ';
    status.textContent=prefix+'Sending to '+displayName+'…';
-   const result=await invoke(roomId,personaId,transcript,crypto.randomUUID(),{speak:speech?.synthesis!==false,onProgress:value=>showReply(status,value,displayName,prefix)});
-   showReply(status,result,displayName,prefix);playReply(result,onDone,status);
+   const result=await invoke(roomId,personaId,stripWakeName(transcript,displayName),crypto.randomUUID(),{speak:speech?.synthesis!==false,onProgress:value=>showReply(status,value,displayName,prefix)});
+   showReply(status,result,displayName,prefix);playReply(result,onDone,status,speech?.synthesis!==false);
   }catch(error){status.textContent=error instanceof Error?error.message:String(error)}finally{cleanup()}
  };
  const Recognition=window.SpeechRecognition||window.webkitSpeechRecognition;

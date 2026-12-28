@@ -1,6 +1,7 @@
+import {HearMeOutVoiceBrowser} from './voice-browser.js';
 type Persona={personaId:string;displayName:string;livekitIdentity:string;avatarUrl?:string;idleAvatarUrl?:string;talkingAvatarUrl?:string};
 type Playback={id:string;personaId:string;identity:string;route:string;startedAt:number;duration:number;audioUrl:string};
-type State={serverTime:number;personas:Persona[];playback:Playback|null;notice?:string};
+type State={serverTime:number;personas:Persona[];playback:Playback|null;notice?:string;voice?:{translateTts?:boolean;wakeTrigger?:boolean;fullscreen?:boolean;wakeNames?:string[]}};
 export type RoomRemoteParticipant={identity:string;name:string;metadata?:string|undefined;isSpeaking?:boolean};
 const photo=(value:unknown)=>{try{const url=new URL(String(value));return url.protocol==='https:'&&!url.username&&!url.password?url.href:''}catch{return ''}};
 
@@ -10,7 +11,9 @@ export class HearMeOutRoomPersonaPlayer {
  private roomId='';private generation=0;private timer:ReturnType<typeof setInterval>|undefined;private startTimer:ReturnType<typeof setTimeout>|undefined;
  private audio:HTMLAudioElement|null=null;private clip:Playback|null=null;private state:State|null=null;private offset=0;private busy=false;private blocked=false;private output='';
  private remote:RoomRemoteParticipant[]=[];private speaking=new Set<string>();
+ private readonly voice=new HearMeOutVoiceBrowser({wakeNames:()=>this.state?.voice?.wakeNames??(this.state?.personas??[]).map(p=>p.displayName),enabled:()=>Boolean(this.roomId)});
  constructor(private options:{canHearNative(identity:string):boolean;volume(identity:string):number}){
+  this.voice.attach();
   window.addEventListener('hmo:participant-speaking',event=>{const detail=(event as CustomEvent).detail;if(!detail?.identity)return;detail.speaking?this.speaking.add(detail.identity):this.speaking.delete(detail.identity);this.paintSpeaking()});
  }
  start(roomId:string){if(this.roomId===roomId){this.render();return}this.close();this.roomId=roomId;void this.refresh();this.timer=setInterval(()=>void this.refresh(),750)}
@@ -51,6 +54,7 @@ export class HearMeOutRoomPersonaPlayer {
  private clearAudio(){clearTimeout(this.startTimer);this.startTimer=undefined;const audio=this.audio,clip=this.clip;this.audio=null;this.clip=null;this.blocked=false;if(audio){audio.pause();audio.removeAttribute('src');audio.load()}if(clip)this.emit(clip.identity,false)}
  private render(){
   const root=document.querySelector<HTMLElement>('.hmo-console');if(!root||root.dataset.roomId!==this.roomId)return;
+  if(this.state?.voice){root.dataset.hmoVoiceTranslateTts=String(Boolean(this.state.voice.translateTts));root.dataset.hmoVoiceWakeTrigger=String(Boolean(this.state.voice.wakeTrigger));root.dataset.hmoVoiceFullscreen=String(Boolean(this.state.voice.fullscreen))}
   const list=root.querySelector('.hmo-person-list');if(!list)return;
   let host=list.querySelector<HTMLElement>('[data-hmo-remote-roster]');if(!host){host=document.createElement('div');host.dataset.hmoRemoteRoster='1';list.append(host)}
   const cards=new Map<string,{name:string;avatar:string;idle:string;talking:string;kind:string;members?:Array<{name:string;avatar:string;speaking:boolean}>;remaining?:number}>();

@@ -42,3 +42,4 @@ export function hearMeOutCatalogRegistration(launchUrl:string):AppCatalogRegistr
 export * from "./discord-http.js";
 
 export * from './prepared-media.js';
+export * from "./voice-translate-tts.js";
