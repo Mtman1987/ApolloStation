@@ -5,12 +5,13 @@
 import { SubAction } from '../types.js';
 import { ExecutionContext } from '../SubActionExecutor.js';
 import { SubActionHandlerResult } from './SubActionHandlers.js';
-import { sendDiscordMessage } from '../automation-host.js';
+import { sendDiscordDM, sendDiscordMessage } from '../automation-host.js';
 
 
 // The platform service setters below are never called by the Apollo host
-// (only Discord send-message has a real host road, via sendDiscordMessage
-// bound in provider-runtime to the tenant's SPMT Discord grant),
+// (only Discord send-message and send-DM have real host roads, via
+// sendDiscordMessage/sendDiscordDM bound in provider-runtime to the
+// tenant's SPMT Discord grant),
 // so these handlers used to log and report success for actions that never
 // happened -- a ban, role change, or DM the streamer believed went through.
 // Fail plainly instead until a real service is bound.
@@ -67,14 +68,14 @@ export class DiscordHandlers {
     try {
       console.log(`[Discord] Send DM to user ${userId}: ${message}`);
       
-      if (!this.discordService?.sendDirectMessage) {
-      
-        return notConnected('Discord', 'send DM');
-      
+      if (!userId) {
+        return { success: false, error: 'Discord userId is required for send DM.' };
       }
-      
-      if (this.discordService) {
+
+      if (this.discordService?.sendDirectMessage) {
         await this.discordService.sendDirectMessage(userId, message);
+      } else {
+        await sendDiscordDM(userId, message, context.tenantId);
       }
       
       return { success: true };

@@ -74,6 +74,7 @@ export interface StreamWeaverAutomationConsumerOptions {
     request: AutomationTwitchPollRequest,
   ) => Promise<boolean>;
   discordSend?: (tenantId: string, channelId: string, message: string) => Promise<void>;
+  discordSendDM?: (tenantId: string, userId: string, message: string) => Promise<void>;
   botName?: (tenantId: string) => string | undefined;
   broadcastUser?: (tenantId: string) => string | undefined;
   log?: (message: string) => void;
@@ -156,6 +157,7 @@ export class StreamWeaverAutomationConsumer {
         ? { twitchPoll: options.twitchPoll }
         : {}),
       ...(options.discordSend ? { discordSend: options.discordSend } : {}),
+      ...(options.discordSendDM ? { discordSendDM: options.discordSendDM } : {}),
       ...(options.botName ? { botName: options.botName } : {}),
       ...(options.broadcastUser
         ? { broadcastUser: options.broadcastUser }
