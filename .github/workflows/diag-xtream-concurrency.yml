@@ -51,11 +51,11 @@ jobs:
           if [ -z "$ID1" ] || [ -z "$ID2" ]; then
             echo "result: ABORTED - player API returned fewer than two VOD streams" >> "$OUT"
           else
-            CTRL=$(curl -s -o /dev/null -w "%{http_code} %{size_download}" --max-time 12 "$XTREAM_BASE/movie/$XTREAM_USER/$XTREAM_PASS/$ID1.$EXT1")
+            CTRL=$(curl -sL -o /dev/null -w "%{http_code} %{size_download}" --max-time 12 "$XTREAM_BASE/movie/$XTREAM_USER/$XTREAM_PASS/$ID1.$EXT1")
             echo "control_stream_1_alone_12s (http_code bytes_downloaded): $CTRL" >> "$OUT"
-            curl -s -o /dev/null -w "%{http_code} %{size_download}" --max-time 25 "$XTREAM_BASE/movie/$XTREAM_USER/$XTREAM_PASS/$ID1.$EXT1" > /tmp/conc1.txt 2>/dev/null &
+            curl -sL -o /dev/null -w "%{http_code} %{size_download}" --max-time 25 "$XTREAM_BASE/movie/$XTREAM_USER/$XTREAM_PASS/$ID1.$EXT1" > /tmp/conc1.txt 2>/dev/null &
             P1=$!
-            curl -s -o /dev/null -w "%{http_code} %{size_download}" --max-time 25 "$XTREAM_BASE/movie/$XTREAM_USER/$XTREAM_PASS/$ID2.$EXT2" > /tmp/conc2.txt 2>/dev/null &
+            curl -sL -o /dev/null -w "%{http_code} %{size_download}" --max-time 25 "$XTREAM_BASE/movie/$XTREAM_USER/$XTREAM_PASS/$ID2.$EXT2" > /tmp/conc2.txt 2>/dev/null &
             P2=$!
             wait $P1
             wait $P2
