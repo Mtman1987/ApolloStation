@@ -5,12 +5,12 @@
 import { SubAction } from '../types.js';
 import { ExecutionContext } from '../SubActionExecutor.js';
 import { SubActionHandlerResult } from './SubActionHandlers.js';
-import { addDiscordRole, createDiscordChannel, deleteDiscordChannel, removeDiscordRole, sendDiscordDM, sendDiscordMessage } from '../automation-host.js';
+import { addDiscordReaction, addDiscordRole, createDiscordChannel, deleteDiscordChannel, removeDiscordRole, sendDiscordDM, sendDiscordMessage } from '../automation-host.js';
 
 
 // The platform service setters below are never called by the Apollo host
-// (only Discord send-message, send-DM, add/remove role, and
-// create/delete channel have real
+// (only Discord send-message, send-DM, add/remove role,
+// create/delete channel, and add reaction have real
 // host roads, bound in provider-runtime to the tenant's SPMT Discord
 // grant),
 // so these handlers used to log and report success for actions that never
@@ -187,14 +187,14 @@ export class DiscordHandlers {
     try {
       console.log(`[Discord] React to message ${messageId} with ${emoji}`);
       
-      if (!this.discordService?.addReaction) {
-      
-        return notConnected('Discord', 'add reaction');
-      
+      if (!channelId || !messageId || !emoji) {
+        return { success: false, error: 'Discord channelId, messageId, and emoji are required for add reaction.' };
       }
-      
-      if (this.discordService) {
+
+      if (this.discordService?.addReaction) {
         await this.discordService.addReaction(channelId, messageId, emoji);
+      } else {
+        await addDiscordReaction(channelId, messageId, emoji, context.tenantId);
       }
       
       return { success: true };
