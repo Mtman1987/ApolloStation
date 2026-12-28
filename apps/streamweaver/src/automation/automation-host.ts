@@ -248,6 +248,11 @@ export interface AutomationHostServices {
   /** Sends a Discord DM through the tenant's SPMT Discord provider
    * grant (the same provider-chat grant as discordSend). */
   discordSendDM?: (tenantId: string, userId: string, message: string) => Promise<void>;
+  /** Adds/removes a Discord guild role through the tenant's SPMT
+   * Discord provider grant (the same provider-chat grant as
+   * discordSend; the bot still needs Discord's Manage Roles
+   * permission in that guild, and Discord's refusal surfaces). */
+  discordRole?: (tenantId: string, operation: "add" | "remove", guildId: string, userId: string, roleId: string) => Promise<void>;
   /** The tenant's configured bot name, for `{{BOT_NAME}}` command triggers. */
   botName?: (tenantId: string) => string | undefined;
   /** The tenant's Twitch channel login, for `%broadcastUser%` variables. */
@@ -638,6 +643,34 @@ export async function sendDiscordDM(
     );
   }
   await services.discordSendDM(requireTenant(tenantId), userId, message);
+}
+
+export async function addDiscordRole(
+  guildId: string,
+  userId: string,
+  roleId: string,
+  tenantId?: string,
+): Promise<void> {
+  if (!services.discordRole) {
+    throw new Error(
+      "Discord add role is not connected to the Apollo automation host",
+    );
+  }
+  await services.discordRole(requireTenant(tenantId), "add", guildId, userId, roleId);
+}
+
+export async function removeDiscordRole(
+  guildId: string,
+  userId: string,
+  roleId: string,
+  tenantId?: string,
+): Promise<void> {
+  if (!services.discordRole) {
+    throw new Error(
+      "Discord remove role is not connected to the Apollo automation host",
+    );
+  }
+  await services.discordRole(requireTenant(tenantId), "remove", guildId, userId, roleId);
 }
 
 /** Donor local-config stand-ins: Apollo keeps OBS scene mappings in the

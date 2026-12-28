@@ -5,13 +5,13 @@
 import { SubAction } from '../types.js';
 import { ExecutionContext } from '../SubActionExecutor.js';
 import { SubActionHandlerResult } from './SubActionHandlers.js';
-import { sendDiscordDM, sendDiscordMessage } from '../automation-host.js';
+import { addDiscordRole, removeDiscordRole, sendDiscordDM, sendDiscordMessage } from '../automation-host.js';
 
 
 // The platform service setters below are never called by the Apollo host
-// (only Discord send-message and send-DM have real host roads, via
-// sendDiscordMessage/sendDiscordDM bound in provider-runtime to the
-// tenant's SPMT Discord grant),
+// (only Discord send-message, send-DM, and add/remove role have real
+// host roads, bound in provider-runtime to the tenant's SPMT Discord
+// grant),
 // so these handlers used to log and report success for actions that never
 // happened -- a ban, role change, or DM the streamer believed went through.
 // Fail plainly instead until a real service is bound.
@@ -92,14 +92,14 @@ export class DiscordHandlers {
     try {
       console.log(`[Discord] Add role ${roleId} to user ${userId} in guild ${guildId}`);
       
-      if (!this.discordService?.addRole) {
-      
-        return notConnected('Discord', 'add role');
-      
+      if (!guildId || !userId || !roleId) {
+        return { success: false, error: 'Discord guildId, userId, and roleId are required for add role.' };
       }
-      
-      if (this.discordService) {
+
+      if (this.discordService?.addRole) {
         await this.discordService.addRole(guildId, userId, roleId);
+      } else {
+        await addDiscordRole(guildId, userId, roleId, context.tenantId);
       }
       
       return { success: true };
@@ -116,14 +116,14 @@ export class DiscordHandlers {
     try {
       console.log(`[Discord] Remove role ${roleId} from user ${userId} in guild ${guildId}`);
       
-      if (!this.discordService?.removeRole) {
-      
-        return notConnected('Discord', 'remove role');
-      
+      if (!guildId || !userId || !roleId) {
+        return { success: false, error: 'Discord guildId, userId, and roleId are required for remove role.' };
       }
-      
-      if (this.discordService) {
+
+      if (this.discordService?.removeRole) {
         await this.discordService.removeRole(guildId, userId, roleId);
+      } else {
+        await removeDiscordRole(guildId, userId, roleId, context.tenantId);
       }
       
       return { success: true };

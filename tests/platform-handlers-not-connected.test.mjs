@@ -14,7 +14,9 @@ test("unbound Discord/YouTube/Kick handlers fail plainly, never fake success", a
   const cases = [
     // Send-DM has a host road now; unbound it fails plainly through it.
     [DiscordHandlers.handleDiscordSendDM({ userId: "123456789012345678", message: "hi" }, ctx), /Discord DM sending is not connected/],
-    [DiscordHandlers.handleDiscordAddRole({ guildId: "g", userId: "1", roleId: "r" }, ctx), /Discord add role is not connected/],
+    // Add/remove role have host roads now; unbound they fail plainly.
+    [DiscordHandlers.handleDiscordAddRole({ guildId: "123456789012345678", userId: "123456789012345679", roleId: "123456789012345680" }, ctx), /Discord add role is not connected/],
+    [DiscordHandlers.handleDiscordRemoveRole({ guildId: "123456789012345678", userId: "123456789012345679", roleId: "123456789012345680" }, ctx), /Discord remove role is not connected/],
     [DiscordHandlers.handleDiscordDeleteChannel({ channelId: "c" }, ctx), /Discord delete channel is not connected/],
     [YouTubeHandlers.handleYouTubeBanUser({ userId: "1" }, ctx), /YouTube ban user is not connected/],
     [YouTubeHandlers.handleYouTubeGetViewerCount({}, ctx), /YouTube get viewer count is not connected/],

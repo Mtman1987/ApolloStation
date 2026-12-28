@@ -580,6 +580,23 @@ export class StreamWeaverProviderRuntime {
       const response = await fetchImpl(`https://discord.com/api/v10/channels/${encodeURIComponent(dmChannel.id)}/messages`, { method: "POST", headers, body: JSON.stringify({ content: message, allowed_mentions: { parse: [] } }), signal: AbortSignal.timeout(15_000) });
       if (!response.ok) throw new Error(`Discord DM send failed with status ${response.status}.`);
     } : undefined;
+    const discordRole = options.providerGrants && options.allowProviderWrites === true ? async (tenantId: string, operation: "add" | "remove", guildId: string, userId: string, roleId: string): Promise<void> => {
+      // Same plain-failure discipline as discordSend: all three ids
+      // must be snowflakes before any grant is issued.
+      if (!/^\d{5,30}$/.test(guildId.trim())) throw new Error("Discord guildId must be a guild snowflake id.");
+      if (!/^\d{5,30}$/.test(userId.trim())) throw new Error("Discord userId must be a user snowflake id.");
+      if (!/^\d{5,30}$/.test(roleId.trim())) throw new Error("Discord roleId must be a role snowflake id.");
+      const connection = (options.connections ?? []).find((candidate) => candidate.tenantId === tenantId && candidate.provider === "discord" && candidate.desired);
+      if (!connection) throw new Error("No desired Discord connection is configured for this tenant.");
+      // The same provider-chat grant discordSend uses; its access token
+      // is the bot token. Role changes additionally need the bot to
+      // hold Discord's Manage Roles permission in the guild and to
+      // outrank the role; Discord's 403 surfaces plainly below.
+      const grant = await options.providerGrants!.issueProviderGrant(tenantId, "discord", connection.providerAccountId ?? connection.channelId, "provider-chat", ["gateway", "messages:write"], 300);
+      const fetchImpl = options.providerFetch ?? fetch;
+      const response = await fetchImpl(`https://discord.com/api/v10/guilds/${encodeURIComponent(guildId.trim())}/members/${encodeURIComponent(userId.trim())}/roles/${encodeURIComponent(roleId.trim())}`, { method: operation === "add" ? "PUT" : "DELETE", headers: { authorization: `Bot ${grant.credential.accessToken}`, accept: "application/json" }, signal: AbortSignal.timeout(15_000) });
+      if (!response.ok) throw new Error(`Discord ${operation} role failed with status ${response.status}.`);
+    } : undefined;
     this.automation = new StreamWeaverAutomationConsumer({
       databasePath: options.databasePath,
       economy: this.economy,
@@ -599,6 +616,7 @@ export class StreamWeaverProviderRuntime {
       ...(twitchPoll ? { twitchPoll } : {}),
       ...(discordSend ? { discordSend } : {}),
       ...(discordSendDM ? { discordSendDM } : {}),
+      ...(discordRole ? { discordRole } : {}),
       botName: (tenantId) => this.settings.get(tenantId)?.displayName,
       // %broadcastUser% is the tenant's own Twitch channel login (the
       // desired Twitch connection's channelId), never a hardcoded name.
