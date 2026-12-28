@@ -22,6 +22,7 @@ import { assertDeviceAutomationPayload, DEVICE_AUTOMATION_ACTIONS } from "@spmt/
 import { SpmtStreamWeaverTwitchGrantSource } from "./twitch-grants.js";
 import { StreamWeaverTwitchCommandAdapter } from "./twitch-command-adapter.js";
 import type { NormalizedChatMessageV1, OutboundChatMessageV1 } from "@spmt/contracts";
+import { KillSwitchCoverStore, evaluateKillSwitchTrigger, KILL_SWITCH_COVER_MS } from "./kill-switch.js";
 import type { SpmtClient } from "@spmt/sdk";
 import {
   SpmtStreamWeaverPersonaRuntime,
@@ -82,6 +83,7 @@ export interface StreamWeaverProviderRuntimeOptionsV1 {
 export class StreamWeaverProviderRuntime {
   readonly consumers: StreamWeaverProviderConsumerV1[];
   readonly messageObservers: Array<{ id: string; observe(message: NormalizedChatMessageV1): void }>;
+  private readonly killSwitch: KillSwitchCoverStore;
   private readonly settings: StreamWeaverPersonaSettingsStore;
   private readonly summons: SqliteStreamWeaverSummonStore;
   private readonly commandState: SqliteStreamWeaverCommandState;
@@ -121,6 +123,7 @@ export class StreamWeaverProviderRuntime {
     this.pokemon=new StreamWeaverPokemonStore(options.databasePath);
     this.settings = new StreamWeaverPersonaSettingsStore(options.databasePath, options.now);
     this.summons = new SqliteStreamWeaverSummonStore(options.databasePath);
+    this.killSwitch = new KillSwitchCoverStore(options.databasePath);
     this.commandState = new SqliteStreamWeaverCommandState(options.databasePath);
     this.economy = new SqliteStreamWeaverEconomyStore(options.databasePath);
     const identities = new StreamWeaverSpmtIdentityResolver(options.client);
@@ -164,6 +167,7 @@ export class StreamWeaverProviderRuntime {
     this.messageObservers = [
       { id: "streamweaver.relay-identities", observe: (message) => { this.relayStore.observe(message); } },
       { id: "streamweaver.auto-translation", observe: (message) => { this.translationRuntime.observe(message); } },
+      { id: "streamweaver.kill-switch", observe: (message) => { try { const trigger = evaluateKillSwitchTrigger(message); if (trigger === "cover") { const now = new Date(); this.killSwitch.setCover(message.tenantId, message.channelId, new Date(now.getTime() + KILL_SWITCH_COVER_MS).toISOString(), now.toISOString()); } else if (trigger === "uncover") { this.killSwitch.clearCover(message.tenantId, message.channelId); } } catch (error) { console.warn("[streamweaver] kill-switch observer failed; continuing:", error instanceof Error ? error.message : "unknown error"); } } },
     ];
     const botActionRepliesMode=options.simulation===true?"sqlite":process.env.STREAMWEAVER_BOT_ACTION_REPLIES_STORE??"sqlite";
     if(botActionRepliesMode!=="sqlite"&&botActionRepliesMode!=="turso" && botActionRepliesMode !== "dev-store")throw new Error("STREAMWEAVER_BOT_ACTION_REPLIES_STORE must be sqlite, turso or dev-store");
@@ -828,7 +832,7 @@ export class StreamWeaverProviderRuntime {
     this.closePromise=(async()=>{
       this.stellaLoungeHost?.close();
       await this.botActionReplies.close();
-      this.shoutoutStore.close();this.eventsub?.close();await this.community.close();this.pokemon.close();
+      this.shoutoutStore.close();this.killSwitch.close();this.eventsub?.close();await this.community.close();this.pokemon.close();
       this.secureChoices.close();this.research.close();this.translations.close();this.runtimeSettings.close();
       this.automation.close();
       this.flows.close();this.relayStore.close();this.economy.close();this.commandState.close();this.summons.close();this.settings.close();
