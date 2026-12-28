@@ -270,6 +270,11 @@ export interface AutomationHostServices {
    * Gateway sends with; the message lands in the channel's active
    * live chat). */
   youtubeSend?: (tenantId: string, message: string) => Promise<void>;
+  /** Deletes a YouTube live chat message through the tenant's SPMT
+   * YouTube provider grant (the same provider-chat grant as
+   * youtubeSend; the channel account must be a moderator of the
+   * live chat, and YouTube's refusal surfaces). */
+  youtubeDelete?: (tenantId: string, messageId: string) => Promise<void>;
   /** The tenant's configured bot name, for `{{BOT_NAME}}` command triggers. */
   botName?: (tenantId: string) => string | undefined;
   /** The tenant's Twitch channel login, for `%broadcastUser%` variables. */
@@ -740,6 +745,18 @@ export async function sendYouTubeMessage(
     );
   }
   await services.youtubeSend(requireTenant(tenantId), message);
+}
+
+export async function deleteYouTubeMessage(
+  messageId: string,
+  tenantId?: string,
+): Promise<void> {
+  if (!services.youtubeDelete) {
+    throw new Error(
+      "YouTube delete chat message is not connected to the Apollo automation host",
+    );
+  }
+  await services.youtubeDelete(requireTenant(tenantId), messageId);
 }
 
 /** Donor local-config stand-ins: Apollo keeps OBS scene mappings in the

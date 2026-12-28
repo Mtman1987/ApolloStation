@@ -24,6 +24,8 @@ test("unbound Discord/YouTube/Kick handlers fail plainly, never fake success", a
     [DiscordHandlers.handleDiscordReactToMessage({ channelId: "123456789012345678", messageId: "123456789012345679", emoji: "\u{1F525}" }, ctx), /Discord add reaction is not connected/],
     // Send chat message has a host road now; unbound it fails plainly.
     [YouTubeHandlers.handleYouTubeSendMessage({ message: "hi" }, ctx), /YouTube send chat message is not connected/],
+    // Delete chat message has a host road now; unbound it fails plainly.
+    [YouTubeHandlers.handleYouTubeDeleteMessage({ messageId: "Lcc.test-message_1" }, ctx), /YouTube delete chat message is not connected/],
     [YouTubeHandlers.handleYouTubeBanUser({ userId: "1" }, ctx), /YouTube ban user is not connected/],
     [YouTubeHandlers.handleYouTubeGetViewerCount({}, ctx), /YouTube get viewer count is not connected/],
     [KickHandlers.handleKickSendMessage({ message: "hi" }, ctx), /Kick send message is not connected/],
