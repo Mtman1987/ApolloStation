@@ -60,6 +60,14 @@ function writeVersionedRuntimeConfig({ json, path, fallbackPath, label, emptyCon
 
 const node1 = [
   ["apps/spmt-service/dist/provider-identity-start.js", { PORT: "3000", DATABASE_PATH: process.env.DATABASE_PATH ?? "/tmp/apollo-spmt.sqlite", SPMT_STELLAR_CHAT_ENABLED: stellarChatEnabled ? "1" : "", STELLAR_EXECUTION_TARGET: process.env.STELLAR_EXECUTION_TARGET ?? "hosted" }, { restartOnExit: true, nodeArgs: ["--max-old-space-size=448", "--expose-gc"] }],
+  // MT Man Cave (MT ruling, 2026-12-28): the crew's command post and Crew
+  // Room on MT's own node, following the apollo-bulletin pattern — a small
+  // plain-JavaScript service on port 3211, proxied at /cave by
+  // spacemountain-web. Its entrance reuses the existing
+  // APOLLO_PREVIEW_PASSWORD credential (env sync maps it to Node 1); the
+  // bell's sending credential (MAN_CAVE_PING_*) stays unset until MT picks
+  // it. Node 1 only.
+  ["tools/man-cave/server.mjs", { MAN_CAVE_PORT: "3211", MAN_CAVE_STATE_PATH: process.env.MAN_CAVE_STATE_PATH ?? "/tmp/man-cave/state.json" }, { restartOnExit: true, nodeArgs: ["--max-old-space-size=128"] }],
 ];
 
 // Discord-forward parity: proven shared bot + home guild self-provisions
