@@ -78,6 +78,7 @@ export interface StreamWeaverAutomationConsumerOptions {
   discordRole?: (tenantId: string, operation: "add" | "remove", guildId: string, userId: string, roleId: string) => Promise<void>;
   discordChannel?: (tenantId: string, operation: "create" | "delete", guildId: string, channelName: string, channelType: string, channelId: string) => Promise<void>;
   discordReaction?: (tenantId: string, channelId: string, messageId: string, emoji: string) => Promise<void>;
+  youtubeSend?: (tenantId: string, message: string) => Promise<void>;
   botName?: (tenantId: string) => string | undefined;
   broadcastUser?: (tenantId: string) => string | undefined;
   log?: (message: string) => void;
@@ -164,6 +165,7 @@ export class StreamWeaverAutomationConsumer {
       ...(options.discordRole ? { discordRole: options.discordRole } : {}),
       ...(options.discordChannel ? { discordChannel: options.discordChannel } : {}),
       ...(options.discordReaction ? { discordReaction: options.discordReaction } : {}),
+      ...(options.youtubeSend ? { youtubeSend: options.youtubeSend } : {}),
       ...(options.botName ? { botName: options.botName } : {}),
       ...(options.broadcastUser
         ? { broadcastUser: options.broadcastUser }
