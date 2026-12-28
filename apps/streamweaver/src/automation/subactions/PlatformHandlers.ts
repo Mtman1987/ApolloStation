@@ -5,13 +5,14 @@
 import { SubAction } from '../types.js';
 import { ExecutionContext } from '../SubActionExecutor.js';
 import { SubActionHandlerResult } from './SubActionHandlers.js';
-import { addDiscordReaction, addDiscordRole, createDiscordChannel, deleteDiscordChannel, removeDiscordRole, sendDiscordDM, sendDiscordMessage, deleteYouTubeMessage, sendYouTubeMessage, timeoutYouTubeUser, banYouTubeUser, modYouTubeUser, unmodYouTubeUser, getYouTubeViewerCount, setYouTubeBroadcastTitle, setYouTubeBroadcastDescription, getYouTubeStreamInfo } from '../automation-host.js';
+import { addDiscordReaction, addDiscordRole, createDiscordChannel, deleteDiscordChannel, removeDiscordRole, sendDiscordDM, sendDiscordMessage, deleteYouTubeMessage, sendYouTubeMessage, timeoutYouTubeUser, banYouTubeUser, unbanYouTubeUser, modYouTubeUser, unmodYouTubeUser, getYouTubeViewerCount, setYouTubeBroadcastTitle, setYouTubeBroadcastDescription, getYouTubeStreamInfo } from '../automation-host.js';
 
 
 // The platform service setters below are never called by the Apollo host
 // (only Discord send-message, send-DM, add/remove role,
 // create/delete channel, and add reaction, plus YouTube send,
-// delete chat message, timeout user, ban user, mod user, unmod user,
+// delete chat message, timeout user, ban user, unban user, mod user,
+// unmod user,
 // get viewer count, set broadcast title, set broadcast
 // description, and get stream info, have real host
 // roads, bound in provider-runtime to the tenant's SPMT provider
@@ -337,19 +338,19 @@ export class YouTubeHandlers {
   }
 
   static async handleYouTubeUnbanUser(subAction: SubAction, context: ExecutionContext): Promise<SubActionHandlerResult> {
-    const userId = replaceVariables(subAction.userId || '', context);
+    const userId = replaceVariables(subAction.userId || context.args?.userId || '', context);
     
     try {
       console.log(`[YouTube] Unban user: ${userId}`);
       
-      if (!this.youtubeService?.unbanUser) {
-      
-        return notConnected('YouTube', 'unban user');
-      
+      if (!userId) {
+        return { success: false, error: 'YouTube userId is required for unban user.' };
       }
-      
-      if (this.youtubeService) {
+
+      if (this.youtubeService?.unbanUser) {
         await this.youtubeService.unbanUser(userId);
+      } else {
+        await unbanYouTubeUser(userId, context.tenantId);
       }
       
       return { success: true };

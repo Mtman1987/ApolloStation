@@ -24,6 +24,7 @@ import { SpmtStreamWeaverTwitchGrantSource } from "./twitch-grants.js";
 import { StreamWeaverTwitchCommandAdapter } from "./twitch-command-adapter.js";
 import type { NormalizedChatMessageV1, OutboundChatMessageV1 } from "@spmt/contracts";
 import { KillSwitchCoverStore, evaluateKillSwitchTrigger, KILL_SWITCH_COVER_MS } from "./kill-switch.js";
+import { SqliteStreamWeaverYouTubeBanStore } from "./youtube-ban-store.js";
 import type { SpmtClient } from "@spmt/sdk";
 import {
   SpmtStreamWeaverPersonaRuntime,
@@ -85,6 +86,7 @@ export class StreamWeaverProviderRuntime {
   readonly consumers: StreamWeaverProviderConsumerV1[];
   readonly messageObservers: Array<{ id: string; observe(message: NormalizedChatMessageV1): void }>;
   private readonly killSwitch: KillSwitchCoverStore;
+  private readonly youtubeBans: SqliteStreamWeaverYouTubeBanStore;
   private readonly settings: StreamWeaverPersonaSettingsStore;
   private readonly summons: SqliteStreamWeaverSummonStore;
   private readonly commandState: SqliteStreamWeaverCommandState;
@@ -125,6 +127,7 @@ export class StreamWeaverProviderRuntime {
     this.settings = new StreamWeaverPersonaSettingsStore(options.databasePath, options.now);
     this.summons = new SqliteStreamWeaverSummonStore(options.databasePath);
     this.killSwitch = new KillSwitchCoverStore(options.databasePath);
+    this.youtubeBans = new SqliteStreamWeaverYouTubeBanStore(options.databasePath);
     this.commandState = new SqliteStreamWeaverCommandState(options.databasePath);
     this.economy = new SqliteStreamWeaverEconomyStore(options.databasePath);
     const identities = new StreamWeaverSpmtIdentityResolver(options.client);
@@ -758,6 +761,38 @@ export class StreamWeaverProviderRuntime {
       if (!liveChatId) throw new Error("No active YouTube live chat was found for this channel.");
       const response = await fetchImpl("https://www.googleapis.com/youtube/v3/liveChat/bans?part=snippet", { method: "POST", headers, body: JSON.stringify({ snippet: { liveChatId, type: "permanent", bannedUserDetails: { channelId: userId.trim() } } }), signal: AbortSignal.timeout(15_000) });
       if (!response.ok) throw new Error(`YouTube ban user failed with status ${response.status}.`);
+      // liveChatBans has no list road and delete takes the id insert
+      // returned, so the id is recorded now or unban can never lift
+      // this ban. A reply without an id is surfaced plainly: the ban
+      // stands, but Apollo cannot lift it.
+      const ban = await response.json().catch(() => null) as { id?: unknown } | null;
+      if (typeof ban?.id !== "string" || !ban.id) throw new Error("YouTube ban user succeeded but YouTube did not report a ban id, so this ban cannot be lifted from Apollo.");
+      this.youtubeBans.recordBan(tenantId, userId, ban.id, new Date().toISOString());
+    } : undefined;
+    const youtubeUnban = options.providerGrants && options.allowProviderWrites === true ? async (tenantId: string, userId: string): Promise<void> => {
+      // Same plain-failure discipline as youtubeBan: the target
+      // channel id is checked before any grant is issued. Deleting
+      // a ban takes the ban id insert returned (there is no list
+      // road), so only bans Apollo recorded can be lifted here; a
+      // user with no recorded ban fails plainly before any grant
+      // instead of reporting a fake unban. Temporary bans cannot
+      // be removed by this method at all.
+      if (!/^UC[A-Za-z0-9_-]{22}$/.test(userId.trim())) throw new Error("YouTube userId must be a channel id.");
+      const connection = (options.connections ?? []).find((candidate) => candidate.tenantId === tenantId && candidate.provider === "youtube" && candidate.desired);
+      if (!connection) throw new Error("No desired YouTube connection is configured for this tenant.");
+      const banId = this.youtubeBans.banIdFor(tenantId, userId);
+      if (!banId) throw new Error("No Apollo-recorded YouTube ban was found for this user, so there is no ban id to lift. Bans made outside Apollo, or before ban recording, cannot be lifted here.");
+      // The same provider-chat grant (youtube.force-ssl) youtubeBan
+      // uses; removing a ban additionally needs that account to
+      // moderate the live chat, and YouTube's refusal surfaces
+      // plainly below. The recorded id is forgotten only after
+      // YouTube accepts the delete, so a refusal keeps the road
+      // open for a retry.
+      const grant = await options.providerGrants!.issueProviderGrant(tenantId, "youtube", connection.providerAccountId ?? connection.channelId, "provider-chat", ["https://www.googleapis.com/auth/youtube.force-ssl"], 300);
+      const fetchImpl = options.providerFetch ?? fetch;
+      const response = await fetchImpl(`https://www.googleapis.com/youtube/v3/liveChat/bans?id=${encodeURIComponent(banId)}`, { method: "DELETE", headers: { authorization: `Bearer ${grant.credential.accessToken}`, accept: "application/json" }, signal: AbortSignal.timeout(15_000) });
+      if (!response.ok) throw new Error(`YouTube unban user failed with status ${response.status}.`);
+      this.youtubeBans.forgetBan(tenantId, userId);
     } : undefined;
     const youtubeMod = options.providerGrants && options.allowProviderWrites === true ? async (tenantId: string, userId: string): Promise<void> => {
       // Same plain-failure discipline as youtubeBan: the target
@@ -977,6 +1012,7 @@ export class StreamWeaverProviderRuntime {
       ...(youtubeDelete ? { youtubeDelete } : {}),
       ...(youtubeTimeout ? { youtubeTimeout } : {}),
       ...(youtubeBan ? { youtubeBan } : {}),
+      ...(youtubeUnban ? { youtubeUnban } : {}),
       ...(youtubeMod ? { youtubeMod } : {}),
       ...(youtubeUnmod ? { youtubeUnmod } : {}),
       ...(youtubeViewerCount ? { youtubeViewerCount } : {}),
@@ -1094,7 +1130,7 @@ export class StreamWeaverProviderRuntime {
     this.closePromise=(async()=>{
       this.stellaLoungeHost?.close();
       await this.botActionReplies.close();
-      this.shoutoutStore.close();this.killSwitch.close();this.eventsub?.close();await this.community.close();this.pokemon.close();
+      this.shoutoutStore.close();this.killSwitch.close();this.youtubeBans.close();this.eventsub?.close();await this.community.close();this.pokemon.close();
       this.secureChoices.close();this.research.close();this.translations.close();this.runtimeSettings.close();
       this.automation.close();
       this.flows.close();this.relayStore.close();this.economy.close();this.commandState.close();this.summons.close();this.settings.close();
