@@ -1,4 +1,5 @@
 import { SpmtClient, buildXpIdempotencyKey, mappedXpAwardV1, type XpMappedEventTypeV1 } from "@spmt/sdk";
+import { resolveDshServerBranding, resolveDshTenantBalance, type DshTenantDescriptorV1 } from "./tenant-migration.js";
 
 export type DshPointsEventType =
   | "raid"
@@ -80,6 +81,8 @@ export interface DshAwardPointsInputV1 {
 
 export interface DshTenantBalanceV1 {
   tenantId: string;
+  /** Donor tenant-balances label, from migrated branding when supplied. */
+  tenantName: string;
   spendableXp: number;
   currentXp: number;
   lifetimeXp: number;
@@ -87,6 +90,13 @@ export interface DshTenantBalanceV1 {
   rank: number;
   level: number;
   currentTenant: boolean;
+  /** "legacy" only when no canonical wallet answered and donor points restored the row. */
+  source: "spmt" | "legacy";
+}
+export interface DshTenantBalanceOptionsV1 {
+  descriptors?: readonly DshTenantDescriptorV1[];
+  /** Donor legacy points/rank per tenant, used only as a restore fallback. */
+  legacy?: Readonly<Record<string, { points: number; rank?: number | null }>>;
 }
 
 /**
@@ -139,22 +149,42 @@ export class DshPointsService {
   getLeaderboard(limit = 50) { return this.client.getXpLeaderboard(this.tenantId, limit); }
   getLedger(userId: string, limit = 100) { return this.client.listXpLedger(this.tenantId, userId, limit); }
 
-  async getTenantBalances(tenantIds: string[], userId: string, currentTenantId = this.tenantId): Promise<DshTenantBalanceV1[]> {
+  async getTenantBalances(tenantIds: string[], userId: string, currentTenantId = this.tenantId, options: DshTenantBalanceOptionsV1 = {}): Promise<DshTenantBalanceV1[]> {
     const orderedTenantIds = uniqueIds([currentTenantId, ...tenantIds]);
-    const balances = await Promise.all(orderedTenantIds.map(async (tenantId) => {
-      const wallet = await this.client.getXpWallet(tenantId, userId);
+    const branding = new Map((options.descriptors ?? []).map((item) => [item.id, item.branding]));
+    // Donor tenant-balances dropped tenants with no points/activity instead
+    // of failing the whole list; only the current tenant must answer.
+    const balances = await Promise.all(orderedTenantIds.map(async (tenantId): Promise<DshTenantBalanceV1 | null> => {
+      const tenantName = branding.get(tenantId)?.serverName ?? resolveDshServerBranding(tenantId).serverName;
+      const legacy = options.legacy?.[tenantId];
+      let wallet;
+      try { wallet = await this.client.getXpWallet(tenantId, userId); }
+      catch (error) {
+        if (tenantId === currentTenantId || !legacy) {
+          if (tenantId === currentTenantId) throw error;
+          return null;
+        }
+        const restored = resolveDshTenantBalance(null, legacy.points, legacy.rank ?? null);
+        return {
+          tenantId, tenantName, spendableXp: restored.currentPoints, currentXp: restored.currentPoints,
+          lifetimeXp: restored.lifetimePoints, totalXp: restored.lifetimePoints,
+          rank: restored.rank ?? 0, level: 0, currentTenant: false, source: restored.source,
+        };
+      }
+      const resolved = resolveDshTenantBalance(
+        { currentPoints: wallet.currentXp, lifetimePoints: wallet.lifetimeXp, rank: wallet.rank },
+        legacy?.points ?? 0, legacy?.rank ?? null,
+      );
       return {
-        tenantId,
-        spendableXp: wallet.spendableXp,
-        currentXp: wallet.currentXp,
-        lifetimeXp: wallet.lifetimeXp,
-        totalXp: wallet.totalXp,
-        rank: wallet.rank,
-        level: wallet.level,
-        currentTenant: tenantId === currentTenantId,
+        tenantId, tenantName,
+        spendableXp: wallet.spendableXp, currentXp: resolved.currentPoints,
+        lifetimeXp: resolved.lifetimePoints, totalXp: wallet.totalXp,
+        rank: resolved.rank ?? wallet.rank, level: wallet.level,
+        currentTenant: tenantId === currentTenantId, source: resolved.source,
       } satisfies DshTenantBalanceV1;
     }));
     return balances
+      .filter((item): item is DshTenantBalanceV1 => Boolean(item))
       .filter((item) => item.currentTenant || item.spendableXp > 0 || item.lifetimeXp > 0)
       .sort((a, b) => Number(b.currentTenant) - Number(a.currentTenant) || b.lifetimeXp - a.lifetimeXp || a.tenantId.localeCompare(b.tenantId));
   }

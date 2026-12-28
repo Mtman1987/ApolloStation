@@ -3,6 +3,8 @@ import { createHash, randomUUID } from "node:crypto";
 import type { SpmtClient } from "@spmt/sdk";
 import { DatabaseSync } from "node:sqlite";
 import { DshDiscordApi, DshDiscordError } from "./discord-live-publisher.js";
+import { isPublicDshForumSource } from "./guild-roles.js";
+export { isPublicDshForumSource } from "./guild-roles.js";
 export const DSH_FORUM_POST_FORWARDED="dsh.forum.post-forwarded.v1";
 export interface DshForwardedForumPostV1 {
   sourceApp:string;sourceServerId:string;sourceChannelId:string;sourceChannelName:string;
@@ -337,15 +339,4 @@ export class DshForumForwardingWorker {
     return{processed,forwarded,cursor};
     }finally{this.store.releaseWorkerLease(tenant,leaseId);}
   }
-}
-export function isPublicDshForumSource(guild:any,channel:any){
-  try{
-    if(!guild?.id||channel?.guild_id!==guild.id||![0,2,5,13].includes(Number(channel.type))||!Array.isArray(guild.roles)||!Array.isArray(channel.permission_overwrites))return false;
-    const everyone=guild.roles.find((role:any)=>role.id===guild.id);if(!everyone)return false;
-    const view=BigInt("1024");let permissions=BigInt(everyone.permissions);
-    const own=channel.permission_overwrites.find((item:any)=>item.id===guild.id&&Number(item.type)===0);
-    if(own)permissions=(permissions&~BigInt(own.deny))|BigInt(own.allow);
-    if((permissions&view)===BigInt(0))return false;
-    return !channel.permission_overwrites.some((item:any)=>item.id!==guild.id&&(BigInt(item.deny)&view)!==BigInt(0));
-  }catch{return false;}
 }

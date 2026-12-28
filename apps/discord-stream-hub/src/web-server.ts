@@ -1,4 +1,5 @@
 import { SqliteDshNebulaGameplayStore, DshNebulaGameplayHttpAdapter } from "./nebula-gameplay.js";
+import { dshBotInstallUrl } from "./guild-roles.js";
 import { DshApplicationControls } from "./application-controls.js";
 import { DSH_APPLICATION_BROWSER_JS } from "./application-ui.js";
 import { DshProposalControls } from "./proposal-controls.js";
@@ -108,11 +109,7 @@ export function createDiscordStreamHubWebServer(options: DiscordStreamHubWebServ
 
 function dshBotInstallBrowserJs(clientId?: string) {
   if (!clientId || !/^\d{5,30}$/.test(clientId)) return "";
-  const install = new URL("https://discord.com/oauth2/authorize");
-  install.searchParams.set("client_id", clientId);
-  install.searchParams.set("permissions", (93184n | (1n << 33n)).toString());
-  install.searchParams.set("integration_type", "0");
-  install.searchParams.set("scope", "bot applications.commands");
+  const install = new URL(dshBotInstallUrl(clientId));
   return String.raw`;(()=>{const installUrl=${JSON.stringify(install.toString())};function decorate(){for(const bar of document.querySelectorAll('.dsh-bar')){const manage=bar.querySelector('[data-dsh-account]');if(!manage||bar.querySelector('[data-dsh-bot-install]'))continue;let actions=manage.parentElement;if(!actions?.classList.contains('dsh-actions')){actions=document.createElement('div');actions.className='dsh-actions';bar.insertBefore(actions,manage);actions.append(manage)}const link=document.createElement('a');link.className='button primary';link.dataset.dshBotInstall='';link.href=installUrl;link.target='_blank';link.rel='noopener noreferrer';link.textContent='Add DSH bot';actions.prepend(link)}}new MutationObserver(decorate).observe(document.body,{childList:true,subtree:true});decorate()})();`;
 }
 

@@ -12,6 +12,7 @@ import { DshPartnerSchedules } from "./partner-schedules.js";
 import { respondDshPartnerSchedule } from "./partner-schedule-interactions.js";
 import { DshChannelCleanup } from "./channel-cleanup.js";
 import { dshGuestLogin } from "./guest-shoutouts.js";
+import { isPublicDshForumSource } from "./guild-roles.js";
 import { SqliteDshLiveMonitor } from "./live-monitor.js";
 import { dshShoutoutGroupSlug } from './shoutout-groups.js';
 import { communityCalendarMissions } from "@spmt/ui";
@@ -849,14 +850,3 @@ function optionalText(value: unknown, max: number) { const result = String(value
 function integer(value: unknown, min: number, max: number, name: string) { const result = Number(value); if (!Number.isSafeInteger(result) || result < min || result > max) throw new Error(`${name} is invalid`); return result; }
 function dayOffset(offset: number) { const now = new Date(); return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + offset)).toISOString().slice(0, 10); }
 
-function isPublicDshForumSource(guild:any,channel:any){
-  try{
-    if(!guild?.id||channel?.guild_id!==guild.id||![0,2,5,13].includes(Number(channel.type))||!Array.isArray(guild.roles)||!Array.isArray(channel.permission_overwrites))return false;
-    const everyone=guild.roles.find((role:any)=>role.id===guild.id);if(!everyone)return false;
-    const view=BigInt("1024");let permissions=BigInt(everyone.permissions);
-    const own=channel.permission_overwrites.find((item:any)=>item.id===guild.id&&Number(item.type)===0);
-    if(own)permissions=(permissions&~BigInt(own.deny))|BigInt(own.allow);
-    if((permissions&view)===BigInt(0))return false;
-    return !channel.permission_overwrites.some((item:any)=>item.id!==guild.id&&(BigInt(item.deny)&view)!==BigInt(0));
-  }catch{return false;}
-}
