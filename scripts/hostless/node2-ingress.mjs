@@ -10,6 +10,10 @@ export function isNebulaPath(path) {
   // and the generic /overlay/* Nebula rule below sent it to Nebula, which
   // 404'd it. Exact path only; every other /overlay/* stays Nebula's.
   if (path === '/overlay/card-pack') return false;
+  // The kill-switch cover page and its state endpoint are StreamWeaver's
+  // too, on the same terms: exact paths only; every other /overlay/*
+  // stays Nebula's.
+  if (path === '/overlay/kill-switch' || path === '/overlay/kill-switch/state') return false;
   return /^\/(?:apps\/nebula-arcade(?:\/|$)|api\/nebula-arcade(?:\/|$)|v1\/nebula(?:-arcade)?(?:\/|$)|assets\/nebula(?:-[^/]+)?(?:\/.*|$)|overlay(?:\/|$)|mosaic(?:-overlay)?$|health\/nebula-arcade$)/.test(path);
 }
 
