@@ -81,6 +81,7 @@ export interface StreamWeaverAutomationConsumerOptions {
   youtubeSend?: (tenantId: string, message: string) => Promise<void>;
   youtubeDelete?: (tenantId: string, messageId: string) => Promise<void>;
   youtubeTimeout?: (tenantId: string, userId: string, durationSeconds: number) => Promise<void>;
+  youtubeBan?: (tenantId: string, userId: string) => Promise<void>;
   botName?: (tenantId: string) => string | undefined;
   broadcastUser?: (tenantId: string) => string | undefined;
   log?: (message: string) => void;
@@ -170,6 +171,7 @@ export class StreamWeaverAutomationConsumer {
       ...(options.youtubeSend ? { youtubeSend: options.youtubeSend } : {}),
       ...(options.youtubeDelete ? { youtubeDelete: options.youtubeDelete } : {}),
       ...(options.youtubeTimeout ? { youtubeTimeout: options.youtubeTimeout } : {}),
+      ...(options.youtubeBan ? { youtubeBan: options.youtubeBan } : {}),
       ...(options.botName ? { botName: options.botName } : {}),
       ...(options.broadcastUser
         ? { broadcastUser: options.broadcastUser }

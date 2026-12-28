@@ -727,6 +727,34 @@ export class StreamWeaverProviderRuntime {
       const response = await fetchImpl("https://www.googleapis.com/youtube/v3/liveChat/bans?part=snippet", { method: "POST", headers, body: JSON.stringify({ snippet: { liveChatId, type: "temporary", banDurationSeconds: String(durationSeconds), bannedUserDetails: { channelId: userId.trim() } } }), signal: AbortSignal.timeout(15_000) });
       if (!response.ok) throw new Error(`YouTube timeout user failed with status ${response.status}.`);
     } : undefined;
+    const youtubeBan = options.providerGrants && options.allowProviderWrites === true ? async (tenantId: string, userId: string): Promise<void> => {
+      // Same plain-failure discipline as youtubeTimeout: the target
+      // channel id is checked before any grant is issued. A
+      // permanent liveChatBan carries no banDurationSeconds; that
+      // field is temporary-only.
+      if (!/^UC[A-Za-z0-9_-]{22}$/.test(userId.trim())) throw new Error("YouTube userId must be a channel id.");
+      const connection = (options.connections ?? []).find((candidate) => candidate.tenantId === tenantId && candidate.provider === "youtube" && candidate.desired);
+      if (!connection) throw new Error("No desired YouTube connection is configured for this tenant.");
+      // The same provider-chat grant (youtube.force-ssl) youtubeSend
+      // uses; its access token is the channel OAuth token. Banning
+      // additionally needs that account to moderate the live chat;
+      // YouTube's 403 surfaces plainly below. The live chat id
+      // resolves the same way youtubeSend resolves it.
+      const grant = await options.providerGrants!.issueProviderGrant(tenantId, "youtube", connection.providerAccountId ?? connection.channelId, "provider-chat", ["https://www.googleapis.com/auth/youtube.force-ssl"], 300);
+      const fetchImpl = options.providerFetch ?? fetch;
+      const headers = { authorization: `Bearer ${grant.credential.accessToken}`, "content-type": "application/json", accept: "application/json" };
+      let liveChatId = grant.credential.metadata.liveChatId;
+      if (!liveChatId) {
+        const lookup = await fetchImpl("https://www.googleapis.com/youtube/v3/liveBroadcasts?part=snippet&broadcastStatus=active&broadcastType=all&maxResults=50", { headers, signal: AbortSignal.timeout(15_000) });
+        if (!lookup.ok) throw new Error(`YouTube live broadcast lookup failed with status ${lookup.status}.`);
+        const broadcasts = await lookup.json().catch(() => null) as { items?: Array<{ snippet?: { channelId?: unknown; liveChatId?: unknown } }> } | null;
+        const broadcast = broadcasts?.items?.find((item) => !connection.channelId || item.snippet?.channelId === connection.channelId);
+        liveChatId = typeof broadcast?.snippet?.liveChatId === "string" ? broadcast.snippet.liveChatId : undefined;
+      }
+      if (!liveChatId) throw new Error("No active YouTube live chat was found for this channel.");
+      const response = await fetchImpl("https://www.googleapis.com/youtube/v3/liveChat/bans?part=snippet", { method: "POST", headers, body: JSON.stringify({ snippet: { liveChatId, type: "permanent", bannedUserDetails: { channelId: userId.trim() } } }), signal: AbortSignal.timeout(15_000) });
+      if (!response.ok) throw new Error(`YouTube ban user failed with status ${response.status}.`);
+    } : undefined;
     this.automation = new StreamWeaverAutomationConsumer({
       databasePath: options.databasePath,
       economy: this.economy,
@@ -752,6 +780,7 @@ export class StreamWeaverProviderRuntime {
       ...(youtubeSend ? { youtubeSend } : {}),
       ...(youtubeDelete ? { youtubeDelete } : {}),
       ...(youtubeTimeout ? { youtubeTimeout } : {}),
+      ...(youtubeBan ? { youtubeBan } : {}),
       botName: (tenantId) => this.settings.get(tenantId)?.displayName,
       // %broadcastUser% is the tenant's own Twitch channel login (the
       // desired Twitch connection's channelId), never a hardcoded name.
