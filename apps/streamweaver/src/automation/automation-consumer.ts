@@ -80,6 +80,7 @@ export interface StreamWeaverAutomationConsumerOptions {
   discordReaction?: (tenantId: string, channelId: string, messageId: string, emoji: string) => Promise<void>;
   youtubeSend?: (tenantId: string, message: string) => Promise<void>;
   youtubeDelete?: (tenantId: string, messageId: string) => Promise<void>;
+  youtubeTimeout?: (tenantId: string, userId: string, durationSeconds: number) => Promise<void>;
   botName?: (tenantId: string) => string | undefined;
   broadcastUser?: (tenantId: string) => string | undefined;
   log?: (message: string) => void;
@@ -168,6 +169,7 @@ export class StreamWeaverAutomationConsumer {
       ...(options.discordReaction ? { discordReaction: options.discordReaction } : {}),
       ...(options.youtubeSend ? { youtubeSend: options.youtubeSend } : {}),
       ...(options.youtubeDelete ? { youtubeDelete: options.youtubeDelete } : {}),
+      ...(options.youtubeTimeout ? { youtubeTimeout: options.youtubeTimeout } : {}),
       ...(options.botName ? { botName: options.botName } : {}),
       ...(options.broadcastUser
         ? { broadcastUser: options.broadcastUser }

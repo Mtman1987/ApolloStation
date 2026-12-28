@@ -275,6 +275,11 @@ export interface AutomationHostServices {
    * youtubeSend; the channel account must be a moderator of the
    * live chat, and YouTube's refusal surfaces). */
   youtubeDelete?: (tenantId: string, messageId: string) => Promise<void>;
+  /** Times out a YouTube live chat user (temporary liveChatBan)
+   * through the tenant's SPMT YouTube provider grant (the same
+   * provider-chat grant as youtubeSend; the channel account must
+   * moderate the live chat, and YouTube's refusal surfaces). */
+  youtubeTimeout?: (tenantId: string, userId: string, durationSeconds: number) => Promise<void>;
   /** The tenant's configured bot name, for `{{BOT_NAME}}` command triggers. */
   botName?: (tenantId: string) => string | undefined;
   /** The tenant's Twitch channel login, for `%broadcastUser%` variables. */
@@ -757,6 +762,19 @@ export async function deleteYouTubeMessage(
     );
   }
   await services.youtubeDelete(requireTenant(tenantId), messageId);
+}
+
+export async function timeoutYouTubeUser(
+  userId: string,
+  durationSeconds: number,
+  tenantId?: string,
+): Promise<void> {
+  if (!services.youtubeTimeout) {
+    throw new Error(
+      "YouTube timeout user is not connected to the Apollo automation host",
+    );
+  }
+  await services.youtubeTimeout(requireTenant(tenantId), userId, durationSeconds);
 }
 
 /** Donor local-config stand-ins: Apollo keeps OBS scene mappings in the
