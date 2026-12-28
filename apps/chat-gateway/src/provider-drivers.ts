@@ -87,17 +87,22 @@ export class DiscordGatewayProviderDriver implements ProviderConnectionDriverV1,
   readonly provider = "discord" as const;
   private readonly active = new Map<string, ActiveConnection>();
   private readonly webhooks = new Map<string, { id: string; token: string; name: string }>();
+  /** Last presence payload per connection, re-sent after READY/RESUMED
+   * so a reconnect does not silently drop the bot's presence. */
+  private readonly presenceByKey = new Map<string, string>();
+  private readonly presenceSentAt = new Map<string, number>();
   private readonly websocketFactory: ChatWebSocketFactory;
   private readonly fetchImpl: ProviderFetchLike;
   private readonly timeoutMs: number;
-  constructor(deps: ProviderDriverDependencies = {}) { this.websocketFactory = deps.websocketFactory ?? defaultWebSocketFactory; this.fetchImpl = deps.fetch ?? defaultFetch; this.timeoutMs = timeout(deps.handshakeTimeoutMs); }
+  private readonly now: () => Date;
+  constructor(deps: ProviderDriverDependencies = {}) { this.websocketFactory = deps.websocketFactory ?? defaultWebSocketFactory; this.fetchImpl = deps.fetch ?? defaultFetch; this.timeoutMs = timeout(deps.handshakeTimeoutMs); this.now = deps.now ?? (() => new Date()); }
   async open(input: DriverOpenInput): Promise<ProviderConnectionHandleV1> {
     const resume = decodeDiscordCursor(input.resumeCursor), socket = this.websocketFactory(resume?.resumeGatewayUrl ? `${stripQuery(resume.resumeGatewayUrl)}/?v=10&encoding=json` : DISCORD_GATEWAY_URL), key = connectionKey(input.connection);
     let intentional = false, settled = false, heartbeat: ReturnType<typeof setInterval> | undefined, sequence: number | null = resume?.seq ?? null, sessionId = resume?.sessionId, resumeGatewayUrl = resume?.resumeGatewayUrl;
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => finish(new Error("Discord Gateway handshake timed out")), this.timeoutMs);
       const finish = (error?: Error) => { if (settled) return; settled = true; clearTimeout(timer); error ? reject(error) : resolve(); };
-      socket.addEventListener("message", (event) => { const p = json(socketText(event.data)); if (!p) return; const op = numberValue(p.op), seq = numberValue(p.s); if (seq !== undefined) sequence = seq; if (op === 10) { const hello = record(p.d), interval = numberValue(hello?.heartbeat_interval) ?? 45_000; if (heartbeat) clearInterval(heartbeat); heartbeat = setInterval(() => socket.send(JSON.stringify({ op: 1, d: sequence })), Math.max(1_000, interval)); socket.send(JSON.stringify(resume?.sessionId && resume.seq !== undefined ? { op: 6, d: { token: input.accessToken, session_id: resume.sessionId, seq: resume.seq } } : { op: 2, d: { token: input.accessToken, intents: 37_377, properties: { os: "linux", browser: "spmt-chat-gateway", device: "spmt-chat-gateway" } } })); return; } if (op === 1) { socket.send(JSON.stringify({ op: 1, d: sequence })); return; } if (op === 7 || op === 9) { input.onDisconnect({ kind: "transport", reason: op === 7 ? "Discord requested reconnect" : "Discord session became invalid" }); return; } if (op !== 0) return; const type = stringValue(p.t); if (type === "READY") { const ready = record(p.d); sessionId = stringValue(ready?.session_id) ?? sessionId; resumeGatewayUrl = stringValue(ready?.resume_gateway_url) ?? resumeGatewayUrl; saveCursor(); finish(); return; } if (type === "RESUMED") { finish(); return; } saveCursor(); if(type&&["MESSAGE_UPDATE","MESSAGE_DELETE","MESSAGE_DELETE_BULK"].includes(type)){for(const mutation of parseDiscordMutations(type,p.d,input.connection))void Promise.resolve(input.onMutation?.(mutation)).catch(()=>undefined);} if (type === "MESSAGE_CREATE") { const envelope = parseDiscordChatEnvelope(p.d, input.connection); if (envelope) void Promise.resolve(input.onEnvelope(envelope)).catch(() => undefined); } function saveCursor() { if (sessionId && sequence !== null) input.onCursor(encodeDiscordCursor({ sessionId, seq: sequence, ...(resumeGatewayUrl ? { resumeGatewayUrl } : {}) })); } });
+      socket.addEventListener("message", (event) => { const p = json(socketText(event.data)); if (!p) return; const op = numberValue(p.op), seq = numberValue(p.s); if (seq !== undefined) sequence = seq; if (op === 10) { const hello = record(p.d), interval = numberValue(hello?.heartbeat_interval) ?? 45_000; if (heartbeat) clearInterval(heartbeat); heartbeat = setInterval(() => socket.send(JSON.stringify({ op: 1, d: sequence })), Math.max(1_000, interval)); socket.send(JSON.stringify(resume?.sessionId && resume.seq !== undefined ? { op: 6, d: { token: input.accessToken, session_id: resume.sessionId, seq: resume.seq } } : { op: 2, d: { token: input.accessToken, intents: 37_377, properties: { os: "linux", browser: "spmt-chat-gateway", device: "spmt-chat-gateway" } } })); return; } if (op === 1) { socket.send(JSON.stringify({ op: 1, d: sequence })); return; } if (op === 7 || op === 9) { input.onDisconnect({ kind: "transport", reason: op === 7 ? "Discord requested reconnect" : "Discord session became invalid" }); return; } if (op !== 0) return; const type = stringValue(p.t); if (type === "READY") { const ready = record(p.d); sessionId = stringValue(ready?.session_id) ?? sessionId; resumeGatewayUrl = stringValue(ready?.resume_gateway_url) ?? resumeGatewayUrl; saveCursor(); const savedPresence = this.presenceByKey.get(key); if (savedPresence) socket.send(savedPresence); finish(); return; } if (type === "RESUMED") { const savedPresence = this.presenceByKey.get(key); if (savedPresence) socket.send(savedPresence); finish(); return; } saveCursor(); if(type&&["MESSAGE_UPDATE","MESSAGE_DELETE","MESSAGE_DELETE_BULK"].includes(type)){for(const mutation of parseDiscordMutations(type,p.d,input.connection))void Promise.resolve(input.onMutation?.(mutation)).catch(()=>undefined);} if (type === "MESSAGE_CREATE") { const envelope = parseDiscordChatEnvelope(p.d, input.connection); if (envelope) void Promise.resolve(input.onEnvelope(envelope)).catch(() => undefined); } function saveCursor() { if (sessionId && sequence !== null) input.onCursor(encodeDiscordCursor({ sessionId, seq: sequence, ...(resumeGatewayUrl ? { resumeGatewayUrl } : {}) })); } });
       socket.addEventListener("error", () => finish(new Error("Discord Gateway transport failed during handshake")));
       socket.addEventListener("close", (event) => { if (heartbeat) clearInterval(heartbeat); this.active.delete(key); if (!settled) finish(new Error("Discord Gateway closed during handshake")); if (!intentional && settled) input.onDisconnect({ kind: [4003,4004,4013,4014].includes(event.code ?? 0) ? "authentication" : "transport", reason: closeReason("Discord Gateway", event) }); });
     });
@@ -146,6 +151,31 @@ export class DiscordGatewayProviderDriver implements ProviderConnectionDriverV1,
     const id = scalarString(record(await fallback.json())?.id);
     if (!id) throw new Error("Discord dashboard send returned no message id");
     return { providerMessageId: id, transport: "bot" };
+  }
+
+  /**
+   * Updates the bot's presence on the live gateway socket (opcode 3;
+   * Discord has no REST presence road). The payload is remembered per
+   * connection and re-sent after READY/RESUMED, matching the donor's
+   * discord.js setPresence surviving reconnects. Discord allows 5
+   * presence updates per 20 seconds, so a faster repeat fails plainly
+   * instead of being silently dropped by the gateway.
+   */
+  async updateDiscordPresence(input: { tenantId: string; connectionId: string; status: string; activityName?: string; activityType?: number }): Promise<void> {
+    if (!["online", "idle", "dnd", "invisible"].includes(input.status)) throw new Error("Discord presence status must be online, idle, dnd, or invisible.");
+    const activityName = input.activityName?.trim();
+    const activityType = input.activityType ?? 0;
+    if (activityName && (!Number.isInteger(activityType) || activityType < 0 || activityType > 5 || activityType === 4)) throw new Error("Discord presence activity type is not a bot activity type.");
+    const key = connectionKey({ ...input, provider: "discord" });
+    const active = this.active.get(key);
+    if (!active || active.socket.readyState !== 1) throw new Error("Discord gateway connection is unavailable, so presence was not updated.");
+    const nowMs = this.now().getTime();
+    const lastSent = this.presenceSentAt.get(key);
+    if (lastSent !== undefined && nowMs - lastSent < 4_000) throw new Error("Discord presence updates are rate limited to 5 per 20 seconds; wait a few seconds and retry.");
+    const payload = JSON.stringify({ op: 3, d: { since: input.status === "idle" ? nowMs : null, activities: activityName ? [{ name: activityName, type: activityType }] : [], status: input.status, afk: input.status === "idle" } });
+    active.socket.send(payload);
+    this.presenceByKey.set(key, payload);
+    this.presenceSentAt.set(key, nowMs);
   }
 
   async createDiscordForumThread(input:{tenantId:string;connectionId:string;channelId:string;name:string;content:string;idempotencyMarker?:string}):Promise<{threadId:string;messageId:string}>{

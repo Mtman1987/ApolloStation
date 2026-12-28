@@ -79,6 +79,7 @@ export interface StreamWeaverAutomationConsumerOptions {
   discordRole?: (tenantId: string, operation: "add" | "remove", guildId: string, userId: string, roleId: string) => Promise<void>;
   discordChannel?: (tenantId: string, operation: "create" | "delete", guildId: string, channelName: string, channelType: string, channelId: string) => Promise<void>;
   discordReaction?: (tenantId: string, channelId: string, messageId: string, emoji: string) => Promise<void>;
+  discordPresence?: (tenantId: string, status: string, activity: string, activityType: string) => Promise<void>;
   youtubeSend?: (tenantId: string, message: string) => Promise<void>;
   youtubeDelete?: (tenantId: string, messageId: string) => Promise<void>;
   youtubeTimeout?: (tenantId: string, userId: string, durationSeconds: number) => Promise<void>;
@@ -176,6 +177,7 @@ export class StreamWeaverAutomationConsumer {
       ...(options.discordRole ? { discordRole: options.discordRole } : {}),
       ...(options.discordChannel ? { discordChannel: options.discordChannel } : {}),
       ...(options.discordReaction ? { discordReaction: options.discordReaction } : {}),
+      ...(options.discordPresence ? { discordPresence: options.discordPresence } : {}),
       ...(options.youtubeSend ? { youtubeSend: options.youtubeSend } : {}),
       ...(options.youtubeDelete ? { youtubeDelete: options.youtubeDelete } : {}),
       ...(options.youtubeTimeout ? { youtubeTimeout: options.youtubeTimeout } : {}),

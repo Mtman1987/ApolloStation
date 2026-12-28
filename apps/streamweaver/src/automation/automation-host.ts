@@ -277,6 +277,11 @@ export interface AutomationHostServices {
    * discordSend; the bot still needs Discord's Add Reactions
    * permission in that channel, and Discord's refusal surfaces). */
   discordReaction?: (tenantId: string, channelId: string, messageId: string, emoji: string) => Promise<void>;
+  /** Updates the Discord bot's presence. Presence is gateway-only
+   * (opcode 3, no REST road), so this does not ride the provider
+   * grant: provider-runtime forwards it to Chat Gateway, which owns
+   * the Discord socket, and an unavailable socket fails plainly. */
+  discordPresence?: (tenantId: string, status: string, activity: string, activityType: string) => Promise<void>;
   /** Sends a YouTube live chat message through the tenant's SPMT
    * YouTube provider grant (the same provider-chat grant Chat
    * Gateway sends with; the message lands in the channel's active
@@ -813,6 +818,20 @@ export async function addDiscordReaction(
     );
   }
   await services.discordReaction(requireTenant(tenantId), channelId, messageId, emoji);
+}
+
+export async function updateDiscordPresence(
+  status: string,
+  activity: string,
+  activityType: string,
+  tenantId?: string,
+): Promise<void> {
+  if (!services.discordPresence) {
+    throw new Error(
+      "Discord update presence is not connected to the Apollo automation host",
+    );
+  }
+  await services.discordPresence(requireTenant(tenantId), status, activity, activityType);
 }
 
 export async function sendYouTubeMessage(
