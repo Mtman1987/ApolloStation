@@ -1,0 +1,60 @@
+name: Diag test names (throwaway)
+
+on:
+  push:
+    branches:
+      - "diag/**"
+    paths-ignore:
+      - "diag-results/**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  names:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Typecheck (captured explicitly)
+        run: |
+          set +e
+          npm run typecheck > /tmp/typecheck-output.txt 2>&1
+          echo "TYPECHECK_EXIT=$?"
+          mkdir -p diag-results
+          {
+            echo "typecheck errors:"
+            grep -E 'error TS' /tmp/typecheck-output.txt | head -30 || true
+            echo "(no error lines above means the typecheck is clean)"
+          } > diag-results/names.md
+      - name: Build, then run the gate files
+        run: |
+          set +e
+          npm run build 2>&1 | tee /tmp/build-output.txt
+          node --import ./scripts/offline-network-guard.mjs --test tests/streamweaver-async-bic-store.test.mjs tests/streamweaver-async-bot-action-replies.test.mjs tests/streamweaver-async-generation-settings.test.mjs tests/streamweaver-async-ride-store.test.mjs tests/streamweaver-async-social-reaction-store.test.mjs tests/streamweaver-audit-wiring.test.mjs tests/streamweaver-automation-engine.test.mjs tests/streamweaver-avatar-pipeline.test.mjs tests/streamweaver-bic-migration.test.mjs tests/streamweaver-bot-action-replies.test.mjs tests/streamweaver-bot-action-reply-migration.test.mjs tests/streamweaver-bot-relay-hardening.test.mjs tests/streamweaver-chat-gateway.test.mjs tests/streamweaver-checkin-presentation.test.mjs tests/streamweaver-checkin-reward.test.mjs tests/streamweaver-checkin-role.test.mjs tests/streamweaver-cloudflare.test.mjs tests/streamweaver-command-router.test.mjs tests/streamweaver-condensation.test.mjs tests/streamweaver-connections-guidance.test.mjs tests/streamweaver-consolidation.test.mjs tests/streamweaver-currency-transactions.test.mjs tests/streamweaver-device-automation.test.mjs tests/streamweaver-direct-launch.test.mjs tests/streamweaver-donor-command-catalog.test.mjs tests/streamweaver-donor-command-runtime.test.mjs tests/streamweaver-donor-leader-command.test.mjs tests/streamweaver-donor-overlay-routes.test.mjs tests/streamweaver-economy-parity.test.mjs tests/streamweaver-event-actions.test.mjs tests/streamweaver-eventsub-lifecycle.test.mjs tests/streamweaver-flow-ai-builder.test.mjs tests/streamweaver-flow-author-e2e.test.mjs tests/streamweaver-flow-author.test.mjs tests/streamweaver-flow-code.test.mjs tests/streamweaver-flow-graph.test.mjs tests/streamweaver-flow-import.test.mjs tests/streamweaver-flow-packages.test.mjs tests/streamweaver-functionality-port.test.mjs tests/streamweaver-generation-migration.test.mjs tests/streamweaver-gift-binding.test.mjs tests/streamweaver-image-catalog.test.mjs tests/streamweaver-image-moderation.test.mjs tests/streamweaver-media-counterpart.test.mjs tests/streamweaver-mt-permanent-seed.test.mjs tests/streamweaver-nav-groups.test.mjs tests/streamweaver-overlay-runtime.test.mjs tests/streamweaver-overlay-widgets.test.mjs tests/streamweaver-parity-workflows.test.mjs tests/streamweaver-persistence.test.mjs tests/streamweaver-persona-memory.test.mjs tests/streamweaver-pokemon-completion.test.mjs tests/streamweaver-pokemon-runtime.test.mjs tests/streamweaver-pollinations.test.mjs tests/streamweaver-port-runtime.test.mjs tests/streamweaver-provider-awards.test.mjs tests/streamweaver-provider-runtime.test.mjs tests/streamweaver-redeem-actions.test.mjs tests/streamweaver-reference-images.test.mjs tests/streamweaver-research.test.mjs tests/streamweaver-reward-currency.test.mjs tests/streamweaver-ride-migration.test.mjs tests/streamweaver-rides.test.mjs tests/streamweaver-secure-choice.test.mjs tests/streamweaver-shoutout-runtime.test.mjs tests/streamweaver-social-bic.test.mjs tests/streamweaver-social-reaction-migration.test.mjs tests/streamweaver-spacemountain-golive.test.mjs tests/streamweaver-stella-lounge-host.test.mjs tests/streamweaver-suite-bot-actions.test.mjs tests/streamweaver-translation-runtime.test.mjs tests/streamweaver-tts-text.test.mjs tests/streamweaver-twitch-command-adapter.test.mjs tests/streamweaver-twitch-grants.test.mjs tests/streamweaver-voice-auto-send.test.mjs tests/functionality-port-5-wiring.test.mjs tests/functionality-port-6-streamweaver.test.mjs tests/functionality-port-6-voice.test.mjs tests/functionality-port-7-streamweaver-nodes.test.mjs tests/voice-commander-parity.test.mjs 2>&1 | tee /tmp/suite-output.txt
+          true
+      - name: Extract totals and failing names
+        run: |
+          {
+            grep -E '^# (tests|suites|pass|fail|cancelled|skipped|todo)' /tmp/suite-output.txt || true
+            echo ""
+            echo "failing names:"
+            grep -E '^[[:space:]]*not ok [0-9]+' /tmp/suite-output.txt | sed -E 's/^[[:space:]]*not ok [0-9]+ - //; s/^[[:space:]]*not ok [0-9]+[[:space:]]+//; s/[[:space:]]+$//' | sort -u || true
+          } >> diag-results/names.md
+          cat diag-results/names.md
+      - name: Commit results
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add diag-results/names.md
+          git commit -m "diag: gate results"
+          git push origin HEAD
