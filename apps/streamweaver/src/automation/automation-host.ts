@@ -299,6 +299,15 @@ export interface AutomationHostServices {
    * by the owner of the live chat's channel, and YouTube's refusal
    * surfaces). */
   youtubeUnmod?: (tenantId: string, userId: string) => Promise<void>;
+  /** Reads the concurrent viewer count of the tenant's active
+   * YouTube broadcast (liveBroadcasts list to find the broadcast,
+   * then videos liveStreamingDetails.concurrentViewers) through
+   * the tenant's SPMT YouTube provider grant (the same
+   * provider-chat grant as youtubeSend). YouTube only reports the
+   * count while the broadcast has active viewers and the owner
+   * has not hidden it; a missing count surfaces plainly instead
+   * of a fake zero. */
+  youtubeViewerCount?: (tenantId: string) => Promise<number>;
   /** The tenant's configured bot name, for `{{BOT_NAME}}` command triggers. */
   botName?: (tenantId: string) => string | undefined;
   /** The tenant's Twitch channel login, for `%broadcastUser%` variables. */
@@ -830,6 +839,17 @@ export async function unmodYouTubeUser(
     );
   }
   await services.youtubeUnmod(requireTenant(tenantId), userId);
+}
+
+export async function getYouTubeViewerCount(
+  tenantId?: string,
+): Promise<number> {
+  if (!services.youtubeViewerCount) {
+    throw new Error(
+      "YouTube get viewer count is not connected to the Apollo automation host",
+    );
+  }
+  return services.youtubeViewerCount(requireTenant(tenantId));
 }
 
 /** Donor local-config stand-ins: Apollo keeps OBS scene mappings in the

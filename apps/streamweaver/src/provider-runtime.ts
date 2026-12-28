@@ -828,6 +828,35 @@ export class StreamWeaverProviderRuntime {
       const response = await fetchImpl(`https://www.googleapis.com/youtube/v3/liveChat/moderators?id=${encodeURIComponent(moderatorId)}`, { method: "DELETE", headers, signal: AbortSignal.timeout(15_000) });
       if (!response.ok) throw new Error(`YouTube unmod user failed with status ${response.status}.`);
     } : undefined;
+    const youtubeViewerCount = options.providerGrants && options.allowProviderWrites === true ? async (tenantId: string): Promise<number> => {
+      // Same plain-failure discipline as youtubeUnmod: the tenant's
+      // active broadcast is found first (liveBroadcasts list, the
+      // same lookup the chat roads use, matched to the desired
+      // connection's channel), then its concurrent viewer count is
+      // read from videos liveStreamingDetails.concurrentViewers.
+      // YouTube only reports that count while the broadcast has
+      // active viewers and the owner has not hidden it, so a
+      // missing count fails plainly instead of reporting a fake
+      // zero. No active broadcast fails plainly too.
+      const connection = (options.connections ?? []).find((candidate) => candidate.tenantId === tenantId && candidate.provider === "youtube" && candidate.desired);
+      if (!connection) throw new Error("No desired YouTube connection is configured for this tenant.");
+      const grant = await options.providerGrants!.issueProviderGrant(tenantId, "youtube", connection.providerAccountId ?? connection.channelId, "provider-chat", ["https://www.googleapis.com/auth/youtube.force-ssl"], 300);
+      const fetchImpl = options.providerFetch ?? fetch;
+      const headers = { authorization: `Bearer ${grant.credential.accessToken}`, accept: "application/json" };
+      const lookup = await fetchImpl("https://www.googleapis.com/youtube/v3/liveBroadcasts?part=snippet&broadcastStatus=active&broadcastType=all&maxResults=50", { headers, signal: AbortSignal.timeout(15_000) });
+      if (!lookup.ok) throw new Error(`YouTube live broadcast lookup failed with status ${lookup.status}.`);
+      const broadcasts = await lookup.json().catch(() => null) as { items?: Array<{ id?: unknown; snippet?: { channelId?: unknown } }> } | null;
+      const broadcast = broadcasts?.items?.find((item) => !connection.channelId || item.snippet?.channelId === connection.channelId);
+      const broadcastId = typeof broadcast?.id === "string" ? broadcast.id : undefined;
+      if (!broadcastId) throw new Error("No active YouTube broadcast was found for this channel.");
+      const response = await fetchImpl(`https://www.googleapis.com/youtube/v3/videos?part=liveStreamingDetails&id=${encodeURIComponent(broadcastId)}`, { headers, signal: AbortSignal.timeout(15_000) });
+      if (!response.ok) throw new Error(`YouTube viewer count failed with status ${response.status}.`);
+      const videos = await response.json().catch(() => null) as { items?: Array<{ liveStreamingDetails?: { concurrentViewers?: unknown } }> } | null;
+      const raw = videos?.items?.[0]?.liveStreamingDetails?.concurrentViewers;
+      const count = typeof raw === "string" || typeof raw === "number" ? Number(raw) : NaN;
+      if (!Number.isInteger(count) || count < 0) throw new Error("YouTube did not report a concurrent viewer count for this broadcast (it is only reported while the broadcast has active viewers and the owner has not hidden it).");
+      return count;
+    } : undefined;
     this.automation = new StreamWeaverAutomationConsumer({
       databasePath: options.databasePath,
       economy: this.economy,
@@ -856,6 +885,7 @@ export class StreamWeaverProviderRuntime {
       ...(youtubeBan ? { youtubeBan } : {}),
       ...(youtubeMod ? { youtubeMod } : {}),
       ...(youtubeUnmod ? { youtubeUnmod } : {}),
+      ...(youtubeViewerCount ? { youtubeViewerCount } : {}),
       botName: (tenantId) => this.settings.get(tenantId)?.displayName,
       // %broadcastUser% is the tenant's own Twitch channel login (the
       // desired Twitch connection's channelId), never a hardcoded name.

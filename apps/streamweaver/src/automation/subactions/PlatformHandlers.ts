@@ -5,14 +5,14 @@
 import { SubAction } from '../types.js';
 import { ExecutionContext } from '../SubActionExecutor.js';
 import { SubActionHandlerResult } from './SubActionHandlers.js';
-import { addDiscordReaction, addDiscordRole, createDiscordChannel, deleteDiscordChannel, removeDiscordRole, sendDiscordDM, sendDiscordMessage, deleteYouTubeMessage, sendYouTubeMessage, timeoutYouTubeUser, banYouTubeUser, modYouTubeUser, unmodYouTubeUser } from '../automation-host.js';
+import { addDiscordReaction, addDiscordRole, createDiscordChannel, deleteDiscordChannel, removeDiscordRole, sendDiscordDM, sendDiscordMessage, deleteYouTubeMessage, sendYouTubeMessage, timeoutYouTubeUser, banYouTubeUser, modYouTubeUser, unmodYouTubeUser, getYouTubeViewerCount } from '../automation-host.js';
 
 
 // The platform service setters below are never called by the Apollo host
 // (only Discord send-message, send-DM, add/remove role,
 // create/delete channel, and add reaction, plus YouTube send,
-// delete chat message, timeout user, ban user, mod user, and unmod user,
-// have real host
+// delete chat message, timeout user, ban user, mod user, unmod user,
+// and get viewer count, have real host
 // roads, bound in provider-runtime to the tenant's SPMT provider
 // grants),
 // so these handlers used to log and report success for actions that never
@@ -451,16 +451,12 @@ export class YouTubeHandlers {
     try {
       console.log(`[YouTube] Get viewer count`);
       
-      let viewerCount = 0;
-      
-      if (!this.youtubeService?.getViewerCount) {
-      
-        return notConnected('YouTube', 'get viewer count');
-      
-      }
-      
-      if (this.youtubeService) {
+      let viewerCount: number;
+
+      if (this.youtubeService?.getViewerCount) {
         viewerCount = await this.youtubeService.getViewerCount();
+      } else {
+        viewerCount = await getYouTubeViewerCount(context.tenantId);
       }
       
       return {
