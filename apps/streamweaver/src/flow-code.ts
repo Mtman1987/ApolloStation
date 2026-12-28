@@ -6,6 +6,9 @@ export interface StreamWeaverFlowCodeContextV1 {
   targetUser: string;
   lastOutput: string;
   vars: Record<string, string>;
+  /** Injectable for tests; defaults to the wall clock / Math.random. */
+  nowMs?: number;
+  random?: () => number;
 }
 
 type FlowCodeValue = string | number | boolean | null | FlowCodeValue[];
@@ -21,11 +24,11 @@ const FORBIDDEN_NAMES = new Set(["constructor","prototype","__proto__"]);
 const OPERATIONS = new Set([
   "trim", "lower", "upper", "string", "number", "length", "add", "subtract", "multiply", "divide", "mod",
   "abs", "round", "floor", "ceil", "min", "max", "contains", "startsWith", "endsWith", "replace", "slice",
-  "split", "join", "pick", "default", "json",
+  "split", "join", "pick", "default", "json", "power", "random", "datetime",
 ]);
 
 /**
- * Flow Code is deliberately not JavaScript. It is a deterministic, side-effect-free
+ * Flow Code is deliberately not JavaScript. It is a side-effect-free
  * value pipeline used inside ordinary StreamWeaver templates: {{= argsText | trim | upper }}.
  * It cannot access network, files, credentials, globals, prototypes, eval, or arbitrary functions.
  */
@@ -71,8 +74,9 @@ function parseStage(source: string): Stage {
 function validateArity(name: string, count: number) {
   const zero = ["trim","lower","upper","string","number","length","abs","round","floor","ceil","json"];
   if (zero.includes(name) && count !== 0) throw new Error(`${name}() does not take arguments`);
-  const one = ["add","subtract","multiply","divide","mod","contains","startsWith","endsWith","split","join","pick","default"];
+  const one = ["add","subtract","multiply","divide","mod","power","contains","startsWith","endsWith","split","join","pick","default","datetime"];
   if (one.includes(name) && count !== 1) throw new Error(`${name}() requires one argument`);
+  if (name === "random" && count !== 2) throw new Error("random() requires min and max arguments");
   if (name === "replace" && count !== 2) throw new Error("replace() requires search and replacement arguments");
   if (name === "slice" && (count < 1 || count > 2)) throw new Error("slice() requires start and optional end arguments");
   if ((name === "min" || name === "max") && count < 1) throw new Error(`${name}() requires at least one comparison value`);
@@ -145,6 +149,21 @@ function applyStage(stage: Stage, current: FlowCodeValue, context: StreamWeaverF
     case "pick": return Array.isArray(current) ? current[integer(args[0])] ?? "" : text(current).charAt(integer(args[0]));
     case "default": return current === null || current === "" ? args[0] ?? "" : current;
     case "json": return JSON.stringify(current);
+    case "power": { const value = Math.pow(finite(current), finite(args[0])); if (!Number.isFinite(value)) throw new Error("Flow Code power result is not finite"); return value; }
+    // Donor Random Number node: inclusive integer between min and max.
+    case "random": {
+      const min = integer(args[0]), max = integer(args[1]);
+      if (max < min || max - min > 1_000_000_000) throw new Error("Flow Code random() needs min <= max within a billion");
+      const roll = context.random ? context.random() : Math.random();
+      if (!(roll >= 0 && roll < 1)) throw new Error("Flow Code random source is out of range");
+      return min + Math.floor(roll * (max - min + 1));
+    }
+    // Donor Get Date/Time node tokens, local time like the donor.
+    case "datetime": {
+      const format = text(args[0]); if (!format || format.length > 120) throw new Error("Flow Code datetime() needs a format up to 120 characters");
+      const now = new Date(context.nowMs ?? Date.now()), pad = (n: number) => String(n).padStart(2, "0");
+      return format.replaceAll("YYYY", String(now.getFullYear())).replaceAll("MM", pad(now.getMonth() + 1)).replaceAll("DD", pad(now.getDate())).replaceAll("HH", pad(now.getHours())).replaceAll("mm", pad(now.getMinutes())).replaceAll("ss", pad(now.getSeconds()));
+    }
     default: throw new Error("Unsupported Flow Code operation");
   }
 }

@@ -4,6 +4,7 @@ import type { StreamWeaverBotActionExecutorV1, StreamWeaverBotActorRoleV1 } from
 import type { StreamWeaverCommandStateV1 } from "./command-router.js";
 import { assertStreamWeaverFlowRunnable, StreamWeaverFlowPackageStore, type StreamWeaverFlowActionV1, type StreamWeaverFlowPackageV1, type StreamWeaverFlowCommandV1 } from "./flow-packages.js";
 import { renderFlowCodeExpression } from "./flow-code.js";
+import { createHash } from "node:crypto";
 
 export interface StreamWeaverNativeFlowExecutorV1 { execute(donorId: string, delivery: NormalizedChatDeliveryV1): Promise<string | undefined>; }
 export interface StreamWeaverFlowServicesV1 {
@@ -12,9 +13,11 @@ export interface StreamWeaverFlowServicesV1 {
   device?(input:{delivery:NormalizedChatDeliveryV1;deviceId:string;ownerUserId:string;action:string;payload:Record<string,unknown>;requestId:string}):Promise<{jobId:string}|{output:string}>;
   assistant?(input:{delivery:NormalizedChatDeliveryV1;prompt:string;requestId:string}):Promise<{status:"accepted";jobId:string}|{status:"unavailable";reason:string}>;
   getJob?(tenantId:string,jobId:string):Promise<ExecutionJobV1>;
+  http?(input:{url:string;method:string;headers:Record<string,string>;body?:string}):Promise<{status:number;text:string}>;
+  moderation?(input:{delivery:NormalizedChatDeliveryV1;operation:string;userName:string;durationSeconds?:number;reason?:string;messageId?:string;enabled?:boolean;requestId:string}):Promise<string>;
 }
 type Outcome="success"|"true"|"false";
-interface StepResult { text:string; output:string; outcome:Outcome; }
+interface StepResult { text:string; output:string; outcome:Outcome; break?:boolean; }
 interface FlowExecution {
   delivery:NormalizedChatDeliveryV1; package:StreamWeaverFlowPackageV1; command:StreamWeaverFlowCommandV1;
   state:"running"|"waiting"|"failed"|"succeeded"; variables:Record<string,string>; queue:string[]; visited:string[];
@@ -81,7 +84,7 @@ export class StreamWeaverInstalledFlowConsumer {
         if(result.output){run.variables.lastOutput=result.output;if(action.config.saveAs)run.variables[String(action.config.saveAs)]=result.output;}
         run.steps.push({actionId:id,type:action.type,state:action.enabled?"succeeded":"skipped",output:result.output,outcome:result.outcome});
         run.visited.push(id);run.queue.shift();delete run.pending;
-        for(const next of successors(run.command,id,result.outcome))if(!run.visited.includes(next)&&!run.queue.includes(next))run.queue.push(next);
+        if(result.break)run.queue.length=0;else for(const next of successors(run.command,id,result.outcome))if(!run.visited.includes(next)&&!run.queue.includes(next))run.queue.push(next);
         this.save(run);
       }
       run.state="succeeded";this.save(run);
@@ -100,7 +103,7 @@ export class StreamWeaverInstalledFlowConsumer {
     const command=item.commands.find(c=>c.id===commandId);if(!command)throw new Error("Flow preview command does not exist");
     const run:FlowExecution={delivery,package:item,command,state:"running",variables:{},queue:roots(command),visited:[],steps:[],replies:[],results:{},cooldownKey:"",occurredAt:new Date(this.nowMs()).toISOString()};
     const outputs:Array<{actionId:string;type:StreamWeaverFlowActionV1["type"];text:string}>=[];
-    while(run.queue.length){const id=run.queue.shift()!;if(run.visited.includes(id))continue;const action=item.actions.find(a=>a.id===id)!,result:StepResult=action.enabled?await this.step(action,delivery,run,true):{text:"",output:"",outcome:action.type==="condition"?"false":"success"};run.visited.push(id);if(result.output){run.variables.lastOutput=result.output;if(action.config.saveAs)run.variables[String(action.config.saveAs)]=result.output;}if(result.text)outputs.push({actionId:id,type:action.type,text:result.text});for(const next of successors(command,id,result.outcome))if(!run.visited.includes(next))run.queue.push(next);}
+    while(run.queue.length){const id=run.queue.shift()!;if(run.visited.includes(id))continue;const action=item.actions.find(a=>a.id===id)!,result:StepResult=action.enabled?await this.step(action,delivery,run,true):{text:"",output:"",outcome:action.type==="condition"?"false":"success"};run.visited.push(id);if(result.output){run.variables.lastOutput=result.output;if(action.config.saveAs)run.variables[String(action.config.saveAs)]=result.output;}if(result.text)outputs.push({actionId:id,type:action.type,text:result.text});if(result.break)run.queue.length=0;else for(const next of successors(command,id,result.outcome))if(!run.visited.includes(next))run.queue.push(next);}
     return {command,outputs};
   }
   private match(message:NormalizedChatMessageV1){
@@ -124,6 +127,12 @@ export class StreamWeaverInstalledFlowConsumer {
     if(action.type==="send-chat"){const text=render(action.config.text);return result(text,text);}
     if(action.type==="set-variable"){
       const key=String(action.config.key??action.config.name??"");if(!/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(key))throw new Error("Choose a variable name using letters, numbers, and underscores");
+      if(action.config.scope==="user"||action.config.scope==="user-get"){
+        const login=render(action.config.userName).replace(/^@/,"").toLowerCase();if(!/^[a-z0-9_]{1,64}$/.test(login))throw new Error("Per-user variables need a user name");
+        const scopeId=`${run.package.packageId}:user:${login}`;
+        if(action.config.scope==="user-get"){const sourceKey=String(action.config.sourceKey??key);const value=this.packages.variables(delivery.message.tenantId,scopeId)[sourceKey]??render(action.config.defaultValue);run.variables[key]=value;return result(value);}
+        const value=render(action.config.value);run.variables[key]=value;if(!preview)this.packages.setVariable(delivery.message.tenantId,scopeId,key,value);return result(value);
+      }
       const value=render(action.config.value);run.variables[key]=value;
       if(action.config.scope==="persistent"&&!preview)this.packages.setVariable(delivery.message.tenantId,run.package.packageId,key,value);
       return result(value);
@@ -192,6 +201,33 @@ export class StreamWeaverInstalledFlowConsumer {
       if(response.result?.jobId&&state&&state!=="succeeded")throw new PendingStep({actionId:action.id,jobId:String(response.result.jobId)});
       return result(response.response,action.config.sendResult===false||action.config.sendResult==="false"?"":response.response);
     }
+    if(action.type==="break")return {output:"",text:"",outcome:"success",break:true};
+    if(action.type==="file-write"||action.type==="file-read"){
+      const file=render(action.config.file).trim();if(!file||file.length>300||/[\0]/.test(file))throw new Error("File steps need a file name");
+      const name="f"+createHash("sha256").update(file).digest("hex").slice(0,40),scopeId=`${run.package.packageId}:file`;
+      if(action.type==="file-read"){const value=this.packages.variables(delivery.message.tenantId,scopeId)[name]??"";if(action.config.saveAs)run.variables[String(action.config.saveAs)]=value;return result(value);}
+      const text=render(action.config.text),prior=action.config.append===true?this.packages.variables(delivery.message.tenantId,scopeId)[name]??"":"",value=(prior+text).slice(0,16000);
+      if(!preview)this.packages.setVariable(delivery.message.tenantId,scopeId,name,value);return result(value);
+    }
+    if(action.type==="http-request"){
+      const url=new URL(render(action.config.url));if(url.protocol!=="https:"||url.username||url.password||/^(localhost|127\.|10\.|192\.168\.|169\.254\.|::1|0\.)/i.test(url.hostname)||/^172\.(1[6-9]|2\d|3[01])\./.test(url.hostname))throw new Error("HTTP steps need a public HTTPS URL");
+      const method=String(action.config.method??"GET").toUpperCase();if(!["GET","POST","PUT","PATCH","DELETE"].includes(method))throw new Error("HTTP method is unsupported");
+      const rawHeaders=typeof action.config.headers==="string"&&action.config.headers.trim()?JSON.parse(render(action.config.headers)):record(action.config.headers)??{};
+      const headers:Record<string,string>={};for(const [k,v] of Object.entries(rawHeaders)){if(/^(authorization|cookie|host|content-length)$/i.test(k))throw new Error("HTTP credential headers are not allowed in flows");headers[k]=render(v);}
+      const body=action.config.body===undefined||method==="GET"?undefined:render(action.config.body).slice(0,16000);
+      if(preview)return result("",`Would ${method} ${url.origin}${url.pathname}`);
+      const response=this.services.http?await this.services.http({url:url.toString(),method,headers,...(body===undefined?{}:{body})}):await defaultHttp({url:url.toString(),method,headers,...(body===undefined?{}:{body})});
+      if(response.status<200||response.status>=300)throw new Error(`HTTP request failed (${response.status})`);
+      const value=response.text.slice(0,16000);if(action.config.saveAs)run.variables[String(action.config.saveAs)]=value;return result(value);
+    }
+    if(action.type==="twitch-moderation"){
+      if(roleLevel(actorRole(delivery.message))<roleLevel("moderator"))throw new Error("Twitch moderation steps require moderator access");
+      const operation=String(action.config.operation??"");
+      if(preview)return result("",`Would run Twitch moderation: ${operation}`);
+      if(!this.services.moderation)throw new Error("Twitch moderation is unavailable for this flow");
+      const output=await this.services.moderation({delivery,operation,userName:render(action.config.userName).replace(/^@/,""),durationSeconds:Number(action.config.durationSeconds??action.config.duration??600),reason:render(action.config.reason),messageId:render(action.config.messageId),enabled:action.config.enabled!==false,requestId:`flow-mod:${delivery.deliveryId}:${action.id}`});
+      return result(output);
+    }
     if(action.type==="run-native"){
       const donorId=String(action.config.donorId??"");if(!this.nativeActions||!donorId)throw new Error("The native StreamWeaver capability is unavailable");
       const output=await this.nativeActions.execute(donorId,delivery)??"";return result(output,output);
@@ -207,6 +243,7 @@ export class StreamWeaverInstalledFlowConsumer {
   }
   private send(delivery:NormalizedChatDeliveryV1,text:string,stepId="status"){return this.egress.send({schemaVersion:1,tenantId:delivery.message.tenantId,provider:delivery.message.provider,connectionId:delivery.message.connectionId,channelId:delivery.message.channelId,text,idempotencyKey:`streamweaver-flow:${delivery.deliveryId}:${stepId}`,replyToMessageId:delivery.message.messageId});}
 }
+async function defaultHttp(input:{url:string;method:string;headers:Record<string,string>;body?:string}){const r=await fetch(input.url,{method:input.method,headers:input.headers,redirect:"error",signal:AbortSignal.timeout(10000),...(input.body===undefined?{}:{body:input.body})});return {status:r.status,text:(await r.text()).slice(0,16000)};}
 function roots(command:StreamWeaverFlowCommandV1){return command.actionIds.slice(0,1);}
 function successors(command:StreamWeaverFlowCommandV1,id:string,outcome:Outcome){if(command.edges!==undefined)return command.edges.filter(e=>e.source===id&&(!e.outcome||e.outcome===outcome)).map(e=>e.target);const next=command.actionIds[command.actionIds.indexOf(id)+1];return next?[next]:[];}
 export function renderFlowTemplate(value:string,message:NormalizedChatMessageV1,variables:Record<string,string>){

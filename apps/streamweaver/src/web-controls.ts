@@ -23,6 +23,7 @@ import { fetchAppPlatformSnapshot, fetchAppSessionContext, readJsonBody, require
 import { SpmtClient } from "@spmt/sdk";
 import { routeSpmtSuiteAction, spmtSuiteActionDescriptor, type ChatProviderV1, type ExecutionWorkerProjectionV1, type ExecutionJobV1, type NormalizedChatDeliveryV1, type SpmtOperationModeV1 } from "@spmt/contracts";
 import { STREAMWEAVER_BOT_ACTION_CATALOG, detectStreamWeaverBotAction } from "./bot-action-runtime.js";
+import { detectStreamWeaverVoiceBuiltin } from "./voice-builtins.js";
 import { MemoryStreamWeaverCommandState } from "./command-router.js";
 import { StreamWeaverDonorCommandConsumer } from "./donor-command-runtime.js";
 import { DefaultStreamWeaverDonorCommandServices } from "./donor-command-services.js";
@@ -491,6 +492,17 @@ export class StreamWeaverWebControls {
     if(body.research===true&&!this.runtimeSettings?.research(context.tenantId).enabled)throw new Error("Enable research in Research preferences before using this form.");
     const requestId=idempotency(body.idempotencyKey,"voice"), occurredAt=new Date().toISOString();
     const reply=(status:number,value:Record<string,unknown>)=>{if(destination!=="private")this.runtimeSettings?.recordVoice(context.tenantId,this.actor(context).id,requestId,{requestId,message,destination,occurredAt,...value});return sendJson(response,status,value);};
+    const builtin = detectStreamWeaverVoiceBuiltin(message);
+    if (builtin && builtin.action !== "translation") {
+      this.requireOwner(context);
+      if (!this.community) throw new Error("Stream operations storage is not configured");
+      if (this.operationMode !== "active") throw new Error("Live stream presentation is disabled in this environment");
+      const payload: Record<string, unknown> = { action: builtin.action, source: "voice-commander" };
+      if (builtin.action === "voice-shoutout") payload.username = builtin.username;
+      const queued = this.community.requestTask(context.tenantId, idempotency(body.idempotencyKey, "voice-builtin"), payload);
+      return reply(202, { schemaVersion: 1, kind: "voice-builtin", action: builtin.action, ...(builtin.action === "voice-shoutout" ? { username: builtin.username } : {}), requestId: queued.requestId });
+    }
+    if (builtin?.action === "translation") return reply(200, { schemaVersion: 1, kind: "voice-builtin", action: "translation", enabled: builtin.enabled });
     const detected = detectStreamWeaverBotAction(message);
     const userId = String(context.session.actorId ?? "");
     if (!userId) throw new Error("The signed-in user identity is unavailable");

@@ -108,6 +108,27 @@ export class StreamWeaverTwitchCommandAdapter {
     return target;
   }
 
+  async moderate(tenantId:string,input:{operation:string;userName:string;durationSeconds?:number;reason?:string;messageId?:string;enabled?:boolean}){
+    const grant=await this.ready(tenantId,"moderation:manage"),moderatorId=grant.moderatorId??grant.broadcasterId;
+    if(input.operation==="clear-chat"||input.operation==="delete-message"){
+      const params:Record<string,string>={broadcaster_id:grant.broadcasterId,moderator_id:moderatorId};
+      if(input.operation==="delete-message"){if(!input.messageId)throw new Error("Delete message needs a message ID");params.message_id=cleanId(input.messageId,"messageId");}
+      await this.request<void>(grant,this.url("/moderation/chat",params),{method:"DELETE"});return input.operation==="clear-chat"?"Chat cleared.":"Message deleted.";
+    }
+    if(input.operation==="slow-mode"){
+      const wait=Math.min(120,Math.max(3,Math.floor(input.durationSeconds??30)));
+      await this.request<void>(grant,this.url("/chat/settings",{broadcaster_id:grant.broadcasterId,moderator_id:moderatorId}),{method:"PATCH",body:{slow_mode:input.enabled!==false,...(input.enabled!==false?{slow_mode_wait_time:wait}:{})}});
+      return input.enabled!==false?`Slow mode on (${wait}s).`:"Slow mode off.";
+    }
+    if(!["timeout","ban","unban"].includes(input.operation))throw new Error("Unsupported Twitch moderation operation");
+    const target=await this.lookupUserWithGrant(grant,input.userName);if(!target)throw new Error(`Twitch user ${input.userName} was not found`);
+    const endpoint=this.url("/moderation/bans",{broadcaster_id:grant.broadcasterId,moderator_id:moderatorId});
+    if(input.operation==="unban"){await this.request<void>(grant,this.url("/moderation/bans",{broadcaster_id:grant.broadcasterId,moderator_id:moderatorId,user_id:target.id}),{method:"DELETE"});return `@${target.login} unbanned.`;}
+    const duration=input.operation==="timeout"?Math.min(1209600,Math.max(1,Math.floor(input.durationSeconds??600))):undefined;
+    await this.request(grant,endpoint,{method:"POST",body:{data:{user_id:target.id,...(duration?{duration}:{}),...(input.reason?{reason:String(input.reason).slice(0,500)}:{})}}});
+    return input.operation==="timeout"?`@${target.login} timed out for ${duration}s.`:`@${target.login} banned.`;
+  }
+
   private async lookupUserWithGrant(grant:Extract<StreamWeaverTwitchGrantResultV1,{status:"ready"}>,login:string){
     const payload=await this.request<{data?:Array<{id?:string;login?:string;display_name?:string;profile_image_url?:string}>}>(grant,this.url("/users",{login:cleanLogin(login)}));
     const row=payload.data?.[0]; if(!row?.id||!row.login)return undefined;

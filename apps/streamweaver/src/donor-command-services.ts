@@ -77,6 +77,7 @@ export class DefaultStreamWeaverDonorCommandServices implements StreamWeaverDono
   }
 
   private async moderation(invocation:StreamWeaverDonorCommandInvocationV1){
+    if(invocation.canonicalTrigger==="!raidmessage")return this.delegate(this.options.moderation,invocation);
     if(!invocation.actor.isModerator)return {handled:true,text:`@${invocation.actor.displayName}, only mods can use that!`};
     if(invocation.canonicalTrigger==="!so"&&this.options.moderation)return this.delegate(this.options.moderation,invocation);
     if(this.options.twitch){
