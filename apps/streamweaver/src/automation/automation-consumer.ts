@@ -84,6 +84,7 @@ export interface StreamWeaverAutomationConsumerOptions {
   youtubeBan?: (tenantId: string, userId: string) => Promise<void>;
   youtubeMod?: (tenantId: string, userId: string) => Promise<void>;
   youtubeUnmod?: (tenantId: string, userId: string) => Promise<void>;
+  youtubeViewerCount?: (tenantId: string) => Promise<number>;
   botName?: (tenantId: string) => string | undefined;
   broadcastUser?: (tenantId: string) => string | undefined;
   log?: (message: string) => void;
@@ -176,6 +177,7 @@ export class StreamWeaverAutomationConsumer {
       ...(options.youtubeBan ? { youtubeBan: options.youtubeBan } : {}),
       ...(options.youtubeMod ? { youtubeMod: options.youtubeMod } : {}),
       ...(options.youtubeUnmod ? { youtubeUnmod: options.youtubeUnmod } : {}),
+      ...(options.youtubeViewerCount ? { youtubeViewerCount: options.youtubeViewerCount } : {}),
       ...(options.botName ? { botName: options.botName } : {}),
       ...(options.broadcastUser
         ? { broadcastUser: options.broadcastUser }

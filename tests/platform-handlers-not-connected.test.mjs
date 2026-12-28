@@ -34,6 +34,7 @@ test("unbound Discord/YouTube/Kick handlers fail plainly, never fake success", a
     [YouTubeHandlers.handleYouTubeModUser({ userId: "UC1234567890123456789012" }, ctx), /YouTube mod user is not connected/],
     // Unmod user has a host road now; unbound it fails plainly.
     [YouTubeHandlers.handleYouTubeUnmodUser({ userId: "UC1234567890123456789012" }, ctx), /YouTube unmod user is not connected/],
+    // Get viewer count has a host road now; unbound it fails plainly.
     [YouTubeHandlers.handleYouTubeGetViewerCount({}, ctx), /YouTube get viewer count is not connected/],
     [KickHandlers.handleKickSendMessage({ message: "hi" }, ctx), /Kick send message is not connected/],
     [KickHandlers.handleKickBanUser({ userName: "someone" }, ctx), /Kick ban user is not connected/],
