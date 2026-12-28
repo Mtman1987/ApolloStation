@@ -15,6 +15,7 @@ import { StreamWeaverTwitchEventSub, type StreamWeaverTwitchEvent } from "./twit
 import { STREAMWEAVER_DONOR_COMMANDS } from "./donor-command-catalog.js";
 import { StreamWeaverCommunityStore } from "./community-store.js";
 import { StreamWeaverCommunityRuntime } from "./community-runtime.js";
+import { StreamWeaverDonorWorkflowCommands } from "./donor-workflow-commands.js";
 import { StreamWeaverPokemonStore } from "./pokemon-store.js";
 import {StreamWeaverResearchConversation,streamWeaverResearchIntent} from "./research-mode.js";
 import {createHash} from "node:crypto";
@@ -190,16 +191,18 @@ export class StreamWeaverProviderRuntime {
     if(this.twitch&&options.allowProviderWrites===true)this.presentation=new StreamWeaverPresentationRuntime({store:this.community,shoutoutStore:this.shoutoutStore,twitch:this.twitch,client:options.client,personas:this.settings,connections:options.connections??[],egress:options.egress,...(options.awardNebulaCheckinBonus?{awardNebulaCheckinBonus:options.awardNebulaCheckinBonus}:{})});
     if(this.twitch&&options.allowProviderWrites===true&&options.simulation!==true&&(options.connections??[]).some(connection=>connection.tenantId==="spacemountainlive"&&connection.provider==="twitch"&&connection.desired))this.stellaLoungeHost=new StreamWeaverStellaLoungeHost({store:new SqliteStreamWeaverStellaLoungeHostStore(options.databasePath),community:this.community,twitch:this.twitch,connections:options.connections??[],egress:options.egress,...(options.nowMs?{nowMs:options.nowMs}:{})});
     this.messageObservers.push({id:"streamweaver.welcome",observe:message=>{if(message.provider==="twitch"&&!message.actor.isBot&&!STREAMWEAVER_KNOWN_BOTS.has(message.actor.username.toLowerCase()))this.community.welcome(message.tenantId,message.provider,message.actor.providerUserId,message.actor.displayName??message.actor.username,message.actor.username);}});
+    const workflowCommands=new StreamWeaverDonorWorkflowCommands(this.community,this.economy,this.pokemon);
+    const socialActions=new StreamWeaverSocialActionExecutor(options.client,options.simulation===true?undefined:this.socialReactions);
     const community=new StreamWeaverCommunityRuntime(this.community,this.economy,options.client,options.allowAssistant!==false,options.simulation!==true&&options.allowProviderWrites===true,this.twitch?activeRideLookup(this.community,this.twitch,options.client):undefined,options.awardNebulaCheckinBonus);
     const services = new DefaultStreamWeaverDonorCommandServices({
-      watchtime:{execute:i=>community.watchtime(i)},community:{execute:i=>community.community(i)},redeems:{execute:i=>community.redeem(i)},translation:this.translationRuntime,
+      watchtime:{execute:i=>community.watchtime(i)},community:{execute:i=>workflowCommands.execute(i)??community.community(i)},redeems:{execute:i=>community.redeem(i)},translation:this.translationRuntime,
       ...(this.twitch?{twitch:this.twitch}:{}),
       links:this.runtimeSettings,
-      moderation:{execute:invocation=>{if(invocation.canonicalTrigger!=="!so")return undefined;if(!this.presentation)throw new Error("Live shoutouts are unavailable in this environment");const username=(invocation.target?.username??invocation.args[0]??"").replace(/^@/,"");if(!/^[a-zA-Z0-9_]{1,25}$/.test(username))throw new Error("Usage: !so @username");this.community.requestTask(invocation.tenantId,invocation.deliveryId,{action:"shoutout",username});return `Shoutout queued for @${username}.`;}},
+      moderation:{execute:invocation=>{const workflow=workflowCommands.execute(invocation);if(workflow!==undefined)return workflow;if(invocation.canonicalTrigger!=="!so")return undefined;if(!this.presentation)throw new Error("Live shoutouts are unavailable in this environment");const username=(invocation.target?.username??invocation.args[0]??"").replace(/^@/,"");if(!/^[a-zA-Z0-9_]{1,25}$/.test(username))throw new Error("Usage: !so @username");this.community.requestTask(invocation.tenantId,invocation.deliveryId,{action:"shoutout",username});return `Shoutout queued for @${username}.`;}},
       pokemon:{execute:invocation=>executePokemonCommand(this.pokemon,invocation)},
 
       bic:new StreamWeaverBicCommandExecutor(new StreamWeaverBicRuntime({store:this.bic,client:options.client})),
-      socialEffects:new StreamWeaverSocialActionExecutor(options.client,options.simulation===true?undefined:this.socialReactions),
+      socialEffects:{execute:invocation=>workflowCommands.execute(invocation)??socialActions.execute(invocation)},
       persona:secureChoiceExecutor,
       system:{execute:invocation=>invocation.canonicalTrigger==="!commands" ? `Installed commands: ${this.flows.listInstalledPackages(invocation.tenantId).flatMap(pkg=>pkg.commands.filter(c=>c.enabled).map(c=>c.trigger)).join(", ") || "none"}. Currency: !points, !givepoints, !gamble, !pleader.` : community.system(invocation)}
     });
@@ -220,6 +223,7 @@ export class StreamWeaverProviderRuntime {
         const result=await options.client.createExecutionJob(tenantId,{ownerAppId:"streamweaver",capabilityId:"companion.device.command.v1",executionOwner:"companion",billedUserId:ownerUserId,meteredResource:"hosted-worker-minutes",usageQuantity:1,executionTarget:"companion",meteringTarget:"companion",input:{command:{schemaVersion:1,tenantId,commandId:requestId,idempotencyKey:requestId,sourceAppId:"streamweaver",targetDeviceId:deviceId,capability,action,payload,requestedByUserId:ownerUserId,requestedAt:delivery.message.occurredAt,requiresConfirmation:false,confirmed:false}}},requestId);
         return {jobId:result.job.id};
       },
+      moderation:async({delivery,operation,userName,durationSeconds,reason,messageId,enabled})=>{if(options.simulation)return `Simulated Twitch moderation: ${operation}`;if(options.allowProviderWrites!==true||!this.twitch)throw new Error("Twitch moderation is disabled in this environment");return this.twitch.moderate(delivery.message.tenantId,{operation,userName,...(durationSeconds===undefined?{}:{durationSeconds}),...(reason?{reason}:{}),...(messageId?{messageId}:{}),...(enabled===undefined?{}:{enabled})});},
       getJob:(tenantId,jobId)=>options.simulation&&jobId.startsWith("simulation:")?Promise.resolve({id:jobId,tenantId,state:"succeeded",result:{text:jobId.includes(":assistant:")?"Simulated assistant response.":"Simulated speech playback."}} as unknown as import("@spmt/contracts").ExecutionJobV1):options.client.getExecutionJob(tenantId,jobId),
       points:async({delivery,delta,ownerUserId,requestId})=>{const userId=delivery.message.actor.canonicalUserId;if(!userId)throw new Error("Link your account before using streamer currency flows");const wallet=await new StreamWeaverAdminEconomy(this.economy,delivery.message.tenantId,{listCanonicalUserIds:()=>[userId]}).addPoints(userId,delta,createHash("sha256").update(requestId).digest("hex"),{actorId:ownerUserId});return wallet.balance;},
       speech:async({delivery,text,voice,requestId})=>{
