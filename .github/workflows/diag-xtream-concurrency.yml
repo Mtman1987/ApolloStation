@@ -1,11 +1,6 @@
 name: Diag Xtream concurrency (throwaway)
 
 on:
-  push:
-    branches:
-      - "diag/**"
-    paths-ignore:
-      - "diag-results/**"
   workflow_dispatch:
 
 permissions:

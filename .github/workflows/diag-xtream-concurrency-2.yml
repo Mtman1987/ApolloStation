@@ -1,0 +1,55 @@
+name: Diag Xtream concurrency 2 (throwaway)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  xtream-concurrency-2:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Pull stream 2 alone, then swapped-order concurrent pulls
+        env:
+          XTREAM_BASE: ${{ secrets.HEARMEOUT_XTREAM_BASE_URL }}
+          XTREAM_USER: ${{ secrets.HEARMEOUT_XTREAM_USERNAME }}
+          XTREAM_PASS: ${{ secrets.HEARMEOUT_XTREAM_PASSWORD }}
+        run: |
+          set +e
+          mkdir -p diag-results
+          OUT=diag-results/xtream-concurrency-2.md
+          ID1=2731109; EXT1=mp4
+          ID2=2730274; EXT2=mp4
+          {
+            echo "# Xtream concurrency diag 2 (swap test)"
+            echo ""
+            echo "started_utc: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "stream_1_id: $ID1"
+            echo "stream_1_ext: $EXT1"
+            echo "stream_2_id: $ID2"
+            echo "stream_2_ext: $EXT2"
+          } > "$OUT"
+          CTRL2=$(curl -sL -o /dev/null -w "%{http_code} %{size_download}" --max-time 12 "$XTREAM_BASE/movie/$XTREAM_USER/$XTREAM_PASS/$ID2.$EXT2")
+          echo "control_stream_2_alone_12s (http_code bytes_downloaded): $CTRL2" >> "$OUT"
+          curl -sL -o /dev/null -w "%{http_code} %{size_download}" --max-time 25 "$XTREAM_BASE/movie/$XTREAM_USER/$XTREAM_PASS/$ID2.$EXT2" > /tmp/swap2.txt 2>/dev/null &
+          P2=$!
+          sleep 2
+          curl -sL -o /dev/null -w "%{http_code} %{size_download}" --max-time 25 "$XTREAM_BASE/movie/$XTREAM_USER/$XTREAM_PASS/$ID1.$EXT1" > /tmp/swap1.txt 2>/dev/null &
+          P1=$!
+          wait $P2
+          wait $P1
+          echo "swapped_stream_2_started_first_25s (http_code bytes_downloaded): $(cat /tmp/swap2.txt)" >> "$OUT"
+          echo "swapped_stream_1_started_second_25s (http_code bytes_downloaded): $(cat /tmp/swap1.txt)" >> "$OUT"
+          echo "finished_utc: $(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$OUT"
+          cat "$OUT"
+      - name: Commit results
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add diag-results/xtream-concurrency-2.md
+          git commit -m "diag: xtream concurrency 2 results"
+          git push origin HEAD
