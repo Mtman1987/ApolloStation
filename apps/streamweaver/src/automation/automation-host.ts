@@ -253,6 +253,13 @@ export interface AutomationHostServices {
    * discordSend; the bot still needs Discord's Manage Roles
    * permission in that guild, and Discord's refusal surfaces). */
   discordRole?: (tenantId: string, operation: "add" | "remove", guildId: string, userId: string, roleId: string) => Promise<void>;
+  /** Creates/deletes a Discord guild channel through the tenant's
+   * SPMT Discord provider grant (the same provider-chat grant as
+   * discordSend; the bot still needs Discord's Manage Channels
+   * permission in that guild, and Discord's refusal surfaces).
+   * Create uses guildId/channelName/channelType; delete uses
+   * channelId. */
+  discordChannel?: (tenantId: string, operation: "create" | "delete", guildId: string, channelName: string, channelType: string, channelId: string) => Promise<void>;
   /** The tenant's configured bot name, for `{{BOT_NAME}}` command triggers. */
   botName?: (tenantId: string) => string | undefined;
   /** The tenant's Twitch channel login, for `%broadcastUser%` variables. */
@@ -671,6 +678,32 @@ export async function removeDiscordRole(
     );
   }
   await services.discordRole(requireTenant(tenantId), "remove", guildId, userId, roleId);
+}
+
+export async function createDiscordChannel(
+  guildId: string,
+  channelName: string,
+  channelType: string,
+  tenantId?: string,
+): Promise<void> {
+  if (!services.discordChannel) {
+    throw new Error(
+      "Discord create channel is not connected to the Apollo automation host",
+    );
+  }
+  await services.discordChannel(requireTenant(tenantId), "create", guildId, channelName, channelType, "");
+}
+
+export async function deleteDiscordChannel(
+  channelId: string,
+  tenantId?: string,
+): Promise<void> {
+  if (!services.discordChannel) {
+    throw new Error(
+      "Discord delete channel is not connected to the Apollo automation host",
+    );
+  }
+  await services.discordChannel(requireTenant(tenantId), "delete", "", "", "", channelId);
 }
 
 /** Donor local-config stand-ins: Apollo keeps OBS scene mappings in the

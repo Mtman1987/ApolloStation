@@ -597,6 +597,34 @@ export class StreamWeaverProviderRuntime {
       const response = await fetchImpl(`https://discord.com/api/v10/guilds/${encodeURIComponent(guildId.trim())}/members/${encodeURIComponent(userId.trim())}/roles/${encodeURIComponent(roleId.trim())}`, { method: operation === "add" ? "PUT" : "DELETE", headers: { authorization: `Bot ${grant.credential.accessToken}`, accept: "application/json" }, signal: AbortSignal.timeout(15_000) });
       if (!response.ok) throw new Error(`Discord ${operation} role failed with status ${response.status}.`);
     } : undefined;
+    const discordChannel = options.providerGrants && options.allowProviderWrites === true ? async (tenantId: string, operation: "create" | "delete", guildId: string, channelName: string, channelType: string, channelId: string): Promise<void> => {
+      // Same plain-failure discipline as discordSend: ids, name, and
+      // channel type are all checked before any grant is issued.
+      // Handler channel types use the donor's discord.js names;
+      // Discord's REST API wants the numeric type.
+      const channelTypes: Record<string, number> = { GUILD_TEXT: 0, GUILD_VOICE: 2, GUILD_CATEGORY: 4, GUILD_ANNOUNCEMENT: 5, GUILD_NEWS: 5, GUILD_STAGE_VOICE: 13, GUILD_FORUM: 15, GUILD_MEDIA: 16 };
+      const typeKey = channelType.trim().toUpperCase();
+      const numericType = channelTypes[typeKey] ?? (/^(0|2|4|5|13|15|16)$/.test(typeKey) ? Number(typeKey) : undefined);
+      if (operation === "create") {
+        if (!/^\d{5,30}$/.test(guildId.trim())) throw new Error("Discord guildId must be a guild snowflake id.");
+        if (!channelName.trim() || channelName.trim().length > 100) throw new Error("Discord channelName must be 1-100 characters.");
+        if (numericType === undefined) throw new Error(`Discord channelType ${channelType} is not a known guild channel type.`);
+      } else if (!/^\d{5,30}$/.test(channelId.trim())) {
+        throw new Error("Discord channelId must be a channel snowflake id.");
+      }
+      const connection = (options.connections ?? []).find((candidate) => candidate.tenantId === tenantId && candidate.provider === "discord" && candidate.desired);
+      if (!connection) throw new Error("No desired Discord connection is configured for this tenant.");
+      // The same provider-chat grant discordSend uses; its access token
+      // is the bot token. Channel changes additionally need the bot to
+      // hold Discord's Manage Channels permission in the guild;
+      // Discord's 403 surfaces plainly below.
+      const grant = await options.providerGrants!.issueProviderGrant(tenantId, "discord", connection.providerAccountId ?? connection.channelId, "provider-chat", ["gateway", "messages:write"], 300);
+      const fetchImpl = options.providerFetch ?? fetch;
+      const response = operation === "create"
+        ? await fetchImpl(`https://discord.com/api/v10/guilds/${encodeURIComponent(guildId.trim())}/channels`, { method: "POST", headers: { authorization: `Bot ${grant.credential.accessToken}`, "content-type": "application/json", accept: "application/json" }, body: JSON.stringify({ name: channelName.trim(), type: numericType }), signal: AbortSignal.timeout(15_000) })
+        : await fetchImpl(`https://discord.com/api/v10/channels/${encodeURIComponent(channelId.trim())}`, { method: "DELETE", headers: { authorization: `Bot ${grant.credential.accessToken}`, accept: "application/json" }, signal: AbortSignal.timeout(15_000) });
+      if (!response.ok) throw new Error(`Discord ${operation} channel failed with status ${response.status}.`);
+    } : undefined;
     this.automation = new StreamWeaverAutomationConsumer({
       databasePath: options.databasePath,
       economy: this.economy,
@@ -617,6 +645,7 @@ export class StreamWeaverProviderRuntime {
       ...(discordSend ? { discordSend } : {}),
       ...(discordSendDM ? { discordSendDM } : {}),
       ...(discordRole ? { discordRole } : {}),
+      ...(discordChannel ? { discordChannel } : {}),
       botName: (tenantId) => this.settings.get(tenantId)?.displayName,
       // %broadcastUser% is the tenant's own Twitch channel login (the
       // desired Twitch connection's channelId), never a hardcoded name.
