@@ -148,6 +148,18 @@ export interface AutomationTwitchChannelRequest {
   tenantId: string;
 }
 
+export interface AutomationYouTubeStreamInfo {
+  id: string;
+  title: string;
+  description: string;
+  /** The broadcast's lifeCycleStatus (for example "live"). */
+  status: string;
+  /** Concurrent viewers, or null when YouTube does not report the
+   * count (only reported while the broadcast has active viewers
+   * and the owner has not hidden it) -- never a fake zero. */
+  viewerCount: number | null;
+}
+
 export interface AutomationHostServices {
   economy?: StreamWeaverEconomyStoreV1;
   pokemon?: StreamWeaverPokemonStore;
@@ -328,6 +340,13 @@ export interface AutomationHostServices {
    * An empty description clears it; YouTube caps it at 5000
    * characters. */
   youtubeSetBroadcastDescription?: (tenantId: string, description: string) => Promise<void>;
+  /** Reads the tenant's active YouTube broadcast info
+   * (liveBroadcasts list part=snippet,status,statistics) through
+   * the tenant's SPMT YouTube provider grant (the same
+   * provider-chat grant as youtubeSend). No active broadcast
+   * surfaces plainly; a viewer count YouTube does not report is
+   * null, never a fake zero. */
+  youtubeStreamInfo?: (tenantId: string) => Promise<AutomationYouTubeStreamInfo>;
   /** The tenant's configured bot name, for `{{BOT_NAME}}` command triggers. */
   botName?: (tenantId: string) => string | undefined;
   /** The tenant's Twitch channel login, for `%broadcastUser%` variables. */
@@ -894,6 +913,17 @@ export async function setYouTubeBroadcastDescription(
     );
   }
   await services.youtubeSetBroadcastDescription(requireTenant(tenantId), description);
+}
+
+export async function getYouTubeStreamInfo(
+  tenantId?: string,
+): Promise<AutomationYouTubeStreamInfo> {
+  if (!services.youtubeStreamInfo) {
+    throw new Error(
+      "YouTube get stream info is not connected to the Apollo automation host",
+    );
+  }
+  return services.youtubeStreamInfo(requireTenant(tenantId));
 }
 
 /** Donor local-config stand-ins: Apollo keeps OBS scene mappings in the

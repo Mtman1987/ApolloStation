@@ -20,6 +20,7 @@ import {
   type AutomationTwitchSlowModeRequest,
   type AutomationTwitchUserInfo,
   type AutomationTwitchUserInfoRequest,
+  type AutomationYouTubeStreamInfo,
 } from "./automation-host.js";
 import { bindAutomationVariablesStore } from "./automation-variables-store.js";
 import { SubActionType, TriggerType } from "./types.js";
@@ -87,6 +88,7 @@ export interface StreamWeaverAutomationConsumerOptions {
   youtubeViewerCount?: (tenantId: string) => Promise<number>;
   youtubeSetBroadcastTitle?: (tenantId: string, title: string) => Promise<void>;
   youtubeSetBroadcastDescription?: (tenantId: string, description: string) => Promise<void>;
+  youtubeStreamInfo?: (tenantId: string) => Promise<AutomationYouTubeStreamInfo>;
   botName?: (tenantId: string) => string | undefined;
   broadcastUser?: (tenantId: string) => string | undefined;
   log?: (message: string) => void;
@@ -182,6 +184,7 @@ export class StreamWeaverAutomationConsumer {
       ...(options.youtubeViewerCount ? { youtubeViewerCount: options.youtubeViewerCount } : {}),
       ...(options.youtubeSetBroadcastTitle ? { youtubeSetBroadcastTitle: options.youtubeSetBroadcastTitle } : {}),
       ...(options.youtubeSetBroadcastDescription ? { youtubeSetBroadcastDescription: options.youtubeSetBroadcastDescription } : {}),
+      ...(options.youtubeStreamInfo ? { youtubeStreamInfo: options.youtubeStreamInfo } : {}),
       ...(options.botName ? { botName: options.botName } : {}),
       ...(options.broadcastUser
         ? { broadcastUser: options.broadcastUser }

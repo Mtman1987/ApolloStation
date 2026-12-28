@@ -5,15 +5,15 @@
 import { SubAction } from '../types.js';
 import { ExecutionContext } from '../SubActionExecutor.js';
 import { SubActionHandlerResult } from './SubActionHandlers.js';
-import { addDiscordReaction, addDiscordRole, createDiscordChannel, deleteDiscordChannel, removeDiscordRole, sendDiscordDM, sendDiscordMessage, deleteYouTubeMessage, sendYouTubeMessage, timeoutYouTubeUser, banYouTubeUser, modYouTubeUser, unmodYouTubeUser, getYouTubeViewerCount, setYouTubeBroadcastTitle, setYouTubeBroadcastDescription } from '../automation-host.js';
+import { addDiscordReaction, addDiscordRole, createDiscordChannel, deleteDiscordChannel, removeDiscordRole, sendDiscordDM, sendDiscordMessage, deleteYouTubeMessage, sendYouTubeMessage, timeoutYouTubeUser, banYouTubeUser, modYouTubeUser, unmodYouTubeUser, getYouTubeViewerCount, setYouTubeBroadcastTitle, setYouTubeBroadcastDescription, getYouTubeStreamInfo } from '../automation-host.js';
 
 
 // The platform service setters below are never called by the Apollo host
 // (only Discord send-message, send-DM, add/remove role,
 // create/delete channel, and add reaction, plus YouTube send,
 // delete chat message, timeout user, ban user, mod user, unmod user,
-// get viewer count, set broadcast title, and set broadcast
-// description, have real host
+// get viewer count, set broadcast title, set broadcast
+// description, and get stream info, have real host
 // roads, bound in provider-runtime to the tenant's SPMT provider
 // grants),
 // so these handlers used to log and report success for actions that never
@@ -482,16 +482,12 @@ export class YouTubeHandlers {
     try {
       console.log(`[YouTube] Get stream info`);
       
-      let streamInfo: any = {};
-      
-      if (!this.youtubeService?.getStreamInfo) {
-      
-        return notConnected('YouTube', 'get stream info');
-      
-      }
-      
-      if (this.youtubeService) {
+      let streamInfo: any;
+
+      if (this.youtubeService?.getStreamInfo) {
         streamInfo = await this.youtubeService.getStreamInfo();
+      } else {
+        streamInfo = await getYouTubeStreamInfo(context.tenantId);
       }
       
       return {
