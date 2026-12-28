@@ -38,6 +38,8 @@ test("unbound Discord/YouTube/Kick handlers fail plainly, never fake success", a
     [YouTubeHandlers.handleYouTubeGetViewerCount({}, ctx), /YouTube get viewer count is not connected/],
     // Set broadcast title has a host road now; unbound it fails plainly.
     [YouTubeHandlers.handleYouTubeSetBroadcastTitle({ title: "New title" }, ctx), /YouTube set broadcast title is not connected/],
+    // Set broadcast description has a host road now; unbound it fails plainly.
+    [YouTubeHandlers.handleYouTubeSetBroadcastDescription({ description: "New description" }, ctx), /YouTube set broadcast description is not connected/],
     [KickHandlers.handleKickSendMessage({ message: "hi" }, ctx), /Kick send message is not connected/],
     [KickHandlers.handleKickBanUser({ userName: "someone" }, ctx), /Kick ban user is not connected/],
   ];

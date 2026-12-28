@@ -5,14 +5,15 @@
 import { SubAction } from '../types.js';
 import { ExecutionContext } from '../SubActionExecutor.js';
 import { SubActionHandlerResult } from './SubActionHandlers.js';
-import { addDiscordReaction, addDiscordRole, createDiscordChannel, deleteDiscordChannel, removeDiscordRole, sendDiscordDM, sendDiscordMessage, deleteYouTubeMessage, sendYouTubeMessage, timeoutYouTubeUser, banYouTubeUser, modYouTubeUser, unmodYouTubeUser, getYouTubeViewerCount, setYouTubeBroadcastTitle } from '../automation-host.js';
+import { addDiscordReaction, addDiscordRole, createDiscordChannel, deleteDiscordChannel, removeDiscordRole, sendDiscordDM, sendDiscordMessage, deleteYouTubeMessage, sendYouTubeMessage, timeoutYouTubeUser, banYouTubeUser, modYouTubeUser, unmodYouTubeUser, getYouTubeViewerCount, setYouTubeBroadcastTitle, setYouTubeBroadcastDescription } from '../automation-host.js';
 
 
 // The platform service setters below are never called by the Apollo host
 // (only Discord send-message, send-DM, add/remove role,
 // create/delete channel, and add reaction, plus YouTube send,
 // delete chat message, timeout user, ban user, mod user, unmod user,
-// get viewer count, and set broadcast title, have real host
+// get viewer count, set broadcast title, and set broadcast
+// description, have real host
 // roads, bound in provider-runtime to the tenant's SPMT provider
 // grants),
 // so these handlers used to log and report success for actions that never
@@ -424,21 +425,27 @@ export class YouTubeHandlers {
   }
 
   static async handleYouTubeSetBroadcastDescription(subAction: SubAction, context: ExecutionContext): Promise<SubActionHandlerResult> {
-    const description = replaceVariables(subAction.description || '', context);
-    
+    const rawDescription = subAction.description ?? context.args?.description;
+    const description = replaceVariables(rawDescription || '', context);
+
     try {
       console.log(`[YouTube] Set broadcast description: ${description}`);
-      
-      if (!this.youtubeService?.setBroadcastDescription) {
-      
-        return notConnected('YouTube', 'set broadcast description');
-      
+
+      // An explicitly empty description clears it; a missing one is a
+      // configuration error, not a silent clear.
+      if (rawDescription === undefined || rawDescription === null) {
+        return { success: false, error: 'YouTube broadcast description is required for set broadcast description (use an empty description to clear it).' };
       }
-      
-      if (this.youtubeService) {
+      if (description.length > 5000) {
+        return { success: false, error: 'YouTube broadcast description must be at most 5000 characters.' };
+      }
+
+      if (this.youtubeService?.setBroadcastDescription) {
         await this.youtubeService.setBroadcastDescription(description);
+      } else {
+        await setYouTubeBroadcastDescription(description, context.tenantId);
       }
-      
+
       return { success: true };
     } catch (error) {
       return { success: false, error: `Failed to set YouTube broadcast description: ${error}` };
