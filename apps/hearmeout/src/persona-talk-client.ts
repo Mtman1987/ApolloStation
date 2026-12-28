@@ -34,22 +34,31 @@ async function invoke(roomId,personaId,transcript,key=crypto.randomUUID(),{speak
 function showReply(status,result,name,prefix=''){
  if(result.reply)status.textContent=prefix+name+': '+result.reply+(result.error?' · '+result.error:'');
 }
+function voiceEvent(name,detail){
+ // Voice integration is best-effort: in embeddings without the event
+ // machinery (no CustomEvent constructor, no window.dispatchEvent) the
+ // send/talk flow must still work, just without the voice surface.
+ try{
+  if(typeof CustomEvent==='undefined'||typeof window.dispatchEvent!=='function')return detail;
+  window.dispatchEvent(new CustomEvent(name,{detail}));
+ }catch{}
+ return detail;
+}
 function stripWakeName(text,name){
- const detail={text,wakeNames:[name]};
- window.dispatchEvent(new CustomEvent('hmo:voice-trigger-check',{detail}));
+ const detail=voiceEvent('hmo:voice-trigger-check',{text,wakeNames:[name]});
  return detail.triggered&&detail.prompt?detail.prompt:text;
 }
 function speakReplyLocally(result,ttsEnabled){
  // Shared/server room audio wins; browser translate/TTS is only the
  // fallback for a text-only reply, and only when synthesis is enabled.
  if(!ttsEnabled||!result.reply||result.audioUrl||result.sharedRoomAudio||result.personaSpeech?.attempted)return;
- window.dispatchEvent(new CustomEvent('hmo:voice-surface',{detail:{
+ voiceEvent('hmo:voice-surface',{
   text:result.reply,
   translatedText:result.translatedReply||result.translatedText||undefined,
   sourceLanguage:result.sourceLanguage||result.language||undefined,
   targetLanguage:result.targetLanguage||(navigator.language||'en').split('-')[0],
   ttsEnabled:true,
- }}));
+ });
 }
 function playReply(result,onDone,status,ttsEnabled=true){
  speakReplyLocally(result,ttsEnabled);
