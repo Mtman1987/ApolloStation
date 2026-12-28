@@ -8,7 +8,9 @@ export const NEBULA_GAME_LEDGER_LIMIT = 500;
 
 export type NebulaGameMembershipV1 = { joinedAt:string; lastActiveAt?:string; lastScoreAt?:string; active:boolean; score:number; wins:number; plays:number };
 export type NebulaGamePlayerV1 = { id:string; username:string; displayName:string; gamePointsBalance:number; lifetimeEarned:number; lifetimeSpent:number; lastPointsAwardAt?:string; joinedGames:Record<string,NebulaGameMembershipV1> };
-export type NebulaGameChannelSettingsV1 = { extraGameIds:string[]; stoppedGameIds:string[]; updatedAt?:string };
+export type NebulaPlayerGameFocusV1 = { gameId:string; runId:string; lastUsedAt:string };
+export type NebulaGameChannelSettingsV1 = { extraGameIds:string[]; stoppedGameIds:string[]; updatedAt?:string; gameStartedAt?:Record<string,string>; gameRunIds?:Record<string,string>; playerGameFocus?:Record<string,NebulaPlayerGameFocusV1> };
+export const NEBULA_GAME_FOCUS_TTL_MS = 30 * 60_000;
 export type NebulaGameLedgerEntryV1 = { at:string; playerId:string; amount:number; reason:string; gameId?:string; channel?:string; sourceId?:string };
 export type NebulaCheckinBonusReceiptV1 = { awardId:string; channel:string; playerId:string; amount:number; balance:number; at:string };
 export type NebulaGameRuntimeStateV1 = { channels:Record<string,NebulaGameChannelSettingsV1>; players:Record<string,NebulaGamePlayerV1>; ledger:NebulaGameLedgerEntryV1[]; processedCommandIds:string[]; checkinBonusReceipts:Record<string,NebulaCheckinBonusReceiptV1> };
@@ -19,8 +21,25 @@ export function normalizeNebulaChannel(value:unknown){return String(value??"").t
 export function normalizeNebulaPlayerId(userId:unknown,username?:unknown){const raw=String(userId??"").trim().replace(/^user_/,"");if(raw)return/^(?:spmt|provider|twitch|discord|kick):/.test(raw)?raw:`twitch:${raw}`;const login=normalizeNebulaChannel(username);return login?`login:${login}`:"";}
 export function normalizeNebulaGameIds(values:unknown,limit=50,stored=false){const list=Array.isArray(values)?values:[];return[...new Set(list.map((value)=>stored?canonicalNebulaGameId(value):String(value??"").trim().toLowerCase()).filter((id)=>GAME_IDS.has(id)))].slice(0,limit);}
 function membership(value:Partial<NebulaGameMembershipV1>|undefined,now=new Date()):NebulaGameMembershipV1{return{joinedAt:String(value?.joinedAt||now.toISOString()),...(value?.lastActiveAt?{lastActiveAt:String(value.lastActiveAt)}:{}),...(value?.lastScoreAt?{lastScoreAt:String(value.lastScoreAt)}:{}),active:value?.active!==false,score:Math.max(0,Number(value?.score||0)),wins:Math.max(0,Number(value?.wins||0)),plays:Math.max(0,Number(value?.plays||0))};}
+/** Donor restart/restore records (gameStartedAt/gameRunIds): keep only known
+ * games with non-empty string stamps so a restored runtime keeps run identity. */
+function normalizeNebulaGameRunRecord(value:unknown):Record<string,string>|undefined{
+  if(!value||typeof value!=="object")return undefined;
+  const record:Record<string,string>={};
+  for(const[k,v]of Object.entries(value as Record<string,unknown>)){const gameId=canonicalNebulaGameId(k),stamp=String(v??"").trim().slice(0,80);if(GAME_IDS.has(gameId)&&stamp)record[gameId]=stamp;}
+  return Object.keys(record).length?record:undefined;
+}
+function normalizeNebulaPlayerGameFocus(value:unknown):Record<string,NebulaPlayerGameFocusV1>|undefined{
+  if(!value||typeof value!=="object")return undefined;
+  const focus:Record<string,NebulaPlayerGameFocusV1>={};
+  for(const[playerId,entry]of Object.entries(value as Record<string,unknown>).slice(-500)){
+    const id=String(playerId).trim().slice(0,160),gameId=canonicalNebulaGameId((entry as any)?.gameId),runId=String((entry as any)?.runId??"").trim().slice(0,80),lastUsedAt=String((entry as any)?.lastUsedAt??"");
+    if(id&&GAME_IDS.has(gameId)&&runId&&Number.isFinite(Date.parse(lastUsedAt)))focus[id]={gameId,runId,lastUsedAt:new Date(lastUsedAt).toISOString()};
+  }
+  return Object.keys(focus).length?focus:undefined;
+}
 export function normalizeNebulaGameRuntimeState(value:Partial<NebulaGameRuntimeStateV1>|null|undefined):NebulaGameRuntimeStateV1{
-  const channels:Record<string,NebulaGameChannelSettingsV1>={};for(const[k,v]of Object.entries(value?.channels??{})){const channel=normalizeNebulaChannel(k);if(!channel)continue;channels[channel]={extraGameIds:normalizeNebulaGameIds(v?.extraGameIds,50,true),stoppedGameIds:normalizeNebulaGameIds(v?.stoppedGameIds,50,true),...(v?.updatedAt?{updatedAt:String(v.updatedAt)}:{})};}
+  const channels:Record<string,NebulaGameChannelSettingsV1>={};for(const[k,v]of Object.entries(value?.channels??{})){const channel=normalizeNebulaChannel(k);if(!channel)continue;const gameStartedAt=normalizeNebulaGameRunRecord(v?.gameStartedAt),gameRunIds=normalizeNebulaGameRunRecord(v?.gameRunIds),playerGameFocus=normalizeNebulaPlayerGameFocus(v?.playerGameFocus);channels[channel]={extraGameIds:normalizeNebulaGameIds(v?.extraGameIds,50,true),stoppedGameIds:normalizeNebulaGameIds(v?.stoppedGameIds,50,true),...(v?.updatedAt?{updatedAt:String(v.updatedAt)}:{}),...(gameStartedAt?{gameStartedAt}:{}),...(gameRunIds?{gameRunIds}:{}),...(playerGameFocus?{playerGameFocus}:{})};}
   const players:Record<string,NebulaGamePlayerV1>={};for(const[k,v]of Object.entries(value?.players??{})){const id=String(v?.id||k).trim();if(!id)continue;const joinedGames:Record<string,NebulaGameMembershipV1>={};for(const[g,m]of Object.entries(v?.joinedGames??{})){const gameId=canonicalNebulaGameId(g);if(GAME_IDS.has(gameId))joinedGames[gameId]=membership(m);}players[id]={id,username:normalizeNebulaChannel(v?.username),displayName:String(v?.displayName||v?.username||id).trim().slice(0,80),gamePointsBalance:Math.max(0,Number(v?.gamePointsBalance||0)),lifetimeEarned:Math.max(0,Number(v?.lifetimeEarned||0)),lifetimeSpent:Math.max(0,Number(v?.lifetimeSpent||0)),...(v?.lastPointsAwardAt?{lastPointsAwardAt:String(v.lastPointsAwardAt)}:{}),joinedGames};}
   const ledger=Array.isArray(value?.ledger)?value.ledger.slice(-NEBULA_GAME_LEDGER_LIMIT).map((entry)=>({...entry,...(entry.gameId?{gameId:canonicalNebulaGameId(entry.gameId)}:{})})):[];
   const processedCommandIds=Array.isArray(value?.processedCommandIds)?[...new Set(value.processedCommandIds.map((item)=>String(item??"").trim()).filter(Boolean))].slice(-500):[];
@@ -30,7 +49,49 @@ export function normalizeNebulaGameRuntimeState(value:Partial<NebulaGameRuntimeS
 export function claimNebulaGameCommand(state:NebulaGameRuntimeStateV1,commandIdValue:unknown){const commandId=String(commandIdValue??"").trim();if(!commandId||commandId.length>240||/[\r\n\0]/.test(commandId))throw new Error("Nebula command id is invalid");if(state.processedCommandIds.includes(commandId))return false;state.processedCommandIds=[...state.processedCommandIds,commandId].slice(-500);return true;}
 export function getNebulaChannelSettings(state:NebulaGameRuntimeStateV1,channelValue:unknown){const channel=normalizeNebulaChannel(channelValue);if(!channel)throw new Error("Nebula channel is required");const current=state.channels[channel]??{extraGameIds:[],stoppedGameIds:[]};current.extraGameIds=normalizeNebulaGameIds(current.extraGameIds);current.stoppedGameIds=normalizeNebulaGameIds(current.stoppedGameIds);state.channels[channel]=current;return current;}
 export function setNebulaChannelGameRunning(state:NebulaGameRuntimeStateV1,channelValue:unknown,gameIdValue:unknown,running:boolean,now=new Date()){
-  const channel=normalizeNebulaChannel(channelValue),gameId=String(gameIdValue??"").trim().toLowerCase();if(!channel||!GAME_IDS.has(gameId))throw new Error("Valid channel and game are required.");const settings=getNebulaChannelSettings(state,channel),extras=new Set(settings.extraGameIds),stopped=new Set(settings.stoppedGameIds);extras.add(gameId);if(running)stopped.delete(gameId);else stopped.add(gameId);settings.extraGameIds=normalizeNebulaGameIds([...extras]);settings.stoppedGameIds=normalizeNebulaGameIds([...stopped]);settings.updatedAt=now.toISOString();return settings;
+  const channel=normalizeNebulaChannel(channelValue),gameId=String(gameIdValue??"").trim().toLowerCase();if(!channel||!GAME_IDS.has(gameId))throw new Error("Valid channel and game are required.");const settings=getNebulaChannelSettings(state,channel),extras=new Set(settings.extraGameIds),stopped=new Set(settings.stoppedGameIds),wasConfigured=extras.has(gameId),wasStopped=stopped.has(gameId);extras.add(gameId);
+  if(running){
+    // Donor restart semantics: a start after a stop (or first configuration)
+    // opens a new run; re-starting an already-running game keeps its run id
+    // so per-run state (focus, choices) is not orphaned. Same-millisecond
+    // restarts bump a #sequence suffix instead of colliding.
+    settings.gameStartedAt??={};if(wasStopped||!settings.gameStartedAt[gameId])settings.gameStartedAt[gameId]=now.toISOString();
+    if(wasStopped||!wasConfigured){settings.gameRunIds??={};const stamp=now.toISOString(),[previousStamp,previousSequenceText]=String(settings.gameRunIds[gameId]||"").split("#"),sequence=previousStamp===stamp?Math.max(2,Number(previousSequenceText||1)+1):1;settings.gameRunIds[gameId]=sequence===1?stamp:`${stamp}#${sequence}`;}
+    stopped.delete(gameId);
+  }else{stopped.add(gameId);
+    // Donor stop semantics: stopping a game drops every player's focus on it
+    // so a later restart never routes commands into the dead run.
+    if(settings.playerGameFocus)for(const[playerId,focus]of Object.entries(settings.playerGameFocus))if(focus.gameId===gameId)delete settings.playerGameFocus[playerId];
+  }
+  settings.extraGameIds=normalizeNebulaGameIds([...extras]);settings.stoppedGameIds=normalizeNebulaGameIds([...stopped]);settings.updatedAt=now.toISOString();return settings;
+}
+/** Donor run identity for per-run state; games never (re)started are "initial". */
+export function getNebulaChannelGameRunId(state:NebulaGameRuntimeStateV1,channelValue:unknown,gameIdValue:unknown){
+  const channel=normalizeNebulaChannel(channelValue),gameId=String(gameIdValue??"").trim().toLowerCase();
+  return (channel&&GAME_IDS.has(gameId)&&state.channels[channel]?.gameRunIds?.[gameId])||"initial";
+}
+/** Donor playerGameFocus: remember which game a player's bare commands mean. */
+export function rememberNebulaPlayerGameFocus(state:NebulaGameRuntimeStateV1,channelValue:unknown,playerIdValue:unknown,gameIdValue:unknown,nowMs=Date.now()){
+  const channel=normalizeNebulaChannel(channelValue),playerId=String(playerIdValue??"").trim().slice(0,160),gameId=canonicalNebulaGameId(gameIdValue);
+  if(!channel||!playerId||!GAME_IDS.has(gameId))return null;
+  const settings=getNebulaChannelSettings(state,channel),now=Math.max(0,Math.floor(Number(nowMs)||Date.now()));
+  settings.playerGameFocus??={};
+  settings.playerGameFocus[playerId]={gameId,runId:settings.gameRunIds?.[gameId]||"initial",lastUsedAt:new Date(now).toISOString()};
+  settings.playerGameFocus=Object.fromEntries(Object.entries(settings.playerGameFocus).slice(-500));
+  return settings.playerGameFocus[playerId];
+}
+/** Donor focus resolution: candidate game, same run, inside the 30-minute TTL. */
+export function resolveNebulaPlayerGameFocus(state:NebulaGameRuntimeStateV1,channelValue:unknown,playerIdValue:unknown,candidateGameIds:readonly string[],nowMs=Date.now()){
+  const channel=normalizeNebulaChannel(channelValue),playerId=String(playerIdValue??"").trim();
+  if(!channel||!playerId)return null;
+  const settings=state.channels[channel];if(!settings)return null;
+  const focus=settings.playerGameFocus?.[playerId];if(!focus)return null;
+  if(!normalizeNebulaGameIds(candidateGameIds).includes(focus.gameId))return null;
+  if(settings.stoppedGameIds.includes(focus.gameId))return null;
+  if(focus.runId!==(settings.gameRunIds?.[focus.gameId]||"initial"))return null;
+  const lastUsedAt=Date.parse(focus.lastUsedAt),now=Math.max(0,Math.floor(Number(nowMs)||Date.now()));
+  if(!Number.isFinite(lastUsedAt)||now-lastUsedAt>NEBULA_GAME_FOCUS_TTL_MS)return null;
+  return focus.gameId;
 }
 export function resolveNebulaChannelGameIds(state:NebulaGameRuntimeStateV1,channelValue:unknown,profileGameIds:readonly string[]=[]){const channel=normalizeNebulaChannel(channelValue);if(!channel)return[];const settings=getNebulaChannelSettings(state,channel),configured=normalizeNebulaGameIds([...profileGameIds,...settings.extraGameIds]),stopped=new Set(settings.stoppedGameIds);return configured.filter((id)=>!stopped.has(id));}
 export function getOrCreateNebulaPlayer(state:NebulaGameRuntimeStateV1,input:{userId?:unknown;username?:unknown;displayName?:unknown}){
