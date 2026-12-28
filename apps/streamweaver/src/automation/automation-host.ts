@@ -265,6 +265,11 @@ export interface AutomationHostServices {
    * discordSend; the bot still needs Discord's Add Reactions
    * permission in that channel, and Discord's refusal surfaces). */
   discordReaction?: (tenantId: string, channelId: string, messageId: string, emoji: string) => Promise<void>;
+  /** Sends a YouTube live chat message through the tenant's SPMT
+   * YouTube provider grant (the same provider-chat grant Chat
+   * Gateway sends with; the message lands in the channel's active
+   * live chat). */
+  youtubeSend?: (tenantId: string, message: string) => Promise<void>;
   /** The tenant's configured bot name, for `{{BOT_NAME}}` command triggers. */
   botName?: (tenantId: string) => string | undefined;
   /** The tenant's Twitch channel login, for `%broadcastUser%` variables. */
@@ -723,6 +728,18 @@ export async function addDiscordReaction(
     );
   }
   await services.discordReaction(requireTenant(tenantId), channelId, messageId, emoji);
+}
+
+export async function sendYouTubeMessage(
+  message: string,
+  tenantId?: string,
+): Promise<void> {
+  if (!services.youtubeSend) {
+    throw new Error(
+      "YouTube send chat message is not connected to the Apollo automation host",
+    );
+  }
+  await services.youtubeSend(requireTenant(tenantId), message);
 }
 
 /** Donor local-config stand-ins: Apollo keeps OBS scene mappings in the

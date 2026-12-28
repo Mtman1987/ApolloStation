@@ -5,14 +5,14 @@
 import { SubAction } from '../types.js';
 import { ExecutionContext } from '../SubActionExecutor.js';
 import { SubActionHandlerResult } from './SubActionHandlers.js';
-import { addDiscordReaction, addDiscordRole, createDiscordChannel, deleteDiscordChannel, removeDiscordRole, sendDiscordDM, sendDiscordMessage } from '../automation-host.js';
+import { addDiscordReaction, addDiscordRole, createDiscordChannel, deleteDiscordChannel, removeDiscordRole, sendDiscordDM, sendDiscordMessage, sendYouTubeMessage } from '../automation-host.js';
 
 
 // The platform service setters below are never called by the Apollo host
 // (only Discord send-message, send-DM, add/remove role,
-// create/delete channel, and add reaction have real
-// host roads, bound in provider-runtime to the tenant's SPMT Discord
-// grant),
+// create/delete channel, and add reaction, plus YouTube send chat
+// message, have real host roads, bound in provider-runtime to the
+// tenant's SPMT provider grants),
 // so these handlers used to log and report success for actions that never
 // happened -- a ban, role change, or DM the streamer believed went through.
 // Fail plainly instead until a real service is bound.
@@ -249,15 +249,15 @@ export class YouTubeHandlers {
     
     try {
       console.log(`[YouTube] Send message: ${message}`);
-      
-      if (!this.youtubeService?.sendChatMessage) {
-      
-        return notConnected('YouTube', 'send chat message');
-      
+
+      if (!message) {
+        return { success: false, error: 'YouTube message is required for send chat message.' };
       }
-      
-      if (this.youtubeService) {
+
+      if (this.youtubeService?.sendChatMessage) {
         await this.youtubeService.sendChatMessage(message);
+      } else {
+        await sendYouTubeMessage(message, context.tenantId);
       }
       
       return { success: true };

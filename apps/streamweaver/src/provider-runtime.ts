@@ -648,6 +648,33 @@ export class StreamWeaverProviderRuntime {
       const response = await fetchImpl(`https://discord.com/api/v10/channels/${encodeURIComponent(channelId.trim())}/messages/${encodeURIComponent(messageId.trim())}/reactions/${encodeURIComponent(reaction)}/@me`, { method: "PUT", headers: { authorization: `Bot ${grant.credential.accessToken}`, accept: "application/json" }, signal: AbortSignal.timeout(15_000) });
       if (!response.ok) throw new Error(`Discord add reaction failed with status ${response.status}.`);
     } : undefined;
+    const youtubeSend = options.providerGrants && options.allowProviderWrites === true ? async (tenantId: string, message: string): Promise<void> => {
+      // Same plain-failure discipline as discordSend: YouTube live
+      // chat messages cap at 200 characters, checked before any
+      // grant is issued instead of truncating silently.
+      if (!message || message.length > 200) throw new Error("YouTube message must be 1-200 characters.");
+      const connection = (options.connections ?? []).find((candidate) => candidate.tenantId === tenantId && candidate.provider === "youtube" && candidate.desired);
+      if (!connection) throw new Error("No desired YouTube connection is configured for this tenant.");
+      // The same provider-chat grant (youtube.force-ssl) Chat Gateway
+      // sends with; its access token is the channel OAuth token. The
+      // live chat id comes from the grant metadata when SPMT carries
+      // it, otherwise from the channel's active broadcast, mirroring
+      // the Chat Gateway YouTube driver.
+      const grant = await options.providerGrants!.issueProviderGrant(tenantId, "youtube", connection.providerAccountId ?? connection.channelId, "provider-chat", ["https://www.googleapis.com/auth/youtube.force-ssl"], 300);
+      const fetchImpl = options.providerFetch ?? fetch;
+      const headers = { authorization: `Bearer ${grant.credential.accessToken}`, "content-type": "application/json", accept: "application/json" };
+      let liveChatId = grant.credential.metadata.liveChatId;
+      if (!liveChatId) {
+        const lookup = await fetchImpl("https://www.googleapis.com/youtube/v3/liveBroadcasts?part=snippet&broadcastStatus=active&broadcastType=all&maxResults=50", { headers, signal: AbortSignal.timeout(15_000) });
+        if (!lookup.ok) throw new Error(`YouTube live broadcast lookup failed with status ${lookup.status}.`);
+        const broadcasts = await lookup.json().catch(() => null) as { items?: Array<{ snippet?: { channelId?: unknown; liveChatId?: unknown } }> } | null;
+        const broadcast = broadcasts?.items?.find((item) => !connection.channelId || item.snippet?.channelId === connection.channelId);
+        liveChatId = typeof broadcast?.snippet?.liveChatId === "string" ? broadcast.snippet.liveChatId : undefined;
+      }
+      if (!liveChatId) throw new Error("No active YouTube live chat was found for this channel.");
+      const response = await fetchImpl("https://www.googleapis.com/youtube/v3/liveChat/messages?part=snippet", { method: "POST", headers, body: JSON.stringify({ snippet: { liveChatId, type: "textMessageEvent", textMessageDetails: { messageText: message } } }), signal: AbortSignal.timeout(15_000) });
+      if (!response.ok) throw new Error(`YouTube message send failed with status ${response.status}.`);
+    } : undefined;
     this.automation = new StreamWeaverAutomationConsumer({
       databasePath: options.databasePath,
       economy: this.economy,
@@ -670,6 +697,7 @@ export class StreamWeaverProviderRuntime {
       ...(discordRole ? { discordRole } : {}),
       ...(discordChannel ? { discordChannel } : {}),
       ...(discordReaction ? { discordReaction } : {}),
+      ...(youtubeSend ? { youtubeSend } : {}),
       botName: (tenantId) => this.settings.get(tenantId)?.displayName,
       // %broadcastUser% is the tenant's own Twitch channel login (the
       // desired Twitch connection's channelId), never a hardcoded name.
