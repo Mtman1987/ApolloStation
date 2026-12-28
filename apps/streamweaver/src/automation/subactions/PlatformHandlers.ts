@@ -5,11 +5,12 @@
 import { SubAction } from '../types.js';
 import { ExecutionContext } from '../SubActionExecutor.js';
 import { SubActionHandlerResult } from './SubActionHandlers.js';
-import { addDiscordRole, removeDiscordRole, sendDiscordDM, sendDiscordMessage } from '../automation-host.js';
+import { addDiscordRole, createDiscordChannel, deleteDiscordChannel, removeDiscordRole, sendDiscordDM, sendDiscordMessage } from '../automation-host.js';
 
 
 // The platform service setters below are never called by the Apollo host
-// (only Discord send-message, send-DM, and add/remove role have real
+// (only Discord send-message, send-DM, add/remove role, and
+// create/delete channel have real
 // host roads, bound in provider-runtime to the tenant's SPMT Discord
 // grant),
 // so these handlers used to log and report success for actions that never
@@ -140,14 +141,14 @@ export class DiscordHandlers {
     try {
       console.log(`[Discord] Create channel ${channelName} in guild ${guildId}`);
       
-      if (!this.discordService?.createChannel) {
-      
-        return notConnected('Discord', 'create channel');
-      
+      if (!guildId || !channelName) {
+        return { success: false, error: 'Discord guildId and channelName are required for create channel.' };
       }
-      
-      if (this.discordService) {
+
+      if (this.discordService?.createChannel) {
         await this.discordService.createChannel(guildId, channelName, channelType);
+      } else {
+        await createDiscordChannel(guildId, channelName, channelType, context.tenantId);
       }
       
       return { success: true };
@@ -162,14 +163,14 @@ export class DiscordHandlers {
     try {
       console.log(`[Discord] Delete channel ${channelId}`);
       
-      if (!this.discordService?.deleteChannel) {
-      
-        return notConnected('Discord', 'delete channel');
-      
+      if (!channelId) {
+        return { success: false, error: 'Discord channelId is required for delete channel.' };
       }
-      
-      if (this.discordService) {
+
+      if (this.discordService?.deleteChannel) {
         await this.discordService.deleteChannel(channelId);
+      } else {
+        await deleteDiscordChannel(channelId, context.tenantId);
       }
       
       return { success: true };
