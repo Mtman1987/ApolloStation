@@ -6,7 +6,7 @@
 // JSON file (ephemeral on Hostless; acceptable for dev phase).
 import { createServer } from "node:http";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { readFileSync, writeFileSync, mkdirSync, createWriteStream, openSync, readSync, closeSync, statSync, unlinkSync } from "node:fs";
+import { readFileSync, existsSync, writeFileSync, mkdirSync, createWriteStream, openSync, readSync, closeSync, statSync, unlinkSync } from "node:fs";
 import { dirname } from "node:path";
 import { devStoreEnabled, devStoreLoad, devStoreSave, devStoreStatus } from "./dev-store.mjs";
 
@@ -215,7 +215,7 @@ async function handleApi(req, res, url) {
   }
   if (path === "/api/movie-night/resolve") {
     // Athena command path: resolve a spoken title/episode to a deep link
-    // WITHOUT pulling the stream (provider allows one connection).
+    // WITHOUT pulling the stream (resolving stays free; pulls are for playback).
     const q = (url.searchParams.get("title") || url.searchParams.get("q") || "").trim().toLowerCase();
     const season = Number(url.searchParams.get("season") || url.searchParams.get("s") || 0);
     const episode = Number(url.searchParams.get("episode") || url.searchParams.get("e") || 0);
@@ -274,22 +274,75 @@ async function handleApi(req, res, url) {
   return json(res, 404, { error: "not found" });
 }
 
-// Read-ahead spool: the provider allows ONE connection and stalls when a
-// player (especially Chromecast) opens many range requests. So we pull the
-// title once, sequentially, into a spool file and serve every range request
-// from the spool, waiting for the download to reach the requested offset.
-let spool = null;
+// Read-ahead spools, one per title. A player (especially Chromecast)
+// opens many range requests and the provider stalls when they all hit it
+// directly, so each title is pulled once, sequentially, into its own
+// spool file and every range request for that title is served from the
+// spool, waiting for the download to reach the requested offset. Viewers
+// of the SAME title share that title's spool — one upstream pull per
+// title, never one per viewer. DIFFERENT titles pull at the same time:
+// the provider's reported one-connection limit lives in the provider's
+// own app, not on this road (proven 2026-12-27 — see
+// movie-night-concurrency-test/RESULTS.md in the workspace), and the old
+// single global spool was the real reason two different movies could
+// never play at once through this backend: starting a second title
+// aborted the first title's pull and deleted its file.
+const SPOOL_DIR = process.env.MOVIE_NIGHT_SPOOL_DIR || "/tmp";
+try { mkdirSync(SPOOL_DIR, { recursive: true }); } catch {}
+// Concurrency cap, sized for the small node. The design point is 3
+// simultaneous titles: one Movie Night viewer, a second viewer on a
+// different title, and the Lounge movie lane, whose playback is designed
+// to resolve through this backend (apps/discord-stream-hub
+// lounge-media-lanes queues !wr requests against /api/movie-night/search
+// with a streamPath slot for this backend's stream route). Each spool is
+// hard-capped at SPOOL_MAX_BYTES, so the worst case on disk is
+// MAX_SPOOLS x SPOOL_MAX_BYTES, and only while that many titles are
+// actively watched inside one idle window; idle spools are swept.
+const MAX_SPOOLS = Math.max(1, Number(process.env.MOVIE_NIGHT_MAX_SPOOLS || 3) || 3);
+const SPOOL_MAX_BYTES = 420 * 1024 * 1024;
+const SPOOL_IDLE_MS = Math.max(1000, Number(process.env.MOVIE_NIGHT_SPOOL_IDLE_MS || 10 * 60 * 1000) || 10 * 60 * 1000);
+const SPOOL_SWEEP_MS = Math.max(250, Number(process.env.MOVIE_NIGHT_SPOOL_SWEEP_MS || 60 * 1000) || 60 * 1000);
+const spools = new Map();
+const spoolPath = (kind, id, ext) => `${SPOOL_DIR}/apollo-movie-night-spool-${kind}-${id}-${ext}.bin`;
+
+function dropSpool(current) {
+  if (spools.get(current.key) === current) spools.delete(current.key);
+  try { current.abort?.abort(); } catch {}
+  try { unlinkSync(current.path); } catch {}
+}
+
+function evictSpoolForRoom() {
+  // Free a slot for a new title: finished pulls first, then the
+  // least-recently-used spool. A spool with an active reader is never
+  // evicted from under its viewer.
+  const idle = [...spools.values()].filter((s) => s.readers === 0);
+  idle.sort((a, b) => Number(b.done) - Number(a.done) || a.lastUsed - b.lastUsed);
+  if (!idle.length) return false;
+  dropSpool(idle[0]);
+  return true;
+}
+
 async function ensureSpool(kind, id, ext, startAt) {
   const key = kind + ":" + id + "." + ext;
-  if (spool && spool.key === key && startAt >= spool.base && startAt < spool.base + spool.downloaded + 64 * 1024 * 1024) {
-    spool.lastUsed = Date.now();
-    return spool;
+  const existing = spools.get(key);
+  if (existing) {
+    const covers = startAt >= existing.base && startAt < existing.base + existing.downloaded + 64 * 1024 * 1024;
+    if (covers && !(existing.error && !existing.downloaded)) {
+      existing.lastUsed = Date.now();
+      return existing;
+    }
+    // This title's spool cannot serve the offset (a seek back before its
+    // base, or its pull died before a single byte arrived): replace only
+    // this title's spool. Every other title keeps playing untouched.
+    dropSpool(existing);
   }
-  if (spool) { spool.abort?.abort(); try { unlinkSync(spool.path); } catch {} }
-  const path = "/tmp/apollo-movie-night-spool.bin";
+  while (spools.size >= MAX_SPOOLS) {
+    if (!evictSpoolForRoom()) return null; // every slot is actively serving a viewer
+  }
+  const path = spoolPath(kind, id, ext);
   const abort = new AbortController();
-  const current = { key, path, base: startAt, downloaded: 0, total: 0, done: false, error: null, abort, lastUsed: Date.now(), contentType: ext === "mkv" ? "video/x-matroska" : "video/mp4" };
-  spool = current;
+  const current = { key, path, base: startAt, downloaded: 0, total: 0, done: false, error: null, abort, readers: 0, lastUsed: Date.now(), contentType: ext === "mkv" ? "video/x-matroska" : "video/mp4" };
+  spools.set(key, current);
   (async () => {
     try {
       const upstreamUrl = `${BASE}/${kind}/${encodeURIComponent(USERNAME)}/${encodeURIComponent(PASSWORD)}/${id}.${ext}`;
@@ -309,10 +362,10 @@ async function ensureSpool(kind, id, ext, startAt) {
         if (done) break;
         if (!out.write(Buffer.from(value))) await new Promise((r) => out.once("drain", r));
         current.downloaded += value.length;
-        // Keep the spool bounded on the small /tmp: pause pulling when far
+        // Keep each spool bounded on the small /tmp: pause pulling when far
         // ahead of the playhead is handled by TCP backpressure on drain;
         // hard-stop only near the tmp ceiling.
-        if (current.downloaded > 420 * 1024 * 1024) break;
+        if (current.downloaded > SPOOL_MAX_BYTES) break;
       }
       out.end();
       current.done = true;
@@ -324,47 +377,65 @@ async function ensureSpool(kind, id, ext, startAt) {
   return current;
 }
 
+// Idle sweep: a title nobody has touched for SPOOL_IDLE_MS gives its
+// slot and its file back. A spool with an active reader is pinned, so a
+// movie is never swept out from under its viewer.
+const spoolSweeper = setInterval(() => {
+  const now = Date.now();
+  for (const current of [...spools.values()]) {
+    if (current.readers === 0 && now - current.lastUsed > SPOOL_IDLE_MS) dropSpool(current);
+  }
+}, SPOOL_SWEEP_MS);
+spoolSweeper.unref?.();
+
 async function streamTitle(req, res, kind, id, ext) {
   const rangeHeader = req.headers.range || "";
   const m = /bytes=(\d*)-(\d*)/.exec(rangeHeader);
   let start = m && m[1] ? Number(m[1]) : 0;
   let end = m && m[2] ? Number(m[2]) : null;
   const current = await ensureSpool(kind, id, ext, start);
-  // Wait briefly for total size so headers are correct.
-  for (let i = 0; i < 100 && !current.total && !current.done; i++) await new Promise((r) => setTimeout(r, 100));
-  if (current.error && !current.downloaded) return json(res, 502, { error: "provider stream failed" });
-  const total = current.total || 0;
-  if (end === null || (total && end >= total)) end = total ? total - 1 : start + 16 * 1024 * 1024 - 1;
-  const length = Math.max(0, end - start + 1);
-  res.writeHead(total ? 206 : 200, {
-    "content-type": current.contentType,
-    "accept-ranges": "bytes",
-    "cache-control": "no-store",
-    ...(total ? { "content-range": `bytes ${start}-${end}/${total}`, "content-length": String(length) } : {}),
-  });
-  let offset = start;
-  const fd = openSync(current.path, "r");
+  if (!current) return json(res, 503, { error: "too many titles playing at once; try again in a moment" });
+  current.readers++;
   try {
-    while (offset <= end) {
-      const available = current.base + current.downloaded;
-      if (offset >= available) {
-        if (current.done) break;
-        await new Promise((r) => setTimeout(r, 120));
+    // Wait briefly for total size (and the spool file) so headers are correct.
+    for (let i = 0; i < 100 && (!current.total || !existsSync(current.path)) && !current.done; i++) await new Promise((r) => setTimeout(r, 100));
+    if (current.error && !current.downloaded) return json(res, 502, { error: "provider stream failed" });
+    const total = current.total || 0;
+    if (end === null || (total && end >= total)) end = total ? total - 1 : start + 16 * 1024 * 1024 - 1;
+    const length = Math.max(0, end - start + 1);
+    res.writeHead(total ? 206 : 200, {
+      "content-type": current.contentType,
+      "accept-ranges": "bytes",
+      "cache-control": "no-store",
+      ...(total ? { "content-range": `bytes ${start}-${end}/${total}`, "content-length": String(length) } : {}),
+    });
+    let offset = start;
+    const fd = openSync(current.path, "r");
+    try {
+      while (offset <= end) {
+        const available = current.base + current.downloaded;
+        if (offset >= available) {
+          if (current.done) break;
+          await new Promise((r) => setTimeout(r, 120));
+          if (res.destroyed) return;
+          continue;
+        }
+        const want = Math.min(256 * 1024, end - offset + 1, available - offset);
+        const buf = Buffer.alloc(want);
+        const read = readSync(fd, buf, 0, want, offset - current.base);
+        if (!read) { await new Promise((r) => setTimeout(r, 60)); continue; }
+        offset += read;
+        if (!res.write(buf.subarray(0, read))) await new Promise((r) => res.once("drain", r));
         if (res.destroyed) return;
-        continue;
       }
-      const want = Math.min(256 * 1024, end - offset + 1, available - offset);
-      const buf = Buffer.alloc(want);
-      const read = readSync(fd, buf, 0, want, offset - current.base);
-      if (!read) { await new Promise((r) => setTimeout(r, 60)); continue; }
-      offset += read;
-      if (!res.write(buf.subarray(0, read))) await new Promise((r) => res.once("drain", r));
-      if (res.destroyed) return;
+    } finally {
+      closeSync(fd);
     }
+    return res.end();
   } finally {
-    closeSync(fd);
+    current.readers--;
+    current.lastUsed = Date.now();
   }
-  return res.end();
 }
 
 const PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8">
