@@ -5,15 +5,15 @@
 import { SubAction } from '../types.js';
 import { ExecutionContext } from '../SubActionExecutor.js';
 import { SubActionHandlerResult } from './SubActionHandlers.js';
-import { addDiscordReaction, addDiscordRole, createDiscordChannel, deleteDiscordChannel, removeDiscordRole, sendDiscordDM, sendDiscordMessage, deleteYouTubeMessage, sendYouTubeMessage, timeoutYouTubeUser } from '../automation-host.js';
+import { addDiscordReaction, addDiscordRole, createDiscordChannel, deleteDiscordChannel, removeDiscordRole, sendDiscordDM, sendDiscordMessage, deleteYouTubeMessage, sendYouTubeMessage, timeoutYouTubeUser, banYouTubeUser } from '../automation-host.js';
 
 
 // The platform service setters below are never called by the Apollo host
 // (only Discord send-message, send-DM, add/remove role,
 // create/delete channel, and add reaction, plus YouTube send,
-// delete chat message, and timeout user, have real host roads, bound in
-// provider-runtime to the
-// tenant's SPMT provider grants),
+// delete chat message, timeout user, and ban user, have real host
+// roads, bound in provider-runtime to the tenant's SPMT provider
+// grants),
 // so these handlers used to log and report success for actions that never
 // happened -- a ban, role change, or DM the streamer believed went through.
 // Fail plainly instead until a real service is bound.
@@ -318,14 +318,14 @@ export class YouTubeHandlers {
     try {
       console.log(`[YouTube] Ban user: ${userId}`);
       
-      if (!this.youtubeService?.banUser) {
-      
-        return notConnected('YouTube', 'ban user');
-      
+      if (!userId) {
+        return { success: false, error: 'YouTube userId is required for ban user.' };
       }
-      
-      if (this.youtubeService) {
+
+      if (this.youtubeService?.banUser) {
         await this.youtubeService.banUser(userId);
+      } else {
+        await banYouTubeUser(userId, context.tenantId);
       }
       
       return { success: true };

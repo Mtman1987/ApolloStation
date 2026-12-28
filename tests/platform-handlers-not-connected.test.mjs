@@ -28,7 +28,8 @@ test("unbound Discord/YouTube/Kick handlers fail plainly, never fake success", a
     [YouTubeHandlers.handleYouTubeDeleteMessage({ messageId: "Lcc.test-message_1" }, ctx), /YouTube delete chat message is not connected/],
     // Timeout user has a host road now; unbound it fails plainly.
     [YouTubeHandlers.handleYouTubeTimeoutUser({ userId: "UC1234567890123456789012", duration: 300 }, ctx), /YouTube timeout user is not connected/],
-    [YouTubeHandlers.handleYouTubeBanUser({ userId: "1" }, ctx), /YouTube ban user is not connected/],
+    // Ban user has a host road now; unbound it fails plainly.
+    [YouTubeHandlers.handleYouTubeBanUser({ userId: "UC1234567890123456789012" }, ctx), /YouTube ban user is not connected/],
     [YouTubeHandlers.handleYouTubeGetViewerCount({}, ctx), /YouTube get viewer count is not connected/],
     [KickHandlers.handleKickSendMessage({ message: "hi" }, ctx), /Kick send message is not connected/],
     [KickHandlers.handleKickBanUser({ userName: "someone" }, ctx), /Kick ban user is not connected/],
