@@ -1,0 +1,73 @@
+name: Diag Xtream concurrency (throwaway)
+
+on:
+  push:
+    branches:
+      - "diag/**"
+    paths-ignore:
+      - "diag-results/**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  xtream-concurrency:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Pull control and concurrent VOD streams
+        env:
+          XTREAM_BASE: ${{ secrets.HEARMEOUT_XTREAM_BASE_URL }}
+          XTREAM_USER: ${{ secrets.HEARMEOUT_XTREAM_USERNAME }}
+          XTREAM_PASS: ${{ secrets.HEARMEOUT_XTREAM_PASSWORD }}
+        run: |
+          set +e
+          mkdir -p diag-results
+          OUT=diag-results/xtream-concurrency.md
+          STARTED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          curl -s --max-time 180 -o /tmp/vod.json "$XTREAM_BASE/player_api.php?username=$XTREAM_USER&password=$XTREAM_PASS&action=get_vod_streams"
+          python3 - > /tmp/streams.txt 2>/tmp/parse.err <<'PYEOF'
+          import re
+          data = open('/tmp/vod.json', 'rb').read().decode('utf-8', 'replace')
+          pairs = re.findall(r'"stream_id"\s*:\s*"?(\d+)"?[^}]*?"container_extension"\s*:\s*"([^"]+)"', data)
+          pairs = pairs or [(t[1], t[0]) for t in re.findall(r'"container_extension"\s*:\s*"([^"]+)"[^}]*?"stream_id"\s*:\s*"?(\d+)"?', data)]
+          pairs = pairs or [(sid, 'mp4') for sid in re.findall(r'"stream_id"\s*:\s*"?(\d+)"?', data)]
+          print('\n'.join(sid + ' ' + ext for sid, ext in pairs[:2]))
+          PYEOF
+          ID1=""; EXT1=""; ID2=""; EXT2=""
+          { read -r ID1 EXT1; read -r ID2 EXT2; } < /tmp/streams.txt
+          {
+            echo "# Xtream concurrency diag"
+            echo ""
+            echo "started_utc: $STARTED"
+            echo "stream_1_id: ${ID1:-NONE}"
+            echo "stream_1_ext: ${EXT1:-NONE}"
+            echo "stream_2_id: ${ID2:-NONE}"
+            echo "stream_2_ext: ${EXT2:-NONE}"
+          } > "$OUT"
+          if [ -z "$ID1" ] || [ -z "$ID2" ]; then
+            echo "result: ABORTED - player API returned fewer than two VOD streams" >> "$OUT"
+          else
+            CTRL=$(curl -s -o /dev/null -w "%{http_code} %{size_download}" --max-time 12 "$XTREAM_BASE/movie/$XTREAM_USER/$XTREAM_PASS/$ID1.$EXT1")
+            echo "control_stream_1_alone_12s (http_code bytes_downloaded): $CTRL" >> "$OUT"
+            curl -s -o /dev/null -w "%{http_code} %{size_download}" --max-time 25 "$XTREAM_BASE/movie/$XTREAM_USER/$XTREAM_PASS/$ID1.$EXT1" > /tmp/conc1.txt 2>/dev/null &
+            P1=$!
+            curl -s -o /dev/null -w "%{http_code} %{size_download}" --max-time 25 "$XTREAM_BASE/movie/$XTREAM_USER/$XTREAM_PASS/$ID2.$EXT2" > /tmp/conc2.txt 2>/dev/null &
+            P2=$!
+            wait $P1
+            wait $P2
+            echo "concurrent_stream_1_25s (http_code bytes_downloaded): $(cat /tmp/conc1.txt)" >> "$OUT"
+            echo "concurrent_stream_2_25s (http_code bytes_downloaded): $(cat /tmp/conc2.txt)" >> "$OUT"
+          fi
+          echo "finished_utc: $(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$OUT"
+          cat "$OUT"
+      - name: Commit results
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add diag-results/xtream-concurrency.md
+          git commit -m "diag: xtream concurrency results"
+          git push origin HEAD
