@@ -675,6 +675,24 @@ export class StreamWeaverProviderRuntime {
       const response = await fetchImpl("https://www.googleapis.com/youtube/v3/liveChat/messages?part=snippet", { method: "POST", headers, body: JSON.stringify({ snippet: { liveChatId, type: "textMessageEvent", textMessageDetails: { messageText: message } } }), signal: AbortSignal.timeout(15_000) });
       if (!response.ok) throw new Error(`YouTube message send failed with status ${response.status}.`);
     } : undefined;
+    const youtubeDelete = options.providerGrants && options.allowProviderWrites === true ? async (tenantId: string, messageId: string): Promise<void> => {
+      // Same plain-failure discipline as youtubeSend: the message id
+      // is checked before any grant is issued. YouTube live chat
+      // message ids are opaque tokens; anything with whitespace or
+      // path characters fails plainly instead of building a broken
+      // request.
+      if (!/^[A-Za-z0-9._-]{1,255}$/.test(messageId.trim())) throw new Error("YouTube messageId must be a live chat message id.");
+      const connection = (options.connections ?? []).find((candidate) => candidate.tenantId === tenantId && candidate.provider === "youtube" && candidate.desired);
+      if (!connection) throw new Error("No desired YouTube connection is configured for this tenant.");
+      // The same provider-chat grant (youtube.force-ssl) youtubeSend
+      // uses; its access token is the channel OAuth token. Deleting
+      // additionally needs that account to moderate the live chat;
+      // YouTube's 403 surfaces plainly below.
+      const grant = await options.providerGrants!.issueProviderGrant(tenantId, "youtube", connection.providerAccountId ?? connection.channelId, "provider-chat", ["https://www.googleapis.com/auth/youtube.force-ssl"], 300);
+      const fetchImpl = options.providerFetch ?? fetch;
+      const response = await fetchImpl(`https://www.googleapis.com/youtube/v3/liveChat/messages?id=${encodeURIComponent(messageId.trim())}`, { method: "DELETE", headers: { authorization: `Bearer ${grant.credential.accessToken}`, accept: "application/json" }, signal: AbortSignal.timeout(15_000) });
+      if (!response.ok) throw new Error(`YouTube message delete failed with status ${response.status}.`);
+    } : undefined;
     this.automation = new StreamWeaverAutomationConsumer({
       databasePath: options.databasePath,
       economy: this.economy,
@@ -698,6 +716,7 @@ export class StreamWeaverProviderRuntime {
       ...(discordChannel ? { discordChannel } : {}),
       ...(discordReaction ? { discordReaction } : {}),
       ...(youtubeSend ? { youtubeSend } : {}),
+      ...(youtubeDelete ? { youtubeDelete } : {}),
       botName: (tenantId) => this.settings.get(tenantId)?.displayName,
       // %broadcastUser% is the tenant's own Twitch channel login (the
       // desired Twitch connection's channelId), never a hardcoded name.
