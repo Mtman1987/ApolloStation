@@ -787,6 +787,47 @@ export class StreamWeaverProviderRuntime {
       const response = await fetchImpl("https://www.googleapis.com/youtube/v3/liveChat/moderators?part=snippet", { method: "POST", headers, body: JSON.stringify({ snippet: { liveChatId, moderatorDetails: { channelId: userId.trim() } } }), signal: AbortSignal.timeout(15_000) });
       if (!response.ok) throw new Error(`YouTube mod user failed with status ${response.status}.`);
     } : undefined;
+    const youtubeUnmod = options.providerGrants && options.allowProviderWrites === true ? async (tenantId: string, userId: string): Promise<void> => {
+      // Same plain-failure discipline as youtubeMod: the target
+      // channel id is checked before any grant is issued. Removing
+      // a moderator is a liveChatModerators delete, which takes the
+      // moderator resource id, not the channel id, so the live
+      // chat's moderators are listed first and matched by channel
+      // id. YouTube requires both calls be authorized by the owner
+      // of the live chat's channel; any refusal surfaces plainly.
+      // A channel that is not a standard moderator of this live
+      // chat fails plainly instead of reporting a fake removal.
+      if (!/^UC[A-Za-z0-9_-]{22}$/.test(userId.trim())) throw new Error("YouTube userId must be a channel id.");
+      const connection = (options.connections ?? []).find((candidate) => candidate.tenantId === tenantId && candidate.provider === "youtube" && candidate.desired);
+      if (!connection) throw new Error("No desired YouTube connection is configured for this tenant.");
+      const grant = await options.providerGrants!.issueProviderGrant(tenantId, "youtube", connection.providerAccountId ?? connection.channelId, "provider-chat", ["https://www.googleapis.com/auth/youtube.force-ssl"], 300);
+      const fetchImpl = options.providerFetch ?? fetch;
+      const headers = { authorization: `Bearer ${grant.credential.accessToken}`, "content-type": "application/json", accept: "application/json" };
+      let liveChatId = grant.credential.metadata.liveChatId;
+      if (!liveChatId) {
+        const lookup = await fetchImpl("https://www.googleapis.com/youtube/v3/liveBroadcasts?part=snippet&broadcastStatus=active&broadcastType=all&maxResults=50", { headers, signal: AbortSignal.timeout(15_000) });
+        if (!lookup.ok) throw new Error(`YouTube live broadcast lookup failed with status ${lookup.status}.`);
+        const broadcasts = await lookup.json().catch(() => null) as { items?: Array<{ snippet?: { channelId?: unknown; liveChatId?: unknown } }> } | null;
+        const broadcast = broadcasts?.items?.find((item) => !connection.channelId || item.snippet?.channelId === connection.channelId);
+        liveChatId = typeof broadcast?.snippet?.liveChatId === "string" ? broadcast.snippet.liveChatId : undefined;
+      }
+      if (!liveChatId) throw new Error("No active YouTube live chat was found for this channel.");
+      let moderatorId: string | undefined;
+      let pageToken: string | undefined;
+      for (let page = 0; page < 20 && !moderatorId; page++) {
+        const listUrl = `https://www.googleapis.com/youtube/v3/liveChat/moderators?part=snippet&liveChatId=${encodeURIComponent(liveChatId)}&maxResults=50${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ""}`;
+        const list = await fetchImpl(listUrl, { headers, signal: AbortSignal.timeout(15_000) });
+        if (!list.ok) throw new Error(`YouTube moderator list failed with status ${list.status}.`);
+        const moderators = await list.json().catch(() => null) as { items?: Array<{ id?: unknown; snippet?: { moderatorDetails?: { channelId?: unknown } } }>; nextPageToken?: unknown } | null;
+        const match = moderators?.items?.find((item) => item.snippet?.moderatorDetails?.channelId === userId.trim());
+        moderatorId = typeof match?.id === "string" ? match.id : undefined;
+        pageToken = typeof moderators?.nextPageToken === "string" ? moderators.nextPageToken : undefined;
+        if (!pageToken) break;
+      }
+      if (!moderatorId) throw new Error("That channel is not a moderator of this YouTube live chat, so nothing was removed.");
+      const response = await fetchImpl(`https://www.googleapis.com/youtube/v3/liveChat/moderators?id=${encodeURIComponent(moderatorId)}`, { method: "DELETE", headers, signal: AbortSignal.timeout(15_000) });
+      if (!response.ok) throw new Error(`YouTube unmod user failed with status ${response.status}.`);
+    } : undefined;
     this.automation = new StreamWeaverAutomationConsumer({
       databasePath: options.databasePath,
       economy: this.economy,
@@ -814,6 +855,7 @@ export class StreamWeaverProviderRuntime {
       ...(youtubeTimeout ? { youtubeTimeout } : {}),
       ...(youtubeBan ? { youtubeBan } : {}),
       ...(youtubeMod ? { youtubeMod } : {}),
+      ...(youtubeUnmod ? { youtubeUnmod } : {}),
       botName: (tenantId) => this.settings.get(tenantId)?.displayName,
       // %broadcastUser% is the tenant's own Twitch channel login (the
       // desired Twitch connection's channelId), never a hardcoded name.

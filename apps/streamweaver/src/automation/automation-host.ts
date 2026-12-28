@@ -292,6 +292,13 @@ export interface AutomationHostServices {
    * request be authorized by the owner of the live chat's channel,
    * and YouTube's refusal surfaces). */
   youtubeMod?: (tenantId: string, userId: string) => Promise<void>;
+  /** Removes a YouTube live chat moderator (liveChatModerators list
+   * to find the moderator id for the channel, then delete) through
+   * the tenant's SPMT YouTube provider grant (the same provider-chat
+   * grant as youtubeSend; YouTube requires the request be authorized
+   * by the owner of the live chat's channel, and YouTube's refusal
+   * surfaces). */
+  youtubeUnmod?: (tenantId: string, userId: string) => Promise<void>;
   /** The tenant's configured bot name, for `{{BOT_NAME}}` command triggers. */
   botName?: (tenantId: string) => string | undefined;
   /** The tenant's Twitch channel login, for `%broadcastUser%` variables. */
@@ -811,6 +818,18 @@ export async function modYouTubeUser(
     );
   }
   await services.youtubeMod(requireTenant(tenantId), userId);
+}
+
+export async function unmodYouTubeUser(
+  userId: string,
+  tenantId?: string,
+): Promise<void> {
+  if (!services.youtubeUnmod) {
+    throw new Error(
+      "YouTube unmod user is not connected to the Apollo automation host",
+    );
+  }
+  await services.youtubeUnmod(requireTenant(tenantId), userId);
 }
 
 /** Donor local-config stand-ins: Apollo keeps OBS scene mappings in the
