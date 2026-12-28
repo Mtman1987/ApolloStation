@@ -1,0 +1,423 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>MT Man Cave</title>
+<style>
+:root{
+  color-scheme: dark;
+  --bg:#14100d; --surface:#221a14; --surface-2:#2c2119; --text:#ece5d8; --dim:#b3a58f;
+  --border:#453626; --accent:#ff2e88; --on-accent:#ffffff; --cyan:#38e1ff; --term:#4ade80;
+  --ok:#4ade80; --warn:#fbbf24; --bad:#f87171; --radius:12px;
+  --athena:#38e1ff; --stella:#fbbf24; --hermes:#4ade80; --mt:#ff2e88;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;background:var(--bg);color:var(--text);font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+body{max-width:1080px;margin:0 auto;padding:12px 12px 48px}
+button,[role="button"],select,input:not([type="checkbox"]),textarea{min-height:2rem}
+button,select,input,textarea{font:inherit;color:var(--text);background:#171008;border:1px solid var(--border);border-radius:8px;padding:6px 10px;max-width:100%}
+button{cursor:pointer;background:var(--surface-2)}
+button:hover{border-color:var(--dim)}
+button.primary{background:var(--accent);color:var(--on-accent);border-color:var(--accent);font-weight:600}
+button:disabled{opacity:.45;cursor:default}
+textarea{width:100%;resize:vertical}
+a{color:var(--cyan)}
+h1,h2,h3,h4{margin:0}
+.block-title{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--dim);font-weight:700}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:14px;margin:12px 0}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.spread{justify-content:space-between}
+.dim{color:var(--dim)} .small{font-size:13px} .tiny{font-size:12px}
+@keyframes neonFlicker{0%,100%{opacity:1}3%{opacity:.55}5%{opacity:1}42%{opacity:1}44%{opacity:.7}46%{opacity:1}}
+.neon-on{animation:neonFlicker 7s linear infinite}
+@media (prefers-reduced-motion: reduce){.neon-on{animation:none}}
+.neon-pink{color:#ffd7ea;text-shadow:0 0 6px #ff2e88,0 0 18px #ff2e88,0 0 42px rgba(255,46,136,.75),0 0 80px rgba(255,46,136,.45)}
+.neon-cyan{color:#dcf7ff;text-shadow:0 0 6px #38e1ff,0 0 18px #38e1ff,0 0 42px rgba(56,225,255,.7),0 0 80px rgba(56,225,255,.4)}
+.sign{text-align:center;padding:26px 8px 8px}
+.sign .line1{font-size:clamp(30px,8vw,54px);font-weight:800;letter-spacing:.06em}
+.sign .line2{font-size:clamp(20px,5.5vw,36px);font-weight:800;letter-spacing:.22em;margin-top:2px}
+.board{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.board .item{background:var(--surface-2);border:1px solid var(--border);border-radius:10px;padding:10px}
+.board .value{font-size:20px;font-weight:700;margin:2px 0}
+.portals{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.portal{border:1px solid var(--border);border-radius:10px;padding:12px;background:var(--surface-2)}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px}
+.dot.working{background:var(--ok);box-shadow:0 0 8px var(--ok)} .dot.holding{background:var(--warn);box-shadow:0 0 8px var(--warn)}
+.dot.blocked{background:var(--bad);box-shadow:0 0 8px var(--bad)} .dot.idle{background:var(--dim)}
+.trophies{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}
+.trophy{border:1px solid var(--border);border-radius:10px;padding:10px;background:var(--surface-2)}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{text-align:left;padding:5px 6px;border-bottom:1px solid var(--border);vertical-align:top}
+th{color:var(--dim);font-weight:600}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+details{margin-top:8px} summary{cursor:pointer;color:var(--dim);font-size:13px;min-height:2rem}
+.hist{border-top:1px dashed var(--border);padding:6px 0}
+.callbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;background:var(--surface-2);border:1px solid var(--border);border-radius:10px;padding:10px}
+.callbar .state{font-weight:800;letter-spacing:.08em}
+.chip{display:inline-flex;gap:6px;align-items:center;background:#3a1426;border:1px solid var(--accent);color:#ffd7ea;border-radius:999px;padding:2px 10px;font-size:13px}
+.chip button{min-height:1.4rem;padding:0 6px;background:transparent;border:none;color:inherit}
+.thread{display:flex;flex-direction:column;gap:8px;max-height:62vh;overflow-y:auto;padding:6px 2px}
+.bubble{max-width:85%;border-radius:14px;padding:8px 12px;border:1px solid var(--border);background:var(--surface-2);overflow-wrap:anywhere}
+.bubble .who{font-size:12px;font-weight:700;letter-spacing:.04em}
+.bubble .when{font-size:11px;color:var(--dim);font-weight:400}
+.bubble .meta{font-size:11px;color:var(--dim);margin-top:4px}
+.bubble.mt{align-self:flex-end;border-color:#6e2046}
+.bubble.athena{align-self:flex-start;border-color:#1d4b5c}
+.bubble.stella{align-self:flex-start;border-color:#5c471d}
+.bubble.hermes{align-self:flex-start;border-color:#1d5c33}
+.who.mt{color:var(--mt)} .who.athena{color:var(--athena)} .who.stella{color:var(--stella)} .who.hermes{color:var(--hermes)}
+.choice{border:1px solid var(--cyan);border-radius:10px;padding:10px;background:#10222b;margin:8px 0}
+.choice button{margin:4px 6px 0 0}
+.composer{display:flex;gap:8px;align-items:flex-start}
+.composer textarea{flex:1}
+.err{color:var(--bad);font-size:13px;min-height:1.2em}
+.overlay{position:fixed;inset:0;background:rgba(10,6,3,.92);display:flex;align-items:center;justify-content:center;padding:16px;z-index:50}
+.entrance{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:22px;max-width:420px;width:100%}
+.idpick{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0}
+.idpick button[aria-pressed="true"]{border-color:var(--accent);background:#3a1426}
+.hidden{display:none!important}
+.seen{color:var(--term)}
+@media (max-width:700px){
+  .board{grid-template-columns:repeat(2,1fr)}
+  .portals{grid-template-columns:1fr}
+  .grid2{grid-template-columns:1fr}
+  .trophies{grid-template-columns:1fr}
+  .bubble{max-width:92%}
+  body{padding:8px 8px 40px}
+}
+</style>
+</head>
+<body>
+<div id="entrance" class="overlay hidden">
+  <div class="entrance">
+    <div class="sign" style="padding-top:4px"><div class="line1 neon-pink neon-on" style="font-size:30px">MT</div><div class="line2 neon-cyan neon-on" style="font-size:20px">MAN CAVE</div></div>
+    <p class="dim small">This Cave lives on MT's own node. One entrance secret, and who you are entering as — no Muse share, no collaborator list, no signed-in account stands between you and the room.</p>
+    <label class="block-title" for="pw">Entrance secret</label>
+    <input id="pw" type="password" autocomplete="current-password" style="width:100%;margin:6px 0 12px">
+    <div class="block-title">Entering as</div>
+    <div class="idpick" id="idpick">
+      <button data-id="mt" aria-pressed="true">MT</button>
+      <button data-id="athena" aria-pressed="false">Athena · 1</button>
+      <button data-id="stella" aria-pressed="false">Stella · 2</button>
+      <button data-id="hermes" aria-pressed="false">Hermes · 3</button>
+    </div>
+    <div class="err" id="enterErr"></div>
+    <button class="primary" id="enterBtn" style="width:100%">Enter the Cave</button>
+  </div>
+</div>
+
+<header class="sign">
+  <div class="line1"><span class="neon-pink neon-on">MT</span></div>
+  <div class="line2 neon-cyan neon-on">MAN CAVE</div>
+  <div class="row" style="justify-content:center;margin-top:10px">
+    <span class="dim small" id="snapshotLabel"></span>
+    <span class="dim small">·</span>
+    <span class="small">Signed in as <b id="whoami">…</b></span>
+    <button id="leaveBtn" class="small">Leave</button>
+    <button id="refreshBtn" class="small">Refresh panels</button>
+  </div>
+</header>
+
+<section class="card">
+  <div class="row spread"><h2 class="block-title">Command Console</h2><span class="dim tiny" id="boardStamp"></span></div>
+  <div class="board" id="board" style="margin-top:10px"></div>
+  <div id="boardEdit" class="hidden" style="margin-top:10px">
+    <div class="row">
+      <select id="boardLabel"></select>
+      <input id="boardValue" placeholder="New value" size="18">
+      <input id="boardNote" placeholder="Note" size="24">
+      <button id="boardSave">Update board item</button>
+    </div>
+  </div>
+</section>
+
+<section class="card">
+  <h2 class="block-title">Crew Portals</h2>
+  <div class="portals" id="portals" style="margin-top:10px"></div>
+  <details>
+    <summary>Post a crew update</summary>
+    <div class="row" style="margin-top:8px">
+      <select id="updMember"><option value="athena">Athena</option><option value="stella">Stella</option><option value="hermes">Hermes</option></select>
+      <select id="updStatus"><option>working</option><option>holding</option><option>blocked</option><option>idle</option></select>
+    </div>
+    <input id="updHeadline" placeholder="Headline" style="width:100%;margin-top:8px" maxlength="160">
+    <textarea id="updDetail" placeholder="Detail" rows="3" style="margin-top:8px" maxlength="1200"></textarea>
+    <input id="updNeeds" placeholder="Needs MT (optional)" style="width:100%;margin-top:8px" maxlength="400">
+    <div class="err" id="updErr"></div>
+    <button id="updBtn" class="primary">Post update</button>
+  </details>
+</section>
+
+<section class="card">
+  <h2 class="block-title">Trophy Shelf</h2>
+  <div class="trophies" id="trophies" style="margin-top:10px"></div>
+</section>
+
+<section class="card">
+  <h2 class="block-title">Numbers at a Glance</h2>
+  <div class="grid2" style="margin-top:10px">
+    <div>
+      <h3 class="block-title">Decisions</h3>
+      <p class="small" id="decisionCounts"></p>
+      <div id="decisionList"></div>
+      <div id="decisionForm" class="hidden">
+        <div class="row" style="margin-top:8px"><input id="decTitle" placeholder="New decision title" size="30"><button id="decAdd">Log as open</button></div>
+      </div>
+    </div>
+    <div>
+      <h3 class="block-title">Watch</h3>
+      <div id="watchList"></div>
+    </div>
+  </div>
+  <h3 class="block-title" style="margin-top:14px">Fleet</h3>
+  <div style="overflow-x:auto"><table id="fleetTable"></table></div>
+  <p class="dim tiny" id="fleetMeta"></p>
+  <h3 class="block-title" style="margin-top:14px">Apps &amp; Parity</h3>
+  <div style="overflow-x:auto"><table id="parityTable"></table></div>
+  <p class="dim tiny" id="parityMeta"></p>
+  <h3 class="block-title" style="margin-top:14px">Crew Votes</h3>
+  <p class="small" id="voteCounts"></p>
+  <div id="voteList"></div>
+  <div id="voteForm" class="hidden">
+    <h4 class="block-title" style="margin-top:10px">Log a crew vote</h4>
+    <input id="voteQuestion" placeholder="Question" style="width:100%;margin-top:6px" maxlength="300">
+    <div class="row" style="margin-top:6px">
+      <label class="small">Athena <select id="voteA"><option>yes</option><option>no</option><option>holdout</option></select></label>
+      <label class="small">Stella <select id="voteS"><option>yes</option><option>no</option><option>holdout</option></select></label>
+      <label class="small">Hermes <select id="voteH"><option>yes</option><option>no</option><option>holdout</option></select></label>
+    </div>
+    <input id="voteOutcome" placeholder="Outcome (optional)" style="width:100%;margin-top:6px" maxlength="300">
+    <div class="err" id="voteErr"></div>
+    <button id="voteBtn" class="primary">Log vote</button>
+  </div>
+</section>
+
+<section class="card" id="roomCard">
+  <div class="row spread">
+    <h2 class="block-title">Crew Room</h2>
+    <span class="row">
+      <select id="chatSelect" title="Chats"></select>
+      <button id="archiveBtn" class="small">Archive (<span id="archiveCount">0</span>)</button>
+    </span>
+  </div>
+  <div class="callbar" id="callbar" style="margin-top:10px"></div>
+  <div id="chatTools" class="row hidden" style="margin-top:8px">
+    <button id="saveChatBtn" class="small">Save chat &amp; start fresh</button>
+    <button id="renameChatBtn" class="small">Rename current chat</button>
+    <button id="clearChatBtn" class="small">Clear chat</button>
+    <button id="editModeBtn" class="small">Select messages</button>
+    <button id="deleteSelBtn" class="small hidden">Delete selected</button>
+  </div>
+  <div class="thread" id="thread"></div>
+  <div id="cards"></div>
+  <div class="err" id="roomErr"></div>
+  <div class="composer">
+    <textarea id="composer" rows="3" placeholder="Type in the Crew Room… @athena @stella @hermes name who a post rings"></textarea>
+  </div>
+  <div class="row" style="margin-top:8px">
+    <button id="sendBtn" class="primary">Send</button>
+    <span class="dim small" id="composerHint"></span>
+    <span style="flex:1"></span>
+    <button id="playMeetingBtn" class="small">▶ Play the meeting</button>
+    <button id="stopMeetingBtn" class="small hidden">■ Stop</button>
+    <button id="cardBtn" class="small">New choice card</button>
+  </div>
+  <div id="cardForm" class="hidden" style="margin-top:10px">
+    <input id="cardQ" placeholder="Choice card question" style="width:100%" maxlength="300">
+    <div class="row" style="margin-top:6px">
+      <input class="cardOpt" placeholder="Option 1" maxlength="80"><input class="cardOpt" placeholder="Option 2" maxlength="80">
+      <input class="cardOpt" placeholder="Option 3 (optional)" maxlength="80"><input class="cardOpt" placeholder="Option 4 (optional)" maxlength="80">
+    </div>
+    <div class="err" id="cardErr"></div>
+    <button id="cardPost" class="primary">Post choice card</button>
+  </div>
+  <div style="margin-top:10px">
+    <label class="small dim">Record your voice for one of your messages (message id):
+      <input id="audioMsgId" type="number" style="width:90px"> <input id="audioFile" type="file" accept="audio/*">
+      <button id="audioBtn" class="small">Upload recording</button>
+    </label>
+    <div class="err" id="audioErr"></div>
+  </div>
+</section>
+
+<script>
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+const esc=v=>String(v??"").replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;").replaceAll("'","&#39;");
+const NAMES={mt:"MT",athena:"Athena",stella:"Stella",hermes:"Hermes"};
+let me=null, cave=null, analytics=null, room=null, call=null, viewingChat=null, viewingArchive=false, editMode=false;
+const apiBase = location.pathname.replace(/\/?$/,"/");
+async function call(action,args={}){
+  const r=await fetch(apiBase+"actions",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({action,args})});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok) throw new Error(d.error||r.statusText);
+  return d.data;
+}
+async function refresh(){
+  [cave,analytics,room,call]=await Promise.all([call("getcavestate"),call("getanalytics"),call("getroom"),call("getcallstate")]);
+  render();
+  if(me&&me!=="mt"&&!viewingChat&&!viewingArchive){ call("markroomseen",{member:me}).catch(()=>{}); }
+}
+function timeStr(iso){ try{ return new Date(iso).toLocaleString("en-US",{month:"short",day:"numeric",hour:"numeric",minute:"2-digit",timeZone:"America/Chicago"}); }catch{ return iso; } }
+function render(){
+  $("#whoami").textContent=NAMES[me]||me||"…";
+  $("#snapshotLabel").textContent="Snapshot · "+(cave.snapshotLabel||"");
+  $("#boardStamp").textContent=cave.lastCheckedAt?("checked "+timeStr(cave.lastCheckedAt)):"";
+  $("#board").innerHTML=cave.board.map(b=>`<div class="item"><div class="block-title">${esc(b.label)}</div><div class="value">${esc(b.value)}</div><div class="dim small">${esc(b.note)}</div></div>`).join("");
+  $("#boardLabel").innerHTML=cave.board.map(b=>`<option>${esc(b.label)}</option>`).join("");
+  $("#boardEdit").classList.remove("hidden");
+  $("#portals").innerHTML=cave.portals.map(p=>`<div class="portal">
+    <div class="row"><span class="dot ${esc(p.status)}"></span><h3 style="color:var(--${p.member})">${NAMES[p.member]}</h3><span class="dim tiny">${timeStr(p.updatedAt)}</span></div>
+    <p style="margin:8px 0 4px"><b>${esc(p.headline)}</b></p><p class="small" style="margin:0">${esc(p.detail)}</p>
+    ${p.needsMt?`<p class="small" style="margin:8px 0 0;color:var(--warn)">Needs MT: ${esc(p.needsMt)}</p>`:""}
+    ${p.history.length>1?`<details><summary>History (${p.history.length})</summary>${p.history.slice(1).map(h=>`<div class="hist"><div class="small"><b>${esc(h.headline)}</b></div><div class="dim tiny">${timeStr(h.createdAt)} · ${esc(h.status)}</div><div class="small">${esc(h.detail)}</div></div>`).join("")}</details>`:""}
+  </div>`).join("");
+  $("#trophies").innerHTML=cave.trophies.map(t=>`<div class="trophy"><b>🏆 ${esc(t.title)}</b><p class="small dim" style="margin:4px 0 0">${esc(t.plaque)}</p></div>`).join("");
+  const d=analytics.decisions;
+  $("#decisionCounts").textContent=`${d.openCount} open · ${d.madeTotal} made · ${d.madeToday} made today`;
+  $("#decisionList").innerHTML=d.open.map(x=>`<div class="row" style="border-bottom:1px dashed var(--border);padding:5px 0"><span class="small" style="flex:1">${esc(x.title)}</span><span class="dim tiny">${timeStr(x.createdAt)}</span>${me==="mt"?`<button data-resolve="${x.id}" class="small">Mark made</button>`:""}</div>`).join("")||'<p class="dim small">No open decisions.</p>';
+  $("#decisionForm").classList.toggle("hidden",me!=="mt");
+  $("#watchList").innerHTML=analytics.watch.map(w=>`<div class="small" style="padding:4px 0;border-bottom:1px dashed var(--border)">👁 ${esc(w.text)}</div>`).join("");
+  $("#fleetTable").innerHTML=`<tr><th>Node</th><th>Status</th><th>CPU</th><th>Memory</th><th>Note</th></tr>`+analytics.fleet.map(f=>`<tr><td>${esc(f.label)}</td><td>${esc(f.status)}</td><td>${esc(f.cpuAlloc??"—")}${f.cpuPct!=null?` · ${f.cpuPct}%`:""}</td><td>${f.memAllocMb!=null?`${f.memAllocMb} MB`:"—"}${f.memPct!=null?` · ${f.memPct}%`:""}${f.memPeakMb!=null?` · peak ${f.memPeakMb}`:""}</td><td class="dim">${esc(f.note??"")}</td></tr>`).join("");
+  $("#fleetMeta").textContent=`As of ${analytics.fleetAsOf}${analytics.fleetNote?" · "+analytics.fleetNote:""}`;
+  const pt=analytics.parityTotals;
+  $("#parityTable").innerHTML=`<tr><th>App</th><th>Total</th><th>Full</th><th>Partial</th><th>Missing</th></tr>`+analytics.parity.map(p=>`<tr><td>${esc(p.app)}</td><td>${p.total}</td><td>${p.full}</td><td>${p.partial}</td><td>${p.missing}</td></tr>`).join("")+`<tr><td><b>All</b></td><td><b>${pt.total}</b></td><td><b>${pt.full}</b></td><td><b>${pt.partial}</b></td><td><b>${pt.missing}</b></td></tr>`;
+  $("#parityMeta").textContent="As of "+analytics.parityAsOf;
+  const v=analytics.votes;
+  $("#voteCounts").textContent=`${v.held} held · ${v.unanimous} unanimous · ${v.split} split — `+v.perSeat.map(s=>`${NAMES[s.member]}: ${s.yes} yes / ${s.no} no / ${s.holdout} holdout`).join(" · ");
+  $("#voteList").innerHTML=v.recent.map(x=>`<div style="border-bottom:1px dashed var(--border);padding:6px 0"><div class="small"><b>${esc(x.question)}</b>${x.backfilled?' <span class="dim">(backfilled)</span>':""}</div><div class="dim small">Athena ${esc(x.athenaVote)} · Stella ${esc(x.stellaVote)} · Hermes ${esc(x.hermesVote)} — ${esc(x.outcome??"")} <span class="tiny">${timeStr(x.createdAt)}</span></div></div>`).join("");
+  $("#voteForm").classList.toggle("hidden",me!=="mt");
+  renderRoom();
+}
+function renderRoom(){
+  const isMt=me==="mt";
+  $("#chatTools").classList.toggle("hidden",!isMt||viewingArchive||!!viewingChat);
+  const sel=$("#chatSelect");
+  sel.innerHTML=room.chats.map(c=>`<option value="${c.id}" ${c.current?"selected":""}>${esc(c.title)}${c.current?" (current)":""}</option>`).join("")+(viewingArchive?`<option value="archive" selected>Archive</option>`:"");
+  $("#archiveCount").textContent=room.archiveCount;
+  const cb=$("#callbar");
+  const roster=Object.entries(call.roster).map(([seat,on])=>`<label class="small"><input type="checkbox" data-roster="${seat}" ${on?"checked":""} ${isMt?"":"disabled"}> ${NAMES[seat]}</label>`).join("");
+  const mutes=call.mutedSeats.length?` · muted for playback: ${call.mutedSeats.map(s=>NAMES[s]).join(", ")}`:"";
+  cb.innerHTML=`<span class="state" style="color:${call.callOpen?"var(--ok)":"var(--bad)"}">${call.callOpen?"ON THE CALL":"CALL CLOSED"}</span>
+    <span class="row">${roster}</span>
+    ${isMt?`<span class="row"><span class="small dim">@ Target</span><select id="stickySel"><option value="">— roster —</option>${["athena","stella","hermes"].map(s=>`<option value="${s}" ${call.stickyTarget===s?"selected":""}>${NAMES[s]}</option>`).join("")}</select>
+    <button id="closeCallBtn" class="small">Close the call</button></span>`:""}
+    ${call.stickyTarget?`<span class="chip">@${NAMES[call.stickyTarget]}${isMt?`<button id="clearSticky" title="Clear sticky target">×</button>`:""}</span>`:""}
+    <span class="dim tiny">latest #${call.latestMessageId}${mutes}</span>
+    ${call.unfieldedPings.length?`<span class="small" style="color:var(--warn)">Unfielded: ${call.unfieldedPings.map(p=>`#${p.messageId} → ${p.targets.map(t=>NAMES[t]).join(", ")}${p.belledAt?" (rang "+timeStr(p.belledAt)+")":p.bellError?" (ring failed)" :" (ring owed)"}`).join(" · ")}</span>`:""}`;
+  const stickySel=$("#stickySel");
+  if(stickySel) stickySel.onchange=async()=>{ try{ if(stickySel.value) await call("setstickytarget",{target:stickySel.value}); else await call("clearstickytarget",{}); await refresh(); }catch(e){ showRoomErr(e); } };
+  const cc=$("#closeCallBtn"); if(cc) cc.onclick=async()=>{ try{ await call("closecall",{}); await refresh(); }catch(e){ showRoomErr(e); } };
+  const cs=$("#clearSticky"); if(cs) cs.onclick=async()=>{ try{ await call("clearstickytarget",{}); await refresh(); }catch(e){ showRoomErr(e); } };
+  cb.querySelectorAll("[data-roster]").forEach(box=>box.onchange=async()=>{ try{ await call("setcallroster",{member:box.dataset.roster,onCall:box.checked}); await refresh(); }catch(e){ showRoomErr(e); } });
+  const thread=$("#thread");
+  const src=viewingArchive?archiveData:(viewingChat?chatData:room);
+  thread.innerHTML=src.messages.map(m=>`<div class="bubble ${m.author}">
+    ${editMode&&isMt&&!viewingArchive&&!viewingChat?`<input type="checkbox" class="msgSel" value="${m.id}">`:""}
+    <span class="who ${m.author}">${NAMES[m.author]}</span> <span class="when">${timeStr(m.createdAt)} · #${m.id}</span>
+    <div style="white-space:pre-wrap">${esc(m.body)}</div>
+    <div class="meta">${m.pingTargets&&m.pingTargets.length?`📣 ${m.pingTargets.map(t=>NAMES[t]).join(", ")}${m.stickyTarget?" (sticky)":""} · `:""}${m.cardAnswer?"choice-card answer · ":""}${m.seenBy&&m.seenBy.length?`<span class="seen">✓✓ ${m.seenBy.map(s=>NAMES[s]).join(", ")}</span>`:""}${m.hasAudio?` · <button class="small" data-play="${m.id}">▶ voice</button>`:""}</div>
+  </div>`).join("")||'<p class="dim small">No messages here yet.</p>';
+  thread.scrollTop=thread.scrollHeight;
+  thread.querySelectorAll("[data-play]").forEach(b=>b.onclick=()=>playMessage(Number(b.dataset.play),b));
+  $("#cards").innerHTML=(src.choiceCards||[]).map(c=>`<div class="choice">
+    <div class="small"><b>${esc(c.question)}</b> <span class="dim">— ${NAMES[c.createdBy]} · ${c.status}${c.chosen?": "+esc(c.chosen):""}</span></div>
+    ${c.status==="open"&&isMt&&!viewingArchive&&!viewingChat?c.options.map(o=>`<button data-answer="${c.id}" data-choice="${esc(o)}">${esc(o)}</button>`).join(""):`<div class="dim small">${c.options.map(esc).join(" · ")}</div>`}
+  </div>`).join("");
+  $("#cards").querySelectorAll("[data-answer]").forEach(b=>b.onclick=async()=>{ try{ await call("answerchoicecard",{cardId:Number(b.dataset.answer),choice:b.dataset.choice}); await refresh(); }catch(e){ showRoomErr(e); } });
+  $("#composerHint").textContent = me==="mt" ? (call.stickyTarget?`Posts ring @${NAMES[call.stickyTarget]} (sticky)`:`Posts ring the checked roster`) : "Your posts ring @mentions first, then the sticky target, then the roster — never yourself";
+}
+function showRoomErr(e){ $("#roomErr").textContent=e.message||String(e); }
+let archiveData={messages:[],choiceCards:[]}, chatData={messages:[],choiceCards:[]};
+$("#chatSelect").onchange=async()=>{
+  const v=$("#chatSelect").value;
+  viewingArchive=false; viewingChat=null;
+  if(v==="archive"){ viewingArchive=true; }
+  else if(Number(v)!==room.currentChatId){ viewingChat=Number(v); chatData=await call("getchatthread",{chatId:viewingChat}); }
+  renderRoom();
+};
+$("#archiveBtn").onclick=async()=>{ try{ archiveData=await call("getroomarchive",{}); viewingArchive=true; viewingChat=null; renderRoom(); }catch(e){ showRoomErr(e); } };
+$("#sendBtn").onclick=async()=>{
+  const body=$("#composer").value.trim(); if(!body) return;
+  try{ await call("postroommessage",{author:me,body}); $("#composer").value=""; $("#roomErr").textContent=""; await refresh(); }catch(e){ showRoomErr(e); }
+};
+$("#composer").addEventListener("keydown",e=>{ if(e.key==="Enter"&&(e.metaKey||e.ctrlKey)) $("#sendBtn").click(); });
+$("#saveChatBtn").onclick=async()=>{ try{ await call("saveroomchat",{}); viewingChat=null; await refresh(); }catch(e){ showRoomErr(e); } };
+$("#renameChatBtn").onclick=async()=>{ const t=prompt("New title for the current chat:"); if(!t) return; try{ await call("renameroomchat",{title:t}); await refresh(); }catch(e){ showRoomErr(e); } };
+$("#clearChatBtn").onclick=async()=>{ if(!confirm("Clear this chat? Every message is copied into the permanent archive first.")) return; try{ await call("clearroomchat",{}); await refresh(); }catch(e){ showRoomErr(e); } };
+$("#editModeBtn").onclick=()=>{ editMode=!editMode; $("#deleteSelBtn").classList.toggle("hidden",!editMode); renderRoom(); };
+$("#deleteSelBtn").onclick=async()=>{ const ids=$$(".msgSel").filter(x=>x.checked).map(x=>Number(x.value)); if(!ids.length) return; if(!confirm(`Delete ${ids.length} message(s)? They are copied into the permanent archive first.`)) return; try{ await call("deleteroommessages",{ids}); editMode=false; $("#deleteSelBtn").classList.add("hidden"); await refresh(); }catch(e){ showRoomErr(e); } };
+$("#cardBtn").onclick=()=>{ if(me==="mt"){ showRoomErr(new Error("MT does not ask himself cards — choice cards are posted by a seat.")); return; } $("#cardForm").classList.toggle("hidden"); };
+$("#cardPost").onclick=async()=>{
+  const options=$$(".cardOpt").map(i=>i.value.trim()).filter(Boolean);
+  try{ await call("postchoicecard",{createdBy:me,question:$("#cardQ").value.trim(),options}); $("#cardForm").classList.add("hidden"); await refresh(); }catch(e){ $("#cardErr").textContent=e.message; }
+};
+$("#boardSave").onclick=async()=>{
+  try{ await call("updateboarditem",{label:$("#boardLabel").value,value:$("#boardValue").value.trim()||undefined,note:$("#boardNote").value||undefined}); await refresh(); }catch(e){ alert(e.message); }
+};
+$("#updBtn").onclick=async()=>{
+  try{ await call("postcrewupdate",{member:$("#updMember").value,status:$("#updStatus").value,headline:$("#updHeadline").value,detail:$("#updDetail").value,needsMt:$("#updNeeds").value||undefined}); $("#updErr").textContent=""; await refresh(); }catch(e){ $("#updErr").textContent=e.message; }
+};
+$("#decAdd").onclick=async()=>{ try{ await call("logdecision",{title:$("#decTitle").value,status:"open"}); await refresh(); }catch(e){ alert(e.message); } };
+document.addEventListener("click",async e=>{ const b=e.target.closest("[data-resolve]"); if(!b) return; try{ await call("resolvedecision",{id:Number(b.dataset.resolve)}); await refresh(); }catch(err){ alert(err.message); } });
+$("#voteBtn").onclick=async()=>{
+  try{ await call("logvote",{question:$("#voteQuestion").value,athenaVote:$("#voteA").value,stellaVote:$("#voteS").value,hermesVote:$("#voteH").value,outcome:$("#voteOutcome").value||undefined}); $("#voteErr").textContent=""; await refresh(); }catch(e){ $("#voteErr").textContent=e.message; }
+};
+$("#refreshBtn").onclick=async()=>{ try{ await call("refreshcrewpanels",{}); await refresh(); }catch(e){ alert(e.message); } };
+$("#leaveBtn").onclick=async()=>{ await fetch(apiBase+"leave",{method:"POST"}); location.reload(); };
+// ——— Audio: per-message play + Play the meeting ———
+let audioEl=null, playingId=null, meetingQueue=[], meetingActive=false;
+async function playMessage(id,btn){
+  try{
+    if(playingId===id&&audioEl){ audioEl.pause(); audioEl=null; playingId=null; if(btn) btn.textContent="▶ voice"; return; }
+    const data=await call("getroomaudio",{messageId:id});
+    audioEl=new Audio(data.audioDataUrl); playingId=id;
+    audioEl.onended=()=>{ playingId=null; if(meetingActive) playNextInMeeting(); else if(btn) btn.textContent="▶ voice"; };
+    await audioEl.play(); if(btn) btn.textContent="⏸ voice";
+  }catch(e){ showRoomErr(e); meetingActive=false; }
+}
+async function playNextInMeeting(){
+  const next=meetingQueue.shift();
+  if(!next){ meetingActive=false; $("#stopMeetingBtn").classList.add("hidden"); return; }
+  const btn=$(`[data-play="${next}"]`); await playMessage(next,btn);
+}
+$("#playMeetingBtn").onclick=()=>{
+  const src=viewingArchive?archiveData:(viewingChat?chatData:room);
+  meetingQueue=src.messages.filter(m=>m.hasAudio&&!call.mutedSeats.includes(m.author)).map(m=>m.id);
+  if(!meetingQueue.length){ showRoomErr(new Error("No recordings to play (muted seats are skipped).")); return; }
+  meetingActive=true; $("#stopMeetingBtn").classList.remove("hidden"); playNextInMeeting();
+};
+$("#stopMeetingBtn").onclick=()=>{ meetingActive=false; meetingQueue=[]; if(audioEl){ audioEl.pause(); audioEl=null; } playingId=null; $("#stopMeetingBtn").classList.add("hidden"); };
+$("#audioBtn").onclick=async()=>{
+  const id=Number($("#audioMsgId").value); const file=$("#audioFile").files[0];
+  if(!id||!file){ $("#audioErr").textContent="Pick a message id and an audio file."; return; }
+  try{
+    const buf=await file.arrayBuffer(); let bin=""; const bytes=new Uint8Array(buf);
+    for(let i=0;i<bytes.length;i+=8192) bin+=String.fromCharCode(...bytes.subarray(i,i+8192));
+    await call("postroomaudio",{messageId:id,audioBase64:btoa(bin),mime:file.type||"audio/mpeg",voiceLabel:NAMES[me]});
+    $("#audioErr").textContent=""; await refresh();
+  }catch(e){ $("#audioErr").textContent=e.message; }
+};
+// ——— Entrance ———
+let pickedId="mt";
+$("#idpick").addEventListener("click",e=>{ const b=e.target.closest("[data-id]"); if(!b) return; pickedId=b.dataset.id; $$("#idpick button").forEach(x=>x.setAttribute("aria-pressed",x.dataset.id===pickedId?"true":"false")); });
+$("#enterBtn").onclick=async()=>{
+  try{
+    const r=await fetch(apiBase+"enter",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({password:$("#pw").value,identity:pickedId})});
+    const d=await r.json().catch(()=>({}));
+    if(!r.ok) throw new Error(d.error||r.statusText);
+    me=pickedId; $("#entrance").classList.add("hidden"); await refresh();
+  }catch(e){ $("#enterErr").textContent=e.message; }
+};
+(async()=>{
+  try{
+    const r=await fetch(apiBase+"session"); const d=await r.json().catch(()=>({}));
+    if(!r.ok) throw new Error(d.error||"entrance unavailable");
+    if(d.identity){ me=d.identity; await refresh(); }
+    else $("#entrance").classList.remove("hidden");
+  }catch(e){ $("#enterErr").textContent=e.message; $("#entrance").classList.remove("hidden"); }
+  setInterval(()=>{ if(me&&!viewingChat&&!viewingArchive) refresh().catch(()=>{}); },20000);
+})();
+</script>
+</body>
+</html>

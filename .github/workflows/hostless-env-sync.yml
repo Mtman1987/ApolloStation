@@ -72,6 +72,12 @@ jobs:
           APOLLO_RUNTIME_NODE1_DISCORD_PUBLIC_KEY: ${{ secrets.DISCORD_PUBLIC_KEY }}
           APOLLO_RUNTIME_NODE1_DISCORD_CLIENT_ID: ${{ secrets.DISCORD_CLIENT_ID }}
           APOLLO_RUNTIME_NODE1_SPMT_PUBLIC_ORIGIN: "https://apollo-node-1.hostless.app"
+          # Man Cave entrance (MT ruling, 2026-12-28): the Cave's entrance
+          # reuses the existing APOLLO_PREVIEW_PASSWORD credential — no new
+          # secret. The bell's MAN_CAVE_PING_* credential is deliberately
+          # NOT mapped here: MT picks that road himself, and its mapping is
+          # added only after his pick.
+          APOLLO_RUNTIME_NODE1_APOLLO_PREVIEW_PASSWORD: ${{ secrets.APOLLO_PREVIEW_PASSWORD }}
           APOLLO_RUNTIME_NODE2_DEV_STORE_DISCORD_USER_ID: "767875979561009173"
           # MT DM channel id (not a secret; same default dev-store-client
           # carries). DM sweep + signed control endpoint need it explicit

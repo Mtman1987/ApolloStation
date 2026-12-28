@@ -121,7 +121,8 @@ jobs:
           # setup-local-browser.mjs (imported at runtime by
           # tools/apollo-bulletin/browser-worker.mjs and referenced by
           # services/restream-control); tools/ ships only apollo-bulletin/
-          # (Node 1 service + Hostless cron). The rest of scripts/ and
+          # (Node 1 service + Hostless cron) and man-cave/ (the Node 1 Man
+          # Cave service, MT ruling 2026-12-28). The rest of scripts/ and
           # tools/ is Actions/local-only and stays in git. Root *.png are
           # avatar reference views read from git by the keentools workflow;
           # the GLB part files and legacy-games have no runtime references.
@@ -130,7 +131,7 @@ jobs:
           excludes=()
           for entry in scripts/* tools/*; do
             case "$entry" in
-              scripts/hostless|scripts/build-rtc-browser.mjs|scripts/setup-local-browser.mjs|tools/apollo-bulletin) ;;
+              scripts/hostless|scripts/build-rtc-browser.mjs|scripts/setup-local-browser.mjs|tools/apollo-bulletin|tools/man-cave) ;;
               *) excludes+=("--exclude=$entry") ;;
             esac
           done
@@ -150,7 +151,7 @@ jobs:
           # Fail before upload if a runtime keeper was excluded by mistake
           # or a lean-excluded path leaked into the tar.
           tar -tzf /tmp/deploy.tar.gz > /tmp/deploy-contents.txt
-          for keeper in ./scripts/hostless/start-node.mjs ./scripts/hostless/build-node.mjs ./scripts/build-rtc-browser.mjs ./scripts/setup-local-browser.mjs ./tools/apollo-bulletin/server.mjs ./tools/apollo-bulletin/cron-tick.mjs ./hostless.yaml ./package.json; do
+          for keeper in ./scripts/hostless/start-node.mjs ./scripts/hostless/build-node.mjs ./scripts/build-rtc-browser.mjs ./scripts/setup-local-browser.mjs ./tools/apollo-bulletin/server.mjs ./tools/apollo-bulletin/cron-tick.mjs ./tools/man-cave/server.mjs ./tools/man-cave/ping.mjs ./tools/man-cave/page.html ./tools/man-cave/seed.json ./hostless.yaml ./package.json; do
             grep -qx "$keeper" /tmp/deploy-contents.txt || { echo "::error::runtime keeper missing from deploy tar: $keeper"; exit 1; }
           done
           if grep -qE '^\./[^/]+\.png$|\.glb\.part-|legacy-games/|^\./(infra|recovery-input)/' /tmp/deploy-contents.txt; then
@@ -162,7 +163,7 @@ jobs:
             echo "::error::non-keeper scripts/ path leaked into deploy tar"
             exit 1
           fi
-          if grep -E '^\./tools/' /tmp/deploy-contents.txt | grep -vE '^\./tools/($|apollo-bulletin/)' | grep -q .; then
+          if grep -E '^\./tools/' /tmp/deploy-contents.txt | grep -vE '^\./tools/($|apollo-bulletin/|man-cave/)' | grep -q .; then
             echo "::error::non-keeper tools/ path leaked into deploy tar"
             exit 1
           fi

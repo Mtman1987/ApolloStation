@@ -67,7 +67,7 @@ export function createIntegratedSpaceMountainWebHost(options:IntegratedSpaceMoun
   for(const origin of [options.spmtOrigin,options.nebulaArcadeOrigin,...Object.values(options.greenAppOrigins??{})])if(origin)validateProxyOrigin(origin);
   const base=createBaseIntegratedHost({...options,port:0,host:"127.0.0.1"});let basePort=0;
   const outer=createServer(async(request,response)=>{try{const url=new URL(request.url??"/","http://spacemountain.parity");
-    if (previewPassword && !["/health/ready", "/health/live", "/sandbox/health", "/bulletin/health/ready", "/bulletin/api/cron/tick"].includes(url.pathname) && !isPreviewAuthorized(request.headers.authorization, previewPassword)) {
+    if (previewPassword && !["/health/ready", "/health/live", "/sandbox/health", "/bulletin/health/ready", "/bulletin/api/cron/tick", "/cave/health/ready"].includes(url.pathname) && !isPreviewAuthorized(request.headers.authorization, previewPassword)) {
       response.writeHead(401, { "www-authenticate": 'Basic realm="ApolloStation private preview", charset="UTF-8"', "cache-control": "no-store" });
       response.end("Private preview — sign in to continue.");
       return;
@@ -101,6 +101,17 @@ export function createIntegratedSpaceMountainWebHost(options:IntegratedSpaceMoun
       if (!access.authorized) return json(response, access.status, { error: "bulletin_access_denied", message: access.reason });
       const path = url.pathname === "/bulletin" ? "/" : url.pathname.slice("/bulletin".length);
       return proxyDirect(request,response,"http://127.0.0.1:3210",path+url.search,false);
+    }
+
+    // MT Man Cave (MT ruling, 2026-12-28): proxied to the man-cave service
+    // on loopback port 3211, mirroring the bulletin route — except no
+    // Apollo session is required: the Cave has its own entrance (a shared
+    // secret plus who you are entering as), because on Hostless nobody's
+    // posting may depend on a Muse share or a signed-in account. The
+    // private-preview password gate above still applies globally.
+    if(url.pathname === "/cave" || url.pathname.startsWith("/cave/")) {
+      const path = url.pathname === "/cave" ? "/" : url.pathname.slice("/cave".length);
+      return proxyDirect(request,response,"http://127.0.0.1:3211",path+url.search,false);
     }
 
     if(request.method === "GET" && url.pathname === "/sandbox/health") {
