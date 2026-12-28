@@ -245,6 +245,9 @@ export interface AutomationHostServices {
    * provider grant (the same provider-chat grant Chat Gateway sends
    * with; its access token is the bot token). */
   discordSend?: (tenantId: string, channelId: string, message: string) => Promise<void>;
+  /** Sends a Discord DM through the tenant's SPMT Discord provider
+   * grant (the same provider-chat grant as discordSend). */
+  discordSendDM?: (tenantId: string, userId: string, message: string) => Promise<void>;
   /** The tenant's configured bot name, for `{{BOT_NAME}}` command triggers. */
   botName?: (tenantId: string) => string | undefined;
   /** The tenant's Twitch channel login, for `%broadcastUser%` variables. */
@@ -622,6 +625,19 @@ export async function sendDiscordMessage(
     );
   }
   await services.discordSend(requireTenant(tenantId), channelId, message);
+}
+
+export async function sendDiscordDM(
+  userId: string,
+  message: string,
+  tenantId?: string,
+): Promise<void> {
+  if (!services.discordSendDM) {
+    throw new Error(
+      "Discord DM sending is not connected to the Apollo automation host",
+    );
+  }
+  await services.discordSendDM(requireTenant(tenantId), userId, message);
 }
 
 /** Donor local-config stand-ins: Apollo keeps OBS scene mappings in the

@@ -560,6 +560,26 @@ export class StreamWeaverProviderRuntime {
       const response = await fetchImpl(`https://discord.com/api/v10/channels/${encodeURIComponent(channelId.trim())}/messages`, { method: "POST", headers: { authorization: `Bot ${grant.credential.accessToken}`, "content-type": "application/json", accept: "application/json" }, body: JSON.stringify({ content: message, allowed_mentions: { parse: [] } }), signal: AbortSignal.timeout(15_000) });
       if (!response.ok) throw new Error(`Discord message send failed with status ${response.status}.`);
     } : undefined;
+    const discordSendDM = options.providerGrants && options.allowProviderWrites === true ? async (tenantId: string, userId: string, message: string): Promise<void> => {
+      // Same plain-failure discipline as discordSend: snowflake user id
+      // and Discord's 2000-character cap checked before any grant.
+      if (!/^\d{5,30}$/.test(userId.trim())) throw new Error("Discord userId must be a user snowflake id.");
+      if (!message || message.length > 2000) throw new Error("Discord message must be 1-2000 characters.");
+      const connection = (options.connections ?? []).find((candidate) => candidate.tenantId === tenantId && candidate.provider === "discord" && candidate.desired);
+      if (!connection) throw new Error("No desired Discord connection is configured for this tenant.");
+      // The same provider-chat grant discordSend uses; its access token
+      // is the bot token. A bot DM is two calls: open (or reuse) the DM
+      // channel for the recipient, then post into it.
+      const grant = await options.providerGrants!.issueProviderGrant(tenantId, "discord", connection.providerAccountId ?? connection.channelId, "provider-chat", ["gateway", "messages:write"], 300);
+      const fetchImpl = options.providerFetch ?? fetch;
+      const headers = { authorization: `Bot ${grant.credential.accessToken}`, "content-type": "application/json", accept: "application/json" };
+      const open = await fetchImpl("https://discord.com/api/v10/users/@me/channels", { method: "POST", headers, body: JSON.stringify({ recipient_id: userId.trim() }), signal: AbortSignal.timeout(15_000) });
+      if (!open.ok) throw new Error(`Discord DM channel open failed with status ${open.status}.`);
+      const dmChannel = await open.json().catch(() => null) as { id?: unknown } | null;
+      if (typeof dmChannel?.id !== "string" || !/^\d{5,30}$/.test(dmChannel.id)) throw new Error("Discord DM channel open returned no usable channel id.");
+      const response = await fetchImpl(`https://discord.com/api/v10/channels/${encodeURIComponent(dmChannel.id)}/messages`, { method: "POST", headers, body: JSON.stringify({ content: message, allowed_mentions: { parse: [] } }), signal: AbortSignal.timeout(15_000) });
+      if (!response.ok) throw new Error(`Discord DM send failed with status ${response.status}.`);
+    } : undefined;
     this.automation = new StreamWeaverAutomationConsumer({
       databasePath: options.databasePath,
       economy: this.economy,
@@ -578,6 +598,7 @@ export class StreamWeaverProviderRuntime {
       ...(twitchRaid ? { twitchRaid } : {}),
       ...(twitchPoll ? { twitchPoll } : {}),
       ...(discordSend ? { discordSend } : {}),
+      ...(discordSendDM ? { discordSendDM } : {}),
       botName: (tenantId) => this.settings.get(tenantId)?.displayName,
       // %broadcastUser% is the tenant's own Twitch channel login (the
       // desired Twitch connection's channelId), never a hardcoded name.
