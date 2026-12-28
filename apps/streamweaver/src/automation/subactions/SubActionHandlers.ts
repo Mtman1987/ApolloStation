@@ -5,7 +5,7 @@
 
 import { SubAction } from '../types.js';
 import { ExecutionContext } from '../SubActionExecutor.js';
-import { applySavedSink, setAutomationActionState } from '../automation-host.js';
+import { applySavedSink, getAllAutomationCommands, setAutomationActionState } from '../automation-host.js';
 import { readAutomationFile, writeAutomationFile } from '../automation-variables-store.js';
 
 export interface SubActionHandlerResult {
@@ -130,6 +130,30 @@ export class CoreLogicHandlers {
       success: true, 
       variables: { [variableName]: randomNumber } 
     };
+  }
+
+  static async handleGetCommands(subAction: SubAction, context: ExecutionContext): Promise<SubActionHandlerResult> {
+    // GET_COMMANDS (1013) was the one sub-action type the executor
+    // never routed: it fell into the legacy default, logged
+    // "Unknown sub-action type", and reported success with no
+    // variables set. The host road already exists (the consumer
+    // binds commandsList to the tenant engine's CommandManager);
+    // unbound, it now fails plainly instead of inventing an
+    // empty command list.
+    try {
+      const commands = await getAllAutomationCommands(context.tenantId);
+      const variableName = subAction.variableName || 'commands';
+      return {
+        success: true,
+        variables: {
+          [variableName]: commands,
+          commandCount: commands.length,
+          enabledCommandCount: commands.filter((entry) => entry.enabled).length,
+        },
+      };
+    } catch (error) {
+      return { success: false, error: `Failed to get commands: ${error}` };
+    }
   }
 }
 

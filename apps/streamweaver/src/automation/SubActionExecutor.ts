@@ -128,6 +128,8 @@ export class SubActionExecutor {
         }
       } else if (subAction.type === SubActionType.RANDOM_NUMBER) {
         result = await SubActionHandlers.Core.handleRandomNumber(subAction, context);
+      } else if (subAction.type === SubActionType.GET_COMMANDS) {
+        result = await SubActionHandlers.Core.handleGetCommands(subAction, context);
       }
       
       // Variable Handlers

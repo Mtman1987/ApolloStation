@@ -1181,7 +1181,15 @@ export async function initiatePokemonTrade(
 export async function getAllAutomationCommands(
   tenantId?: string,
 ): Promise<Array<{ command: string; enabled: boolean }>> {
-  return services.commandsList?.(requireTenant(tenantId)) ?? [];
+  // Unbound must not look like "this tenant has no commands": the
+  // consumer binds commandsList to the tenant engine's CommandManager,
+  // and a host without it cannot answer honestly.
+  if (!services.commandsList) {
+    throw new Error(
+      "Get commands is not connected to the Apollo automation host",
+    );
+  }
+  return services.commandsList(requireTenant(tenantId));
 }
 
 export type { Action };
