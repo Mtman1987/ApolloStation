@@ -308,6 +308,15 @@ export interface AutomationHostServices {
    * has not hidden it; a missing count surfaces plainly instead
    * of a fake zero. */
   youtubeViewerCount?: (tenantId: string) => Promise<number>;
+  /** Sets the title of the tenant's active YouTube broadcast
+   * (liveBroadcasts list to find the broadcast, then
+   * liveBroadcasts update part=snippet) through the tenant's SPMT
+   * YouTube provider grant (the same provider-chat grant as
+   * youtubeSend). Update overrides the mutable snippet fields, so
+   * the existing description and schedule are read first and sent
+   * back unchanged; a broadcast without the required
+   * scheduledStartTime surfaces plainly instead of guessing one. */
+  youtubeSetBroadcastTitle?: (tenantId: string, title: string) => Promise<void>;
   /** The tenant's configured bot name, for `{{BOT_NAME}}` command triggers. */
   botName?: (tenantId: string) => string | undefined;
   /** The tenant's Twitch channel login, for `%broadcastUser%` variables. */
@@ -850,6 +859,18 @@ export async function getYouTubeViewerCount(
     );
   }
   return services.youtubeViewerCount(requireTenant(tenantId));
+}
+
+export async function setYouTubeBroadcastTitle(
+  title: string,
+  tenantId?: string,
+): Promise<void> {
+  if (!services.youtubeSetBroadcastTitle) {
+    throw new Error(
+      "YouTube set broadcast title is not connected to the Apollo automation host",
+    );
+  }
+  await services.youtubeSetBroadcastTitle(requireTenant(tenantId), title);
 }
 
 /** Donor local-config stand-ins: Apollo keeps OBS scene mappings in the

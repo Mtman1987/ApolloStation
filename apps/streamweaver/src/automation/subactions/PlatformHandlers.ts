@@ -5,14 +5,14 @@
 import { SubAction } from '../types.js';
 import { ExecutionContext } from '../SubActionExecutor.js';
 import { SubActionHandlerResult } from './SubActionHandlers.js';
-import { addDiscordReaction, addDiscordRole, createDiscordChannel, deleteDiscordChannel, removeDiscordRole, sendDiscordDM, sendDiscordMessage, deleteYouTubeMessage, sendYouTubeMessage, timeoutYouTubeUser, banYouTubeUser, modYouTubeUser, unmodYouTubeUser, getYouTubeViewerCount } from '../automation-host.js';
+import { addDiscordReaction, addDiscordRole, createDiscordChannel, deleteDiscordChannel, removeDiscordRole, sendDiscordDM, sendDiscordMessage, deleteYouTubeMessage, sendYouTubeMessage, timeoutYouTubeUser, banYouTubeUser, modYouTubeUser, unmodYouTubeUser, getYouTubeViewerCount, setYouTubeBroadcastTitle } from '../automation-host.js';
 
 
 // The platform service setters below are never called by the Apollo host
 // (only Discord send-message, send-DM, add/remove role,
 // create/delete channel, and add reaction, plus YouTube send,
 // delete chat message, timeout user, ban user, mod user, unmod user,
-// and get viewer count, have real host
+// get viewer count, and set broadcast title, have real host
 // roads, bound in provider-runtime to the tenant's SPMT provider
 // grants),
 // so these handlers used to log and report success for actions that never
@@ -402,19 +402,19 @@ export class YouTubeHandlers {
   }
 
   static async handleYouTubeSetBroadcastTitle(subAction: SubAction, context: ExecutionContext): Promise<SubActionHandlerResult> {
-    const title = replaceVariables(subAction.title || '', context);
-    
+    const title = replaceVariables(subAction.title || context.args?.title || '', context);
+
     try {
       console.log(`[YouTube] Set broadcast title: ${title}`);
-      
-      if (!this.youtubeService?.setBroadcastTitle) {
-      
-        return notConnected('YouTube', 'set broadcast title');
-      
+
+      if (!title.trim() || title.trim().length > 100) {
+        return { success: false, error: 'YouTube broadcast title must be between 1 and 100 characters.' };
       }
-      
-      if (this.youtubeService) {
+
+      if (this.youtubeService?.setBroadcastTitle) {
         await this.youtubeService.setBroadcastTitle(title);
+      } else {
+        await setYouTubeBroadcastTitle(title, context.tenantId);
       }
       
       return { success: true };
