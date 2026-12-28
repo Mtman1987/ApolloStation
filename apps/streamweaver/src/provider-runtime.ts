@@ -79,6 +79,11 @@ export interface StreamWeaverProviderRuntimeOptionsV1 {
   spaceMountainGoLive?: { channelId: string; start: () => Promise<SpaceMountainGoLiveResult> };
   restreamControl?: { origin: string; credential: string };
   awardNebulaCheckinBonus?: NebulaCheckinBonusAwarder;
+  /** Forwards a Discord presence update to Chat Gateway, which owns
+   * the Discord gateway socket (presence is opcode 3 only; there is
+   * no REST road and no provider grant can carry it). Wired by the
+   * Chat Gateway composition only in provider egress mode. */
+  discordPresence?: (input: { tenantId: string; connectionId: string; status: string; activityName?: string; activityType?: number }) => Promise<void>;
 }
 
 /** Owns StreamWeaver's app-private chat state while Chat Gateway owns sockets. */
@@ -659,6 +664,28 @@ export class StreamWeaverProviderRuntime {
       const response = await fetchImpl(`https://discord.com/api/v10/channels/${encodeURIComponent(channelId.trim())}/messages/${encodeURIComponent(messageId.trim())}/reactions/${encodeURIComponent(reaction)}/@me`, { method: "PUT", headers: { authorization: `Bot ${grant.credential.accessToken}`, accept: "application/json" }, signal: AbortSignal.timeout(15_000) });
       if (!response.ok) throw new Error(`Discord add reaction failed with status ${response.status}.`);
     } : undefined;
+    const discordPresence = options.discordPresence && options.allowProviderWrites === true ? async (tenantId: string, status: string, activity: string, activityType: string): Promise<void> => {
+      // Presence has no REST road and no grant carries it: Chat
+      // Gateway owns the Discord socket, so this validates the
+      // donor's status/activity words, maps the activity type to
+      // Discord's numeric form, and forwards to the gateway road
+      // the composition wired in. Anything unusable fails plainly
+      // before the socket is touched.
+      const cleanStatus = status.trim().toLowerCase();
+      if (!["online", "idle", "dnd", "invisible"].includes(cleanStatus)) throw new Error("Discord presence status must be online, idle, dnd, or invisible.");
+      const activityTypes: Record<string, number> = { PLAYING: 0, STREAMING: 1, LISTENING: 2, WATCHING: 3, COMPETING: 5 };
+      const cleanActivity = activity.trim();
+      const numericType = activityTypes[activityType.trim().toUpperCase()];
+      if (cleanActivity && numericType === undefined) throw new Error(`Discord presence activityType ${activityType} is not PLAYING, STREAMING, LISTENING, WATCHING, or COMPETING.`);
+      // Discord only shows a streaming activity with a stream URL,
+      // and this sub-action carries no URL field, so a streaming
+      // presence would silently show nothing; fail plainly instead.
+      if (cleanActivity && numericType === 1) throw new Error("Discord streaming presence needs a stream URL, which this sub-action does not carry; use PLAYING, LISTENING, WATCHING, or COMPETING.");
+      if (cleanActivity.length > 128) throw new Error("Discord presence activity must be at most 128 characters.");
+      const connection = (options.connections ?? []).find((candidate) => candidate.tenantId === tenantId && candidate.provider === "discord" && candidate.desired);
+      if (!connection) throw new Error("No desired Discord connection is configured for this tenant.");
+      await options.discordPresence!({ tenantId, connectionId: connection.connectionId, status: cleanStatus, ...(cleanActivity ? { activityName: cleanActivity, activityType: numericType } : {}) });
+    } : undefined;
     const youtubeSend = options.providerGrants && options.allowProviderWrites === true ? async (tenantId: string, message: string): Promise<void> => {
       // Same plain-failure discipline as discordSend: YouTube live
       // chat messages cap at 200 characters, checked before any
@@ -1008,6 +1035,7 @@ export class StreamWeaverProviderRuntime {
       ...(discordRole ? { discordRole } : {}),
       ...(discordChannel ? { discordChannel } : {}),
       ...(discordReaction ? { discordReaction } : {}),
+      ...(discordPresence ? { discordPresence } : {}),
       ...(youtubeSend ? { youtubeSend } : {}),
       ...(youtubeDelete ? { youtubeDelete } : {}),
       ...(youtubeTimeout ? { youtubeTimeout } : {}),

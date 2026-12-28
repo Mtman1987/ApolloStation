@@ -5,12 +5,14 @@
 import { SubAction } from '../types.js';
 import { ExecutionContext } from '../SubActionExecutor.js';
 import { SubActionHandlerResult } from './SubActionHandlers.js';
-import { addDiscordReaction, addDiscordRole, createDiscordChannel, deleteDiscordChannel, removeDiscordRole, sendDiscordDM, sendDiscordMessage, deleteYouTubeMessage, sendYouTubeMessage, timeoutYouTubeUser, banYouTubeUser, unbanYouTubeUser, modYouTubeUser, unmodYouTubeUser, getYouTubeViewerCount, setYouTubeBroadcastTitle, setYouTubeBroadcastDescription, getYouTubeStreamInfo } from '../automation-host.js';
+import { addDiscordReaction, addDiscordRole, createDiscordChannel, deleteDiscordChannel, removeDiscordRole, sendDiscordDM, sendDiscordMessage, updateDiscordPresence, deleteYouTubeMessage, sendYouTubeMessage, timeoutYouTubeUser, banYouTubeUser, unbanYouTubeUser, modYouTubeUser, unmodYouTubeUser, getYouTubeViewerCount, setYouTubeBroadcastTitle, setYouTubeBroadcastDescription, getYouTubeStreamInfo } from '../automation-host.js';
 
 
 // The platform service setters below are never called by the Apollo host
 // (only Discord send-message, send-DM, add/remove role,
-// create/delete channel, and add reaction, plus YouTube send,
+// create/delete channel, add reaction, and update presence (the
+// gateway road in provider-runtime, not a provider grant), plus
+// YouTube send,
 // delete chat message, timeout user, ban user, unban user, mod user,
 // unmod user,
 // get viewer count, set broadcast title, set broadcast
@@ -215,20 +217,16 @@ export class DiscordHandlers {
     try {
       console.log(`[Discord] Update presence: ${status} - ${activityType} ${activity}`);
       
-      if (!this.discordService?.updatePresence) {
-      
-        return notConnected('Discord', 'update presence');
-      
-      }
-      
-      if (this.discordService) {
+      if (this.discordService?.updatePresence) {
         await this.discordService.updatePresence({
           status,
-          activities: [{
+          activities: activity ? [{
             name: activity,
             type: activityType
-          }]
+          }] : []
         });
+      } else {
+        await updateDiscordPresence(status, activity, activityType, context.tenantId);
       }
       
       return { success: true };
