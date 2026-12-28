@@ -308,8 +308,13 @@ export class SubActionExecutor {
         return await this.executeGetUserInfo(subAction, context);
       
       default:
+        // An unrouted type did nothing. Registry-advertised ids with no
+        // handler yet (voice/AI-memory/loop/array/pokemon-list/welcome,
+        // 7001-9002) and any other unknown type used to fall here and
+        // report success, so the streamer believed the step ran. Fail
+        // plainly instead, like every other not-connected road.
         console.warn(`Unknown sub-action type: ${subAction.type}`);
-        return true;
+        return false;
     }
   }
 
