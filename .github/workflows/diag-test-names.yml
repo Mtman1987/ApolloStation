@@ -1,0 +1,60 @@
+name: Diag test names (throwaway)
+
+on:
+  push:
+    branches:
+      - "diag/**"
+    paths-ignore:
+      - "diag-results/**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  names:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Typecheck (captured explicitly)
+        run: |
+          set +e
+          npm run typecheck > /tmp/typecheck-output.txt 2>&1
+          echo "TYPECHECK_EXIT=$?"
+          mkdir -p diag-results
+          {
+            echo "typecheck errors:"
+            grep -E 'error TS' /tmp/typecheck-output.txt | head -30 || true
+            echo "(no error lines above means the typecheck is clean)"
+          } > diag-results/names.md
+      - name: Build, then run the gate files
+        run: |
+          set +e
+          npm run build 2>&1 | tee /tmp/build-output.txt
+          node --import ./scripts/offline-network-guard.mjs --test tests/dsh-nebula-gameplay-rotation.test.mjs tests/hostless-nebula-runtime-config.test.mjs tests/nebula-action-activity-migration.test.mjs tests/nebula-arcade-canonical-identity.test.mjs tests/nebula-arcade-provider-runtime.test.mjs tests/nebula-arcade-sandbox-server.test.mjs tests/nebula-async-arcade-activity-store.test.mjs tests/nebula-async-game-action-store.test.mjs tests/nebula-async-game-input-store.test.mjs tests/nebula-async-game-runtime-store.test.mjs tests/nebula-async-network-store.test.mjs tests/nebula-async-tabletop-runtime.test.mjs tests/nebula-cutover-resilience.test.mjs tests/nebula-discord-dashboard.test.mjs tests/nebula-discord-forward.test.mjs tests/nebula-fresh-friend-player.test.mjs tests/nebula-game-hub.test.mjs tests/nebula-game-mix-turso-import.test.mjs tests/nebula-game-mixes.test.mjs tests/nebula-game-runtime-store.test.mjs tests/nebula-game-runtime.test.mjs tests/nebula-game-status-action.test.mjs tests/nebula-game-widget-http.test.mjs tests/nebula-join-alias-action.test.mjs tests/nebula-live-parity-build.test.mjs tests/nebula-mosaic-core.test.mjs tests/nebula-mosaic-generation.test.mjs tests/nebula-mosaic-live-overlay.test.mjs tests/nebula-mosaic-overlay.test.mjs tests/nebula-mosaic-project-library.test.mjs tests/nebula-mosaic-record-store.test.mjs tests/nebula-mosaic-runtime.test.mjs tests/nebula-mosaic-store.test.mjs tests/nebula-mosaic-xp.test.mjs tests/nebula-overlay-scenes.test.mjs tests/nebula-quackverse-art-bot-road.test.mjs tests/nebula-runtime-parity.test.mjs tests/nebula-shared-bingo-action-gate.test.mjs tests/nebula-spmt-commands.test.mjs tests/nebula-tabletop-migration.test.mjs tests/nebula-tag-alias-schedule-rewards.test.mjs tests/nebula-tag-async-record-store.test.mjs tests/nebula-tag-experience.test.mjs tests/nebula-tag-migration.test.mjs tests/nebula-tag-overlay-rotation.test.mjs tests/nebula-tag-parity.test.mjs tests/nebula-tag-runtime.test.mjs tests/nebula-tag-turso-import.test.mjs tests/nebula-tenant-discovery.test.mjs 2>&1 | tee /tmp/suite-output.txt
+          true
+      - name: Extract totals and failing names
+        run: |
+          {
+            grep -E '^# (tests|suites|pass|fail|cancelled|skipped|todo)' /tmp/suite-output.txt || true
+            echo ""
+            echo "failing names:"
+            grep -E '^[[:space:]]*not ok [0-9]+' /tmp/suite-output.txt | sed -E 's/^[[:space:]]*not ok [0-9]+ - //; s/^[[:space:]]*not ok [0-9]+[[:space:]]+//; s/[[:space:]]+$//' | sort -u || true
+          } >> diag-results/names.md
+          cat diag-results/names.md
+      - name: Commit results
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add diag-results/names.md
+          git commit -m "diag: gate results"
+          git push origin HEAD
