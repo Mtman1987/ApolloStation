@@ -1,0 +1,60 @@
+name: Diag test names (throwaway)
+
+on:
+  push:
+    branches:
+      - "diag/**"
+    paths-ignore:
+      - "diag-results/**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  names:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Typecheck (captured explicitly)
+        run: |
+          set +e
+          npm run typecheck > /tmp/typecheck-output.txt 2>&1
+          echo "TYPECHECK_EXIT=$?"
+          mkdir -p diag-results
+          {
+            echo "typecheck errors:"
+            grep -E 'error TS' /tmp/typecheck-output.txt | head -30 || true
+            echo "(no error lines above means the typecheck is clean)"
+          } > diag-results/names.md
+      - name: Build, then run the gate files
+        run: |
+          set +e
+          npm run build 2>&1 | tee /tmp/build-output.txt
+          node --import ./scripts/offline-network-guard.mjs --test tests/dsh-application-decision-parity.test.mjs tests/dsh-application-flow.test.mjs tests/dsh-application-workflow.test.mjs tests/dsh-async-lounge-store.test.mjs tests/dsh-async-mtfixit-intake.test.mjs tests/dsh-async-raid-pile-store.test.mjs tests/dsh-banner-signal-upgrades.test.mjs tests/dsh-calendar-sync.test.mjs tests/dsh-calendar.test.mjs tests/dsh-channel-cleanup-parity.test.mjs tests/dsh-clip-gif-library.test.mjs tests/dsh-community-controls.test.mjs tests/dsh-discord-bot-token-parity.test.mjs tests/dsh-discord-live-publisher.test.mjs tests/dsh-effective-settings.test.mjs tests/dsh-forum-forwarding.test.mjs tests/dsh-guest-media-delivery.test.mjs tests/dsh-guest-shoutout-parity.test.mjs tests/dsh-live-monitor.test.mjs tests/dsh-lounge-avatar.test.mjs tests/dsh-lounge-games.test.mjs tests/dsh-lounge-media-lanes.test.mjs tests/dsh-lounge-migration.test.mjs tests/dsh-lounge-money-events.test.mjs tests/dsh-lounge-overlay-script-parse.test.mjs tests/dsh-lounge-presence.test.mjs tests/dsh-lounge-program.test.mjs tests/dsh-lounge-state.test.mjs tests/dsh-lounge-stella.test.mjs tests/dsh-member-activity-parity.test.mjs tests/dsh-member-directory-parity.test.mjs tests/dsh-mtfixit-migration.test.mjs tests/dsh-nebula-gameplay-rotation.test.mjs tests/dsh-onboarding-panel-parity.test.mjs tests/dsh-partner-schedules-parity.test.mjs tests/dsh-points-event-router.test.mjs tests/dsh-points-parity.test.mjs tests/dsh-production-points-parity.test.mjs tests/dsh-proposal-workflow.test.mjs tests/dsh-provider-roles-tenant-receipts.test.mjs tests/dsh-raid-pile-migration.test.mjs tests/dsh-raid-pile-relay.test.mjs tests/dsh-raid-pile.test.mjs tests/dsh-raid-train-parity.test.mjs tests/dsh-raid-train-shoutout.test.mjs tests/dsh-shadow-destinations.test.mjs tests/dsh-shoutout-controls.test.mjs tests/dsh-shoutout-groups.test.mjs tests/dsh-shoutout-presentation.test.mjs tests/dsh-signal-prize.test.mjs tests/dsh-supervised-live-runtime.test.mjs tests/dsh-twitch-poller.test.mjs tests/dsh-voidwalker-reward-worker.test.mjs tests/functionality-port-6-dsh-acceptance.test.mjs tests/dsh-mounted-worker-lane-survival.test.mjs tests/functionality-port-6-dsh-botid.test.mjs 2>&1 | tee /tmp/suite-output.txt
+          true
+      - name: Extract totals and failing names
+        run: |
+          {
+            grep -E '^# (tests|suites|pass|fail|cancelled|skipped|todo)' /tmp/suite-output.txt || true
+            echo ""
+            echo "failing names:"
+            grep -E '^[[:space:]]*not ok [0-9]+' /tmp/suite-output.txt | sed -E 's/^[[:space:]]*not ok [0-9]+ - //; s/^[[:space:]]*not ok [0-9]+[[:space:]]+//; s/[[:space:]]+$//' | sort -u || true
+          } >> diag-results/names.md
+          cat diag-results/names.md
+      - name: Commit results
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add diag-results/names.md
+          git commit -m "diag: gate results"
+          git push origin HEAD
