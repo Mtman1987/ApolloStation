@@ -58,3 +58,5 @@ jobs:
           git add diag-results/xtream-concurrency-2.md
           git commit -m "diag: xtream concurrency 2 results"
           git push origin HEAD
+
+# retry 2: retrigger after provider 458 refusals
