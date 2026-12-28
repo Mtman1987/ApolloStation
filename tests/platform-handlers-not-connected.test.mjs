@@ -30,6 +30,8 @@ test("unbound Discord/YouTube/Kick handlers fail plainly, never fake success", a
     [YouTubeHandlers.handleYouTubeTimeoutUser({ userId: "UC1234567890123456789012", duration: 300 }, ctx), /YouTube timeout user is not connected/],
     // Ban user has a host road now; unbound it fails plainly.
     [YouTubeHandlers.handleYouTubeBanUser({ userId: "UC1234567890123456789012" }, ctx), /YouTube ban user is not connected/],
+    // Unban user has a host road now; unbound it fails plainly.
+    [YouTubeHandlers.handleYouTubeUnbanUser({ userId: "UC1234567890123456789012" }, ctx), /YouTube unban user is not connected/],
     // Mod user has a host road now; unbound it fails plainly.
     [YouTubeHandlers.handleYouTubeModUser({ userId: "UC1234567890123456789012" }, ctx), /YouTube mod user is not connected/],
     // Unmod user has a host road now; unbound it fails plainly.

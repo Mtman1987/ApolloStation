@@ -298,6 +298,14 @@ export interface AutomationHostServices {
    * account must moderate the live chat, and YouTube's refusal
    * surfaces). */
   youtubeBan?: (tenantId: string, userId: string) => Promise<void>;
+  /** Lifts a permanent YouTube live chat ban Apollo recorded at ban
+   * time (liveChatBans delete by the id insert returned; YouTube
+   * has no list road, so bans made outside Apollo cannot be lifted
+   * here and fail plainly) through the tenant's SPMT YouTube
+   * provider grant (the same provider-chat grant as youtubeSend;
+   * the channel account must moderate the live chat, and
+   * YouTube's refusal surfaces). */
+  youtubeUnban?: (tenantId: string, userId: string) => Promise<void>;
   /** Adds a YouTube live chat moderator (liveChatModerator insert)
    * through the tenant's SPMT YouTube provider grant (the same
    * provider-chat grant as youtubeSend; YouTube requires the
@@ -854,6 +862,18 @@ export async function banYouTubeUser(
     );
   }
   await services.youtubeBan(requireTenant(tenantId), userId);
+}
+
+export async function unbanYouTubeUser(
+  userId: string,
+  tenantId?: string,
+): Promise<void> {
+  if (!services.youtubeUnban) {
+    throw new Error(
+      "YouTube unban user is not connected to the Apollo automation host",
+    );
+  }
+  await services.youtubeUnban(requireTenant(tenantId), userId);
 }
 
 export async function modYouTubeUser(
