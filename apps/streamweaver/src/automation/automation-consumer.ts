@@ -86,6 +86,7 @@ export interface StreamWeaverAutomationConsumerOptions {
   youtubeUnmod?: (tenantId: string, userId: string) => Promise<void>;
   youtubeViewerCount?: (tenantId: string) => Promise<number>;
   youtubeSetBroadcastTitle?: (tenantId: string, title: string) => Promise<void>;
+  youtubeSetBroadcastDescription?: (tenantId: string, description: string) => Promise<void>;
   botName?: (tenantId: string) => string | undefined;
   broadcastUser?: (tenantId: string) => string | undefined;
   log?: (message: string) => void;
@@ -180,6 +181,7 @@ export class StreamWeaverAutomationConsumer {
       ...(options.youtubeUnmod ? { youtubeUnmod: options.youtubeUnmod } : {}),
       ...(options.youtubeViewerCount ? { youtubeViewerCount: options.youtubeViewerCount } : {}),
       ...(options.youtubeSetBroadcastTitle ? { youtubeSetBroadcastTitle: options.youtubeSetBroadcastTitle } : {}),
+      ...(options.youtubeSetBroadcastDescription ? { youtubeSetBroadcastDescription: options.youtubeSetBroadcastDescription } : {}),
       ...(options.botName ? { botName: options.botName } : {}),
       ...(options.broadcastUser
         ? { broadcastUser: options.broadcastUser }

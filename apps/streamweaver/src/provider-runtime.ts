@@ -888,6 +888,38 @@ export class StreamWeaverProviderRuntime {
       const response = await fetchImpl("https://www.googleapis.com/youtube/v3/liveBroadcasts?part=snippet", { method: "PUT", headers, body: JSON.stringify({ id: broadcastId, snippet }), signal: AbortSignal.timeout(15_000) });
       if (!response.ok) throw new Error(`YouTube set broadcast title failed with status ${response.status}.`);
     } : undefined;
+    const youtubeSetBroadcastDescription = options.providerGrants && options.allowProviderWrites === true ? async (tenantId: string, description: string): Promise<void> => {
+      // Mirror of youtubeSetBroadcastTitle: the tenant's active
+      // broadcast is found first (liveBroadcasts list, matched to
+      // the desired connection's channel), then liveBroadcasts
+      // update part=snippet sets the description. Update overrides
+      // the mutable snippet fields and requires snippet.title and
+      // snippet.scheduledStartTime, so the existing title and
+      // schedule are sent back unchanged; a broadcast that does
+      // not report them fails plainly instead of guessing.
+      // Description may be empty (clears it), at most 5000
+      // characters.
+      if (description.length > 5000) throw new Error("YouTube broadcast description must be at most 5000 characters.");
+      const connection = (options.connections ?? []).find((candidate) => candidate.tenantId === tenantId && candidate.provider === "youtube" && candidate.desired);
+      if (!connection) throw new Error("No desired YouTube connection is configured for this tenant.");
+      const grant = await options.providerGrants!.issueProviderGrant(tenantId, "youtube", connection.providerAccountId ?? connection.channelId, "provider-chat", ["https://www.googleapis.com/auth/youtube.force-ssl"], 300);
+      const fetchImpl = options.providerFetch ?? fetch;
+      const headers = { authorization: `Bearer ${grant.credential.accessToken}`, "content-type": "application/json", accept: "application/json" };
+      const lookup = await fetchImpl("https://www.googleapis.com/youtube/v3/liveBroadcasts?part=snippet&broadcastStatus=active&broadcastType=all&maxResults=50", { headers, signal: AbortSignal.timeout(15_000) });
+      if (!lookup.ok) throw new Error(`YouTube live broadcast lookup failed with status ${lookup.status}.`);
+      const broadcasts = await lookup.json().catch(() => null) as { items?: Array<{ id?: unknown; snippet?: { channelId?: unknown; title?: unknown; scheduledStartTime?: unknown; scheduledEndTime?: unknown } }> } | null;
+      const broadcast = broadcasts?.items?.find((item) => !connection.channelId || item.snippet?.channelId === connection.channelId);
+      const broadcastId = typeof broadcast?.id === "string" ? broadcast.id : undefined;
+      if (!broadcastId) throw new Error("No active YouTube broadcast was found for this channel.");
+      const title = typeof broadcast?.snippet?.title === "string" ? broadcast.snippet.title : undefined;
+      if (!title) throw new Error("The active YouTube broadcast did not report the title YouTube requires to update its description, so nothing was changed.");
+      const scheduledStartTime = typeof broadcast?.snippet?.scheduledStartTime === "string" ? broadcast.snippet.scheduledStartTime : undefined;
+      if (!scheduledStartTime) throw new Error("The active YouTube broadcast did not report the scheduledStartTime YouTube requires to update its description, so nothing was changed.");
+      const snippet: Record<string, string> = { title, description, scheduledStartTime };
+      if (typeof broadcast?.snippet?.scheduledEndTime === "string") snippet.scheduledEndTime = broadcast.snippet.scheduledEndTime;
+      const response = await fetchImpl("https://www.googleapis.com/youtube/v3/liveBroadcasts?part=snippet", { method: "PUT", headers, body: JSON.stringify({ id: broadcastId, snippet }), signal: AbortSignal.timeout(15_000) });
+      if (!response.ok) throw new Error(`YouTube set broadcast description failed with status ${response.status}.`);
+    } : undefined;
     this.automation = new StreamWeaverAutomationConsumer({
       databasePath: options.databasePath,
       economy: this.economy,
@@ -918,6 +950,7 @@ export class StreamWeaverProviderRuntime {
       ...(youtubeUnmod ? { youtubeUnmod } : {}),
       ...(youtubeViewerCount ? { youtubeViewerCount } : {}),
       ...(youtubeSetBroadcastTitle ? { youtubeSetBroadcastTitle } : {}),
+      ...(youtubeSetBroadcastDescription ? { youtubeSetBroadcastDescription } : {}),
       botName: (tenantId) => this.settings.get(tenantId)?.displayName,
       // %broadcastUser% is the tenant's own Twitch channel login (the
       // desired Twitch connection's channelId), never a hardcoded name.

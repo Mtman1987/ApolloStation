@@ -317,6 +317,17 @@ export interface AutomationHostServices {
    * back unchanged; a broadcast without the required
    * scheduledStartTime surfaces plainly instead of guessing one. */
   youtubeSetBroadcastTitle?: (tenantId: string, title: string) => Promise<void>;
+  /** Sets the description of the tenant's active YouTube broadcast
+   * (liveBroadcasts list to find the broadcast, then
+   * liveBroadcasts update part=snippet) through the tenant's SPMT
+   * YouTube provider grant (the same provider-chat grant as
+   * youtubeSend). Update overrides the mutable snippet fields, so
+   * the existing title and schedule are read first and sent back
+   * unchanged; a broadcast without the required title or
+   * scheduledStartTime surfaces plainly instead of guessing one.
+   * An empty description clears it; YouTube caps it at 5000
+   * characters. */
+  youtubeSetBroadcastDescription?: (tenantId: string, description: string) => Promise<void>;
   /** The tenant's configured bot name, for `{{BOT_NAME}}` command triggers. */
   botName?: (tenantId: string) => string | undefined;
   /** The tenant's Twitch channel login, for `%broadcastUser%` variables. */
@@ -871,6 +882,18 @@ export async function setYouTubeBroadcastTitle(
     );
   }
   await services.youtubeSetBroadcastTitle(requireTenant(tenantId), title);
+}
+
+export async function setYouTubeBroadcastDescription(
+  description: string,
+  tenantId?: string,
+): Promise<void> {
+  if (!services.youtubeSetBroadcastDescription) {
+    throw new Error(
+      "YouTube set broadcast description is not connected to the Apollo automation host",
+    );
+  }
+  await services.youtubeSetBroadcastDescription(requireTenant(tenantId), description);
 }
 
 /** Donor local-config stand-ins: Apollo keeps OBS scene mappings in the
