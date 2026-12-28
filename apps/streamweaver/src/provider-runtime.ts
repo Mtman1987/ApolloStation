@@ -920,6 +920,37 @@ export class StreamWeaverProviderRuntime {
       const response = await fetchImpl("https://www.googleapis.com/youtube/v3/liveBroadcasts?part=snippet", { method: "PUT", headers, body: JSON.stringify({ id: broadcastId, snippet }), signal: AbortSignal.timeout(15_000) });
       if (!response.ok) throw new Error(`YouTube set broadcast description failed with status ${response.status}.`);
     } : undefined;
+    const youtubeStreamInfo = options.providerGrants && options.allowProviderWrites === true ? async (tenantId: string) => {
+      // Same plain-failure discipline as youtubeViewerCount: the
+      // tenant's active broadcast is found first (liveBroadcasts
+      // list, matched to the desired connection's channel), and
+      // its title, description, lifeCycleStatus, and concurrent
+      // viewer count come from that one list response
+      // (part=snippet,status,statistics). YouTube only reports
+      // statistics.concurrentViewers while the broadcast has
+      // active viewers and the owner has not hidden it, so an
+      // unreported count is null, never a fake zero. No active
+      // broadcast, or one without title/status, fails plainly.
+      const connection = (options.connections ?? []).find((candidate) => candidate.tenantId === tenantId && candidate.provider === "youtube" && candidate.desired);
+      if (!connection) throw new Error("No desired YouTube connection is configured for this tenant.");
+      const grant = await options.providerGrants!.issueProviderGrant(tenantId, "youtube", connection.providerAccountId ?? connection.channelId, "provider-chat", ["https://www.googleapis.com/auth/youtube.force-ssl"], 300);
+      const fetchImpl = options.providerFetch ?? fetch;
+      const headers = { authorization: `Bearer ${grant.credential.accessToken}`, accept: "application/json" };
+      const lookup = await fetchImpl("https://www.googleapis.com/youtube/v3/liveBroadcasts?part=snippet,status,statistics&broadcastStatus=active&broadcastType=all&maxResults=50", { headers, signal: AbortSignal.timeout(15_000) });
+      if (!lookup.ok) throw new Error(`YouTube get stream info failed with status ${lookup.status}.`);
+      const broadcasts = await lookup.json().catch(() => null) as { items?: Array<{ id?: unknown; snippet?: { channelId?: unknown; title?: unknown; description?: unknown }; status?: { lifeCycleStatus?: unknown }; statistics?: { concurrentViewers?: unknown } }> } | null;
+      const broadcast = broadcasts?.items?.find((item) => !connection.channelId || item.snippet?.channelId === connection.channelId);
+      const broadcastId = typeof broadcast?.id === "string" ? broadcast.id : undefined;
+      if (!broadcastId) throw new Error("No active YouTube broadcast was found for this channel.");
+      const title = typeof broadcast?.snippet?.title === "string" ? broadcast.snippet.title : undefined;
+      const status = typeof broadcast?.status?.lifeCycleStatus === "string" ? broadcast.status.lifeCycleStatus : undefined;
+      if (!title || !status) throw new Error("The active YouTube broadcast did not report its title and status, so no stream info was returned.");
+      const description = typeof broadcast?.snippet?.description === "string" ? broadcast.snippet.description : "";
+      const raw = broadcast?.statistics?.concurrentViewers;
+      const count = typeof raw === "string" || typeof raw === "number" ? Number(raw) : NaN;
+      const viewerCount = Number.isInteger(count) && count >= 0 ? count : null;
+      return { id: broadcastId, title, description, status, viewerCount };
+    } : undefined;
     this.automation = new StreamWeaverAutomationConsumer({
       databasePath: options.databasePath,
       economy: this.economy,
@@ -951,6 +982,7 @@ export class StreamWeaverProviderRuntime {
       ...(youtubeViewerCount ? { youtubeViewerCount } : {}),
       ...(youtubeSetBroadcastTitle ? { youtubeSetBroadcastTitle } : {}),
       ...(youtubeSetBroadcastDescription ? { youtubeSetBroadcastDescription } : {}),
+      ...(youtubeStreamInfo ? { youtubeStreamInfo } : {}),
       botName: (tenantId) => this.settings.get(tenantId)?.displayName,
       // %broadcastUser% is the tenant's own Twitch channel login (the
       // desired Twitch connection's channelId), never a hardcoded name.
