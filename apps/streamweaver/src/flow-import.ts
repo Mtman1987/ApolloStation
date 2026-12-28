@@ -32,7 +32,25 @@ export function importStreamWeaverLegacy(value:unknown,author:{id:string;display
       if(type==='text-includes')return [add(raw,'condition',{left:c.source??'{{lastOutput}}',right:c.value??'',operator:'includes'})];
       if(type==='compare')return [add(raw,'condition',{left:c.left??'',right:c.right??'',operator:c.operator??'=='})];
       if(type==='plugin-command'&&SPMT_SUITE_ACTION_CATALOG.some(a=>a.id===c.command))return [add(raw,'run-action',{action:c.command,args:c.payload??{}})];
-      const routes:Record<string,StreamWeaverFlowActionV1['type']>={obssetscene:'obs-scene',obssetsourcevisibility:'obs-source','http-request':'http-request',http:'http-request'};
+      // Donor core variable nodes reconcile onto the existing set-variable
+      // node plus Flow Code; no new node type or UI surface is introduced.
+      if(type==='comment')return [add(raw,'wait',{milliseconds:0,comment:String(c.text??c.comment??'')})];
+      if(type==='randomnumber'){const min=flowAtom(c.min??1),max=flowAtom(c.max??100);if(!min||!max)return unmapped(raw,'Random Number bounds must be numbers or %variable% references.');return [add(raw,'set-variable',{key:varKey(c.variableName,'randomNumber'),value:`{{= 0 | random(${min}, ${max}) }}`,scope:'run'})];}
+      if(type==='mathoperation'){const ops:Record<string,string>={'0':'add','1':'subtract','2':'multiply','3':'divide','4':'mod','5':'power',add:'add',subtract:'subtract',multiply:'multiply',divide:'divide',modulo:'mod',mod:'mod',power:'power'},op=ops[String(c.operation??'add').toLowerCase()],a=flowAtom(c.operand1??0),b=flowAtom(c.operand2??0);if(!op||!a||!b)return unmapped(raw,'Math Operation needs a supported operation and numeric or %variable% operands.');return [add(raw,'set-variable',{key:varKey(c.variableName,'mathResult'),value:`{{= ${a} | ${op}(${b}) }}`,scope:'run'})];}
+      if(type==='stringoperation'){const ops:Record<string,string>={'0':'upper','1':'lower','2':'trim','3':'length','4':'replace','5':'slice','6':'split',uppercase:'upper',lowercase:'lower',trim:'trim',length:'length',replace:'replace',substring:'slice',split:'split'},op=ops[String(c.operation??'trim').toLowerCase()],input=flowAtom(c.input??'',true);if(!op||!input)return unmapped(raw,'String Operation needs a supported operation and text or %variable% input.');const p1=flowAtom(c.param1??'',true),p2=flowAtom(c.param2??'',true),args=op==='replace'?`${p1}, ${p2}`:op==='slice'?(c.param2===undefined||c.param2===''?`${flowAtom(c.param1??0)}`:`${flowAtom(c.param1??0)}, ${flowAtom(c.param2)}`):op==='split'?`${p1}`:'';if(args.includes('undefined'))return unmapped(raw,'String Operation parameters must be numbers, text, or %variable% references.');return [add(raw,'set-variable',{key:varKey(c.variableName,'stringResult'),value:`{{= ${input} | ${op}(${args}) }}`,scope:'run'})];}
+      if(type==='getdatetime')return [add(raw,'set-variable',{key:varKey(c.variableName,'dateTime'),value:`{{= "" | datetime(${JSON.stringify(String(c.format??'YYYY-MM-DD HH:mm:ss'))}) }}`,scope:'run'})];
+      if(type==='getglobalvariable'){const name=varKey(c.variableName,'value'),fallback=c.defaultValue===undefined?'':` | default(${JSON.stringify(String(c.defaultValue))})`;return [add(raw,'set-variable',{key:varKey(c.destinationVariable,name),value:`{{= vars.${name}${fallback} }}`,scope:'run'})];}
+      if(type==='break')return [add(raw,'break',{})];
+      if(type==='setuservariable')return [add(raw,'set-variable',{key:varKey(c.variableName,'value'),value:c.value??'',scope:'user',userName:c.userName??'%user%'})];
+      if(type==='getuservariable')return [add(raw,'set-variable',{key:varKey(c.destinationVariable,varKey(c.variableName,'value')),sourceKey:varKey(c.variableName,'value'),scope:'user-get',userName:c.userName??'%user%',defaultValue:c.defaultValue??''})];
+      if(['httprequest','http-request','http'].includes(type))return [add(raw,'http-request',{url:c.url??'',method:String(c.method??'GET').toUpperCase(),headers:c.headers??'',body:c.body??'',saveAs:varKey(c.variableName,'httpResponse')})];
+      const modOps:Record<string,string>={timeoutuser:'timeout',twitchtimeoutuser:'timeout',banuser:'ban',twitchbanuser:'ban',unbanuser:'unban',twitchunbanuser:'unban',deletechatmessage:'delete-message',twitchdeletechatmessage:'delete-message',clearchat:'clear-chat',twitchclearchat:'clear-chat',setslowmode:'slow-mode',twitchsetslowmode:'slow-mode'};
+      if(modOps[type])return [add(raw,'twitch-moderation',{operation:modOps[type],userName:c.userName??'%targetUser%',durationSeconds:Number(c.duration??600),reason:c.reason??'',messageId:c.messageId??'',enabled:c.enabled!==false})];
+      if(type==='writetofile')return [add(raw,'file-write',{file:c.file??c.filePath??'',text:c.text??'',append:c.append===true})];
+      if(type==='readfromfile')return [add(raw,'file-read',{file:c.file??c.filePath??'',saveAs:varKey(c.variableName,'fileContent')})];
+      const obsOps:Record<string,[string,Json]>={obsgetcurrentscene:['obs.scene.get',{}],getcurrentscene:['obs.scene.get',{}],obssetgditext:['obs.source.text.set',{sourceName:c.sourceName??'',text:c.text??''}],setgditext:['obs.source.text.set',{sourceName:c.sourceName??'',text:c.text??''}],obssetbrowsersourceurl:['obs.browser.url.set',{sourceName:c.sourceName??'',url:c.url??''}],setbrowsersourceurl:['obs.browser.url.set',{sourceName:c.sourceName??'',url:c.url??''}],obsstartrecording:['obs.record.start',{}],startrecording:['obs.record.start',{}],obsstoprecording:['obs.record.stop',{}],stoprecording:['obs.record.stop',{}],obsstartstreaming:['obs.stream.start',{}],startstreaming:['obs.stream.start',{}],obsstopstreaming:['obs.stream.stop',{}],stopstreaming:['obs.stream.stop',{}]};
+      if(obsOps[type]){const [action,payload]=obsOps[type]!;const id=add(raw,'device-command',{deviceId:c.deviceId??c.connectionId??'',action,payload,...(type.includes('getcurrentscene')?{saveAs:varKey(c.variableName,'currentScene')}:{})});if(!c.deviceId&&!c.connectionId)warn(id,'Choose the paired OBS device for this step.');return [id];}
+      const routes:Record<string,StreamWeaverFlowActionV1['type']>={obssetscene:'obs-scene',obssetsourcevisibility:'obs-source'};
       if(routes[type]){const id=add(raw,routes[type]!,c);warn(id,`${String(raw.type??raw.subtype)} needs its paired ecosystem capability selected.`);return [id];}
       return unmapped(raw,`Map ${String(raw.type??raw.subtype??raw.$type??'unknown action')} to an authorized ecosystem capability before enabling it.`);
     }
@@ -80,3 +98,13 @@ export function importStreamWeaverLegacy(value:unknown,author:{id:string;display
 function object(value:unknown):Json{return value&&typeof value==='object'&&!Array.isArray(value)?value as Json:{};}
 function list(value:unknown):Json[]{return Array.isArray(value)?value.map(object):[];}
 function listStrings(value:unknown):string[]{return Array.isArray(value)?value.map(String):[];}
+
+function varKey(value:unknown,fallback:string){const name=String(value??'').trim();return /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(name)?name:fallback;}
+/** Donor operand to a Flow Code atom: number, %variable%, or quoted text. */
+function flowAtom(value:unknown,text=false):string|undefined{
+  if(typeof value==='number')return Number.isFinite(value)?String(value):undefined;
+  const raw=String(value??'').trim(),variable=/^%([A-Za-z][A-Za-z0-9_]{0,63})%$/.exec(raw)??/^\{\{\s*(?:vars\.)?([A-Za-z][A-Za-z0-9_]{0,63})\s*\}\}$/.exec(raw);
+  if(variable)return `vars.${variable[1]}`;
+  if(/^-?(?:\d+(?:\.\d+)?|\.\d+)$/.test(raw))return raw;
+  return text?JSON.stringify(raw):undefined;
+}

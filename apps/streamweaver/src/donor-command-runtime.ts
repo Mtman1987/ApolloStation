@@ -150,6 +150,9 @@ export class StreamWeaverDonorCommandConsumer {
       case "!commands": return "Commands are available through StreamWeaver. Use the command directory for the full tenant-enabled list.";
       case "!lurk": return `${actor} is lurking. Thanks for hanging out!`;
       case "!unlurk": return `${actor} is back from lurking!`;
+      case "!yes": return `✅ ${actor} says yes!`;
+      case "!yup": return `✅ ${actor} says yup!`;
+      case "!no": return `🚫 ${actor} says no!`;
       case "!hydrate": return `💧 ${actor}, hydration check!`;
       case "!stretch": return `🧘 ${actor}, stretch check!`;
       default: return undefined;
