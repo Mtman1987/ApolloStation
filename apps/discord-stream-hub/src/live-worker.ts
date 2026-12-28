@@ -34,7 +34,7 @@ import { DshLiveRuntime, SqliteDshLiveMonitor, type DshLiveMemberV1 } from "./li
 import { DshTwitchLivePoller, TwitchHelixLiveClient, type DshLiveMemberDirectoryV1, type DshTwitchGrantSourceV1 } from "./twitch-live-poller.js";
 import { SqliteDshCalendarStore } from "./calendar.js";
 import { SqliteDshApplicationStore } from "./applications.js";
-import { DshBotActionAdapter } from "./bot-action-adapter.js";
+import { DshBotActionAdapter, SqliteDshBotActionReceiptStore } from "./bot-action-adapter.js";
 import { DshSuiteActionOperations } from "./suite-action-operations.js";
 import { DshSuiteActionWorker } from "./suite-action-worker.js";
 import { DshSimulationRoomDiscordTransport } from "./simulation-room.js";
@@ -47,6 +47,7 @@ import { DshPointsEventRouter, type DshProviderPointsEventV1 } from "./points-ev
 import { DshPointsService } from "./points.js";
 import { DshSpmtIdentityResolver } from "./provider-identity.js";
 import { DshForumForwardingStore, DshForumForwardingWorker } from "./forum-forwarding.js";
+import { runDshOrphanCleanupStartup, dshOrphanMessageFromDiscord, dshScannerStartupStatus, type DshOrphanCleanupPlanV1 } from "./orphan-embed-cleanup.js";
 
 export interface DshLiveRuntimeTenantV1 {
   tenantId: string;
@@ -227,6 +228,7 @@ export class SupervisedDshLiveService {
   private readonly clipSpotlightMedia:DshClipGifSpotlightMediaSource;
   private readonly clipAcquisition:DshClipAcquisitionWorker;
   private readonly suiteActions: DshSuiteActionWorker;
+  private readonly botActionReceipts: SqliteDshBotActionReceiptStore;
   private readonly settings: DshTenantSettingsStore;
   private readonly raidPile: DshRaidPileStore | AsyncDshRaidPileStore;
   private readonly raidPileReady:Promise<void>;
@@ -236,6 +238,9 @@ export class SupervisedDshLiveService {
   private readonly memberDirectory: DshMemberDirectoryStore;
   private readonly memberSync: DshMemberDirectoryWorker;
   private readonly scheduledPeriods = new Map<string, string>();
+  private readonly orphanStartupDone = new Set<string>();
+  private readonly orphanStartupRetryAt = new Map<string, number>();
+  private orphanCleanupStatus: DshOrphanCleanupPlanV1["status"] | "not-run" = "not-run";
   private activeCycle: Promise<{ schemaVersion: 1; skipped: false; results: DshLiveWorkerTenantResultV1[] }> | undefined;
   private closing: Promise<void> | undefined;
   private closed = false;
@@ -288,9 +293,10 @@ export class SupervisedDshLiveService {
     this.applications = new SqliteDshApplicationStore(options.databasePath);
     this.applicationDecisions=new DshApplicationDecisionService(this.applications,{discord,publicOrigin:options.publicOrigin,preview:options.operationMode==="read-only",now});
     const operations = new DshSuiteActionOperations({ memberSource:(tenant,guild)=>directory.members(tenant,guild), cleanup:this.cleanup,cleanupLiveWrites:options.operationMode==="active",guestLookup:async(tenantId,twitchLogin)=>{const grant=await twitchGrants.getGrant(tenantId);if(grant.status!=="ready")throw Error(grant.reason);return twitch.getGuest({...grant,twitchLogin});},config: options.config, monitor: this.monitor, messages: this.messages, calendar: this.calendar, applications: this.applications, discord, simulationDiscord, applicationInteractionsReady: options.applicationInteractionsReady, ...(options.publicOrigin?{publicOrigin:options.publicOrigin}:{}), now });
-    this.suiteActions = new DshSuiteActionWorker(this.client, new DshBotActionAdapter(operations), { workerId: `${options.workerId}-suite-actions`, tenantIds: options.config.tenants.map((tenant) => tenant.tenantId), executionTarget });
+    this.botActionReceipts = new SqliteDshBotActionReceiptStore(options.databasePath);
+    this.suiteActions = new DshSuiteActionWorker(this.client, new DshBotActionAdapter(operations, this.botActionReceipts), { workerId: `${options.workerId}-suite-actions`, tenantIds: options.config.tenants.map((tenant) => tenant.tenantId), executionTarget });
   }
-  async ready() { await this.getAccessToken(); return { schemaVersion: 1 as const, workerId: this.options.workerId, operationMode: this.options.operationMode, liveIngressEnabled: this.options.liveIngressEnabled, egressMode: this.options.operationMode === "read-only" ? "shadow" as const : "provider" as const, configuredTenants: this.options.config.tenants.length, pollIntervalSeconds: this.options.config.pollIntervalSeconds }; }
+  async ready() { await this.getAccessToken(); return { schemaVersion: 1 as const, workerId: this.options.workerId, operationMode: this.options.operationMode, liveIngressEnabled: this.options.liveIngressEnabled, egressMode: this.options.operationMode === "read-only" ? "shadow" as const : "provider" as const, configuredTenants: this.options.config.tenants.length, pollIntervalSeconds: this.options.config.pollIntervalSeconds, startup: dshScannerStartupStatus({ credentialConfigured: Boolean(this.options.discordBotToken) || this.options.operationMode === "active", twitchWatcher: "running", orphanCleanup: this.orphanCleanupStatus, queued: this.orphanStartupDone.size < this.options.config.tenants.length }) }; }
   async runOnce(scheduled = false): Promise<{ schemaVersion: 1; skipped: boolean; results: DshLiveWorkerTenantResultV1[] }> {
     if (this.closed) throw new Error("Discord Stream Hub worker is closed");
     if (this.activeCycle) return { schemaVersion: 1, skipped: true, results: [] };
@@ -302,13 +308,35 @@ export class SupervisedDshLiveService {
   async run(signal: AbortSignal) {
     while (!signal.aborted) {
       const due = this.options.config.tenants.some(tenant => this.scheduledPeriods.get(tenant.tenantId) !== this.period(tenant.tenantId));
-      if (due) await this.runOnce(true);
+      if (due) await this.runOnce(true).catch(()=>undefined);
       // Saved settings become visible without restarting or issuing extra provider polls.
       await pause(15000, signal);
     }
   }
-  async runCalendar(signal:AbortSignal) {while(!signal.aborted&&!this.closed){const cycle=this.syncCalendars();this.calendarCycle=cycle;try{await cycle;}finally{this.calendarCycle=undefined;}await pause(5000,signal);}}
-  private async syncCalendars(){for(const drop of this.signalSeekers.expire(this.now()))await this.liveDiscord.deleteMessage(drop.tenantId,drop.channelId,drop.messageId).catch(()=>undefined);for(const tenant of this.options.config.tenants){await this.processSignalCommands(tenant.tenantId).catch(()=>undefined);await this.memberSync.sync(tenant.tenantId).catch(()=>undefined);if(this.options.operationMode==="active"&&this.nebulaMedia)await this.clipAcquisition.runOnce(tenant.tenantId).catch(()=>undefined);await this.activity.runOnce(tenant.tenantId).catch(()=>undefined);await this.forumForwardingWorker.runOnce(tenant.tenantId).catch(()=>undefined);for(const guild of tenant.discordGuildIds??[]){const last=this.calendarSync.state(tenant.tenantId,guild).checkedAt;if(!last||Date.parse(this.now())-Date.parse(last)>=30000)await this.calendarSync.sync(tenant.tenantId,guild).catch(()=>undefined);}await this.onboarding?.flush(tenant.tenantId);await this.partnerSchedules.flush(tenant.tenantId);await this.calendarDelivery.flush(tenant.tenantId);await this.applicationDecisions.flush(tenant.tenantId);await this.runtime.flushGuests(tenant.tenantId,this.now());await this.processRaidPileHandoffs(tenant.tenantId);await this.processProviderPoints(tenant.tenantId);}}
+  async runCalendar(signal:AbortSignal) {while(!signal.aborted&&!this.closed){const cycle=this.syncCalendars();this.calendarCycle=cycle;try{await cycle;}catch{/* Mounted-worker lane survival: one bad cycle never kills the calendar lane. */}finally{this.calendarCycle=undefined;}await pause(5000,signal);}}
+  private async syncCalendars(){for(const drop of this.signalSeekers.expire(this.now()))await this.liveDiscord.deleteMessage(drop.tenantId,drop.channelId,drop.messageId).catch(()=>undefined);for(const tenant of this.options.config.tenants){await this.runOrphanStartup(tenant.tenantId).catch(()=>undefined);await this.processSignalCommands(tenant.tenantId).catch(()=>undefined);await this.memberSync.sync(tenant.tenantId).catch(()=>undefined);if(this.options.operationMode==="active"&&this.nebulaMedia)await this.clipAcquisition.runOnce(tenant.tenantId).catch(()=>undefined);await this.activity.runOnce(tenant.tenantId).catch(()=>undefined);await this.forumForwardingWorker.runOnce(tenant.tenantId).catch(()=>undefined);for(const guild of tenant.discordGuildIds??[]){const last=this.calendarSync.state(tenant.tenantId,guild).checkedAt;if(!last||Date.parse(this.now())-Date.parse(last)>=30000)await this.calendarSync.sync(tenant.tenantId,guild).catch(()=>undefined);}await this.onboarding?.flush(tenant.tenantId).catch(()=>undefined);await this.partnerSchedules.flush(tenant.tenantId).catch(()=>undefined);await this.calendarDelivery.flush(tenant.tenantId).catch(()=>undefined);await this.applicationDecisions.flush(tenant.tenantId).catch(()=>undefined);await this.runtime.flushGuests(tenant.tenantId,this.now()).catch(()=>undefined);await this.processRaidPileHandoffs(tenant.tenantId).catch(()=>undefined);await this.processProviderPoints(tenant.tenantId).catch(()=>undefined);}}
+  private async runOrphanStartup(tenantId:string){
+    if(this.orphanStartupDone.has(tenantId))return;
+    if((this.orphanStartupRetryAt.get(tenantId)??0)>Date.parse(this.now()))return;
+    const tracked=this.messages.list(tenantId); let brand; try{brand=this.directory.getBranding(tenantId);}catch{brand=undefined;}
+    const members=await this.directory.listLiveTrackedMembers(tenantId).catch(()=>[]);
+    const channelIds=[...tracked.map(r=>r.channelId),brand?.spotlightChannelId??"",...members.map(m=>m.shoutoutChannelId??"")];
+    const active=this.options.operationMode==="active";
+    // Real bot identity through the existing grant road (/users/@me, same as
+    // channel moderation). Unknown/invalid identity stays undefined so the
+    // planner fails closed instead of deleting other bots' embeds.
+    const botId=active?await this.liveDiscord.moderationPort().botIdentity(tenantId).then(user=>/^\d{5,30}$/.test(user.id)?user.id:undefined).catch(()=>undefined):undefined;
+    const result=await runDshOrphanCleanupStartup({
+      credentialConfigured:Boolean(this.options.discordBotToken)||active, startupServicesDisabled:!active, botId,
+      channelIds, keepMessageIds:tracked.map(r=>r.messageId),
+      scan:async channelId=>(await this.liveDiscord.listChannelMessages(tenantId,channelId)).map(row=>dshOrphanMessageFromDiscord(channelId,row)),
+      deleteMessage:(channelId,messageId)=>this.liveDiscord.deleteMessage(tenantId,channelId,messageId),
+    });
+    // Unknown bot is retryable (identity may recover); every other outcome is once-per-process as before.
+    if(result.status==="skipped-unknown-bot")this.orphanStartupRetryAt.set(tenantId,Date.parse(this.now())+300000);
+    else this.orphanStartupDone.add(tenantId);
+    this.orphanCleanupStatus=result.status; return result;
+  }
   private async processSignalCommands(tenantId:string){
     if(this.options.operationMode!=="active")return;
     let cursor=this.signalSeekers.cursor(tenantId),processed=0,posted=0;
@@ -402,7 +430,7 @@ export class SupervisedDshLiveService {
       let failed = false;
       try { await this.nebulaMediaCycle; await this.calendarCycle; await activeCycle; } catch (error) { failure = error; failed = true; }
       await this.nebulaMedia?.close();this.nebulaGameplayCapture?.close();this.clipSpotlightMedia.close();this.clipAcquisition.close();this.roleBanners?.close();
-      this.memberDirectory.close();this.settings.close();await this.raidPileReady.catch(()=>undefined);await this.raidPile.close();this.cleanup.close();this.activityStore.close();this.forumForwardingStore.close();this.signalSeekers.close();
+      this.memberDirectory.close();this.settings.close();await this.raidPileReady.catch(()=>undefined);await this.raidPile.close();this.cleanup.close();this.botActionReceipts.close();this.activityStore.close();this.forumForwardingStore.close();this.signalSeekers.close();
       await this.mtFixItReady.catch(()=>undefined);await this.mtFixIt.close();
       try { this.messages.close(); } catch (error) { if (!failed) { failure = error; failed = true; } }
       try { this.calendarSync?.close(); this.calendar.close(); } catch (error) { if (!failed) { failure = error; failed = true; } }

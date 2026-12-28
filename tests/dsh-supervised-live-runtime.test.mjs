@@ -85,7 +85,7 @@ test("the supervised DSH cycle authenticates, polls Twitch, publishes Discord, a
   const environment = validateDshLiveWorkerEnvironment({ SPMT_RUNTIME_MODE: "production", SPMT_ORIGIN: "http://127.0.0.1:3000", DSH_DATABASE_PATH: databasePath, DSH_RUNTIME_CONFIG_PATH: configPath, DSH_WORKER_CREDENTIAL: credential, DSH_WORKER_ID: "dsh-test" });
   let service = new SupervisedDshLiveService(environment, fetchImpl, () => observedAt);
   try {
-    assert.deepEqual(await service.ready(), { schemaVersion: 1, workerId: "dsh-test", operationMode: "active", liveIngressEnabled: false, egressMode: "provider", configuredTenants: 1, pollIntervalSeconds: 600 });
+    assert.deepEqual(await service.ready(), { schemaVersion: 1, workerId: "dsh-test", operationMode: "active", liveIngressEnabled: false, egressMode: "provider", configuredTenants: 1, pollIntervalSeconds: 600, startup: { message: "Startup endpoint ready", startupServicesDisabled: false, credentialGate: "configured", twitchWatcher: "running", orphanEmbedCleanup: "not-run", startupWorkQueued: true } });
     const first = await service.runOnce();
     assert.equal(first.results[0].status, "completed");
     assert.equal(first.results[0].liveCount, 1);
@@ -128,7 +128,7 @@ test("DSH shadow live ingress polls Twitch but sends every Discord mutation only
   const environment = validateDshLiveWorkerEnvironment({ SPMT_RUNTIME_MODE: "sandbox", SPMT_OUTBOUND_MODE: "disabled", SPMT_LIVE_INGRESS_MODE: "enabled", SPMT_ORIGIN: "http://127.0.0.1:3000", DSH_DATABASE_PATH: join(dir, "dsh-shadow-sandbox.sqlite"), DSH_RUNTIME_CONFIG_PATH: configPath, DSH_WORKER_CREDENTIAL: credential, DSH_WORKER_ID: "dsh-shadow-test" });
   const service = new SupervisedDshLiveService(environment, fetchImpl, () => observedAt);
   try {
-    assert.deepEqual(await service.ready(), { schemaVersion: 1, workerId: "dsh-shadow-test", operationMode: "read-only", liveIngressEnabled: true, egressMode: "shadow", configuredTenants: 1, pollIntervalSeconds: 600 });
+    assert.deepEqual(await service.ready(), { schemaVersion: 1, workerId: "dsh-shadow-test", operationMode: "read-only", liveIngressEnabled: true, egressMode: "shadow", configuredTenants: 1, pollIntervalSeconds: 600, startup: { message: "Startup endpoint ready", startupServicesDisabled: false, credentialGate: "missing", twitchWatcher: "running", orphanEmbedCleanup: "not-run", startupWorkQueued: true } });
     const result = await service.runOnce();
     assert.equal(result.results[0].status, "completed");
     assert.equal(calls.some((call) => call.url.startsWith("https://discord.com/")), false);
