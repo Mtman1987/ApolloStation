@@ -49,15 +49,19 @@ test("shell viewport and fixed chrome derive geometry from the real header", asy
   assert.match(source, /\.spmt-hero-logo-large\{width:min\(100%,760px\)!important;height:min\(58cqh,520px\)!important/);
 });
 
-test("generic product apps keep their app-owned scene while shell controls layout", async () => {
+test("generic product apps stay transparent in shell mode so the shell owns the one background", async () => {
   const source = await read("packages/app-foundation/src/surface-client.ts");
+  const page = await read("packages/app-foundation/src/product-web.ts");
   assert.match(source, /productSurfaceManifest/);
   assert.match(source, /home: true/);
   assert.match(source, /document\.documentElement/);
-  assert.match(source, /data-surface="shell"[\s\S]*spmt-product-backdrop\{display:block!important\}/);
-  assert.doesNotMatch(source, /html\.style\.setProperty\('background','transparent','important'\)/);
-  assert.doesNotMatch(source, /body\.style\.setProperty\('background','transparent','important'\)/);
-  assert.match(source, /function setMode\(mode\)\{html\.dataset\.spmtSurfaceMode=mode\}/);
+  assert.match(source, /data-surface="shell"\]>\.spmt-product-backdrop\{display:none!important\}/);
+  assert.match(source, /html\[data-spmt-surface-mode="shell"\][\s\S]*background:transparent!important/);
+  assert.match(source, /html\.style\.setProperty\('background','transparent','important'\)/);
+  assert.match(source, /body\.style\.setProperty\('background','transparent','important'\)/);
+  assert.match(source, /function setMode\(mode\)\{html\.dataset\.spmtSurfaceMode=mode;if\(mode==='shell'\)/);
+  assert.match(page, /\.owned\[data-surface="shell"\]>\.spmt-product-backdrop\{display:none\}/);
+  assert.match(page, /\.owned\[data-surface="shell"\]\{background:transparent\}/);
   assert.match(source, /\.owned \.home\{height:100%!important;min-height:0!important;overflow:hidden!important\}/);
   assert.match(source, /\.owned \.app-page\{height:100%!important;min-height:0!important;overflow:auto!important/);
   assert.match(source, /data-spmt-surface-shortcut/);
@@ -81,7 +85,7 @@ test("Green app-owned web surfaces publish their own scenes and pages", async ()
   }
 });
 
-test("HearMeOut keeps its own shell scene and delegates Rooms navigation to real app controls", async () => {
+test("HearMeOut stays transparent in shell mode and delegates Rooms navigation to real app controls", async () => {
   const surface = await read("apps/hearmeout/src/surface-client.ts");
   const web = await read("apps/hearmeout/src/web-server.ts");
   const webV3 = await read("apps/hearmeout/src/web-server-v3.ts");
@@ -89,10 +93,11 @@ test("HearMeOut keeps its own shell scene and delegates Rooms navigation to real
   assert.match(surface, /id: "rooms"/);
   assert.match(surface, /data-hmo-open-rooms/);
   assert.match(surface, /document\.documentElement/);
-  assert.match(surface, /data-surface="shell"[\s\S]*spmt-product-backdrop\{display:block!important\}/);
-  assert.doesNotMatch(surface, /html\.style\.setProperty\('background','transparent','important'\)/);
-  assert.doesNotMatch(surface, /body\.style\.setProperty\('background','transparent','important'\)/);
-  assert.match(surface, /function setMode\(mode\)\{html\.dataset\.spmtSurfaceMode=mode\}/);
+  assert.match(surface, /data-surface="shell"\]>\.spmt-product-backdrop\{display:none!important\}/);
+  assert.match(surface, /\.hmo-app\[data-surface="shell"\]\{background:transparent!important/);
+  assert.match(surface, /html\.style\.setProperty\('background','transparent','important'\)/);
+  assert.match(surface, /body\.style\.setProperty\('background','transparent','important'\)/);
+  assert.match(surface, /function setMode\(mode\)\{html\.dataset\.spmtSurfaceMode=mode;if\(mode==='shell'\)/);
   assert.match(surface, /hmo-room-scroll[\s\S]*scrollbar-width:thin/);
   assert.match(surface, /\.hmo-home\{[^}]*border:1px solid var\(--spmt-border\)!important/);
   assert.match(surface, /\.hmo-mark img\{width:clamp\(180px,30vh,300px\)!important/);
@@ -104,12 +109,12 @@ test("HearMeOut keeps its own shell scene and delegates Rooms navigation to real
   assert.match(webV3, /\.hmo-console-head\{[^}]*background:var\(--spmt-surface-depth-1\)/);
 });
 
-test("Nebula Arcade keeps its app-owned scene in shell mode", async () => {
+test("Nebula Arcade lets the shell own the background in shell mode", async () => {
   const source = await read("apps/nebula-arcade/src/nebula-theme-css.ts");
-  assert.match(source, /data-surface="shell"\]>\.spmt-product-backdrop\{display:block\}/);
+  assert.match(source, /data-surface="shell"\]>\.spmt-product-backdrop\{display:none\}/);
+  assert.match(source, /data-surface="shell"\]\{[^}]*background:transparent\}/);
   assert.match(source, /nebula-hero-icon\{width:clamp\(180px,30vh,300px\)/);
   assert.match(source, /data-view="home"\] \.hero\{[^}]*border:1px solid var\(--nebula-border\)/);
-  assert.doesNotMatch(source, /data-surface="shell"\]>\.spmt-product-backdrop,[\s\S]*display:none/);
 });
 
 test("Discord Stream Hub uses the canonical bordered logo-first home", async () => {
