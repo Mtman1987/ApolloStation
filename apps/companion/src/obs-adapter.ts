@@ -40,6 +40,11 @@ export class CompanionObsWebSocket implements CompanionLocalAdapterV1 {
       await this.request("SetSceneItemEnabled",{sceneName,sceneItemId:item.sceneItemId,sceneItemEnabled:payload.visible});
       return{detail:`OBS source ${sourceName} ${payload.visible?"shown":"hidden"} in ${sceneName}`};
     }
+    if(command.action==="obs.scene.get"){const r=await this.request("GetCurrentProgramScene");return{detail:String(r.currentProgramSceneName??r.sceneName??"")};}
+    if(command.action==="obs.source.text.set"){const inputName=name("sourceName"),text=String(payload.text??"");if(text.length>2000)throw new Error("OBS text is too long");await this.request("SetInputSettings",{inputName,inputSettings:{text}});return{detail:`OBS text updated for ${inputName}`};}
+    if(command.action==="obs.browser.url.set"){const inputName=name("sourceName"),url=new URL(String(payload.url??""));if(!["https:","http:"].includes(url.protocol)||url.username||url.password)throw new Error("OBS browser URL must be HTTP(S)");await this.request("SetInputSettings",{inputName,inputSettings:{url:url.toString()}});return{detail:`OBS browser URL updated for ${inputName}`};}
+    const obsOps:Record<string,string>={"obs.record.start":"StartRecord","obs.record.stop":"StopRecord","obs.stream.start":"StartStream","obs.stream.stop":"StopStream"};
+    if(obsOps[command.action]){await this.request(obsOps[command.action]!);return{detail:`${command.action} completed`};}
     const inputName=name("inputName");
     if(command.action==="media.play"||command.action==="media.pause")await this.request("TriggerMediaInputAction",{inputName,mediaAction:command.action==="media.play"?"OBS_WEBSOCKET_MEDIA_INPUT_ACTION_PLAY":"OBS_WEBSOCKET_MEDIA_INPUT_ACTION_PAUSE"});
     else if(command.action==="media.seek"){const mediaCursor=Number(payload.positionMs);if(!Number.isSafeInteger(mediaCursor)||mediaCursor<0)throw new Error("OBS media positionMs must be nonnegative milliseconds");await this.request("SetMediaInputCursor",{inputName,mediaCursor});}
