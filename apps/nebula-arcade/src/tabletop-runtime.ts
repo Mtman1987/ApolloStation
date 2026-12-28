@@ -43,8 +43,10 @@ export class SqliteNebulaTabletopRuntime {
     const lastPackMeta = this.read(tenant,"@arcade","quackverse-last-pack") as {userId?:string;username?:string;openedAt?:string}|undefined;
     const packUserId = userId || lastPackMeta?.userId || Object.keys(quackverse.collections).at(-1) || "";
     const collection = normalizeQuackverseCollection(quackverse.collections[packUserId]);
-    const sharedBingo=normalizeNebulaSharedBingoState(this.read(tenant,channel,"shared-bingo") as NebulaSharedBingoStateV1,channel,NEBULA_BINGO_STARTER_PHRASES);
-    return { catalog:quackverseCards, ...(userId?{collection, savedDecks:collection.savedDecks}:{}), bingoStats:bingoCardStats(bingo), bingo: { ...personalBingoView(bingo,boardUser), owner:boardUser||null }, sharedBingo:nebulaSharedBingoSnapshot(sharedBingo,{includePhrases:true}), quackverse: { gridSize:quackverse.gridSize,grid:quackverse.grid,score:quackverse.score,turnNumber:quackverse.turnNumber,activePlayer:quackverse.activePlayer,winner:quackverse.winner,matchLog:quackverse.matchLog,claimedPlayers:quackverse.claimedPlayers,npcPlayers:quackverse.npcPlayers,formationVp:quackverse.formationVp,turnActions:quackverse.turnActions,hand:userId?quackverse.battlePiles[quackverse.claimedPlayers.playerOne===userId?"playerOne":"playerTwo"].hand.filter(()=>Object.values(quackverse.claimedPlayers).includes(userId)):[],lastPackOpenedAt:lastPackMeta?.openedAt??null,lastPackOwner:(lastPackMeta?.username??packUserId)||null,lastPack:collection.lastPack.map(id=>catalog.get(id)).filter(Boolean).map(card=>({id:card!.id,name:card!.name,rarity:card!.rarity,atk:card!.atk,def:card!.def,hp:card!.hp,imageUrl:`/apps/nebula-arcade?action=card-art&cardId=${card!.id}`})),cards:quackverse.grid.flatMap(piece=>piece ? [{id:piece.cardId,name:catalog.get(piece.cardId)?.name||String(piece.cardId)}] : []) } };
+    const sharedBingo=normalizeNebulaSharedBingoState(this.read(tenant,channel,"shared-bingo") as NebulaSharedBingoStateV1,channel,bingo.templatePhrases);
+    const runtimeRow=this.db.prepare("SELECT body FROM nebula_game_runtime WHERE tenant_id=? AND runtime_key='default'").get(tenant) as {body:string}|undefined;
+    const runtime=normalizeNebulaGameRuntimeState(runtimeRow?JSON.parse(runtimeRow.body):undefined);
+    return { catalog:quackverseCards, ...(userId?{collection, savedDecks:collection.savedDecks}:{}), bingoStats:bingoCardStats(bingo), bingo: { ...personalBingoView(bingo,boardUser), owner:boardUser||null }, sharedBingo:nebulaSharedBingoSnapshot(sharedBingo,{includePhrases:true,runtime}), quackverse: { gridSize:quackverse.gridSize,grid:quackverse.grid,score:quackverse.score,turnNumber:quackverse.turnNumber,activePlayer:quackverse.activePlayer,winner:quackverse.winner,matchLog:quackverse.matchLog,claimedPlayers:quackverse.claimedPlayers,npcPlayers:quackverse.npcPlayers,formationVp:quackverse.formationVp,turnActions:quackverse.turnActions,hand:userId?quackverse.battlePiles[quackverse.claimedPlayers.playerOne===userId?"playerOne":"playerTwo"].hand.filter(()=>Object.values(quackverse.claimedPlayers).includes(userId)):[],lastPackOpenedAt:lastPackMeta?.openedAt??null,lastPackOwner:(lastPackMeta?.username??packUserId)||null,lastPack:collection.lastPack.map(id=>catalog.get(id)).filter(Boolean).map(card=>({id:card!.id,name:card!.name,rarity:card!.rarity,atk:card!.atk,def:card!.def,hp:card!.hp,imageUrl:`/apps/nebula-arcade?action=card-art&cardId=${card!.id}`})),cards:quackverse.grid.flatMap(piece=>piece ? [{id:piece.cardId,name:catalog.get(piece.cardId)?.name||String(piece.cardId)}] : []) } };
   }
   execute(message: NormalizedChatMessageV1): string | undefined {
     this.consolidateLegacyRooms(message.tenantId);
@@ -62,7 +64,7 @@ export class SqliteNebulaTabletopRuntime {
       if(game === "bingo") {
         const state = normalizeBingoState(this.read(message.tenantId,message.channelId,game) as BingoStateV1 ?? defaultBingoState(NEBULA_BINGO_STARTER_PHRASES)), action = command === "bingo" ? args.shift()?.toLowerCase() || "card" : command;
         if(["shared","suggest","flip","free","shared-status"].includes(action)){
-          const shared=normalizeNebulaSharedBingoState(this.read(message.tenantId,message.channelId,"shared-bingo") as NebulaSharedBingoStateV1,message.channelId,NEBULA_BINGO_STARTER_PHRASES,now.getTime());
+          const shared=normalizeNebulaSharedBingoState(this.read(message.tenantId,message.channelId,"shared-bingo") as NebulaSharedBingoStateV1,message.channelId,state.templatePhrases,now.getTime());
           const runtimeRow=this.db.prepare("SELECT body FROM nebula_game_runtime WHERE tenant_id=? AND runtime_key='default'").get(message.tenantId) as {body:string}|undefined;
           const runtime=normalizeNebulaGameRuntimeState(runtimeRow?JSON.parse(runtimeRow.body):undefined);
           const actor={channel:message.channelId,userId:message.actor.canonicalUserId?`spmt:${message.actor.canonicalUserId}`:`provider:${message.provider}:${message.actor.providerUserId}`,username:message.actor.username,displayName:message.actor.displayName};
@@ -70,7 +72,7 @@ export class SqliteNebulaTabletopRuntime {
           else if(action==="suggest"){const result=suggestNebulaSharedBingoPhrase(runtime,shared,{...actor,coordinate:args[0],phrase:args.slice(1).join(" ")},now.getTime());response=result.outcome==="suggested"?`Replacement phrase saved for ${result.coordinate}: ${result.phrase}. Cost: ${result.cost} points.`:`Bingo phrase replacement: ${result.outcome}.`; }
           else if(action==="flip"){const result=buyNebulaSharedBingoStellaFlip(runtime,shared,{...actor,coordinate:args[0]},now.getTime());response=result.outcome==="flipped"?`${result.coordinate} is now a chat square. Cost: ${result.cost} points.`:`Bingo flip: ${result.outcome}.`; }
           else if(action==="free"){const result=buyNebulaSharedBingoCenterFree(runtime,shared,actor,now.getTime());response=result.outcome==="freed"?"The center square is now a free chat square. Cost: 500 points.":`Bingo free center: ${result.outcome}.`; }
-          else response=JSON.stringify(nebulaSharedBingoSnapshot(shared,{includePhrases:true,now:now.getTime()}));
+          else response=JSON.stringify(nebulaSharedBingoSnapshot(shared,{includePhrases:true,now:now.getTime(),runtime}));
           this.put(message.tenantId,message.channelId,"shared-bingo",shared);
           this.db.prepare("INSERT INTO nebula_game_runtime VALUES(?,'default',?,?) ON CONFLICT(tenant_id,runtime_key) DO UPDATE SET body=excluded.body,updated_at=excluded.updated_at").run(message.tenantId,JSON.stringify(runtime),message.occurredAt);
         } else {
@@ -155,7 +157,8 @@ export class SqliteNebulaTabletopRuntime {
   private requireModerator(message:NormalizedChatMessageV1){if(!message.actor.roles.some(role=>["broadcaster","moderator"].includes(role)))throw new Error("Only the broadcaster or a moderator can change the shared game.");}
   succeeded(message:NormalizedChatMessageV1){return Boolean(this.db.prepare("SELECT 1 FROM nebula_tabletop_receipts WHERE tenant_id=? AND input_id=?").get(message.tenantId,`${message.provider}:${message.connectionId}:${message.messageId}`));}
   ingestBingoTranscript(tenant:string,channel:string,text:unknown,now=Date.now()){
-    const shared=normalizeNebulaSharedBingoState(this.read(tenant,channel,"shared-bingo") as NebulaSharedBingoStateV1,channel,NEBULA_BINGO_STARTER_PHRASES,now);
+    const templatePhrases=normalizeBingoState(this.read(tenant,channel,"bingo") as BingoStateV1 ?? defaultBingoState(NEBULA_BINGO_STARTER_PHRASES)).templatePhrases;
+    const shared=normalizeNebulaSharedBingoState(this.read(tenant,channel,"shared-bingo") as NebulaSharedBingoStateV1,channel,templatePhrases,now);
     const result=ingestNebulaSharedBingoTranscript(shared,text,now);
     if(result.changed)this.put(tenant,channel,"shared-bingo",shared);
     return result;

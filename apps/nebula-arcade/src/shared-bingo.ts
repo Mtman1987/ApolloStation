@@ -5,7 +5,7 @@ import {
   recordNebulaGameWin,
   type NebulaGameRuntimeStateV1,
 } from "./game-runtime.js";
-import { BINGO_WINNING_LINES } from "./bingo-game.js";
+import { BINGO_CENTER_PLACEHOLDER, BINGO_WINNING_LINES } from "./bingo-game.js";
 
 export const NEBULA_SHARED_BINGO_CLAIM_WINDOW_MS = 15_000;
 export const NEBULA_SHARED_BINGO_CLAIM_POINTS = 5;
@@ -40,6 +40,31 @@ export type NebulaSharedBingoStateV1 = {
 const WINNING_LINES = BINGO_WINNING_LINES;
 const DISALLOWED_PHRASE = /\b(?:fuck|shit|bitch|cunt|nigg|fagg|rape|porn|sex)\w*\b/i;
 
+/** Donor DEFAULT_SPOKEN_PHRASES: phrases a streamer actually says out loud, so
+ * transcript matching can trigger them. */
+export const NEBULA_SHARED_BINGO_SPOKEN_PHRASES: readonly string[] = Object.freeze([
+  "hello chat", "let us go", "oh no", "one more time", "thank you",
+  "good game", "that was close", "I knew it", "no way", "we got this",
+  "be right back", "welcome in", "what happened", "that is wild", "I need water",
+  "nice", "seriously", "come on", "I cannot believe it", "here we go",
+  "my bad", "good morning", "good night", "you are kidding", "bingo",
+]);
+
+/** Donor phraseSource rule: a configured 25-phrase template becomes the shared
+ * board only when at least one phrase is not a streamer-action default
+ * ("Streamer dies/mentions/…"), which a transcript can never speak verbatim;
+ * otherwise the spoken defaults are used. The personal-center placeholder is
+ * not speakable either, so it resolves to the donor center phrase "bingo". */
+export function resolveNebulaSharedBingoPhrases(configured: readonly unknown[] = []): string[] {
+  const phrases = (Array.isArray(configured) ? configured : [])
+    .map((value) => { const phrase = String(value ?? "").trim(); return phrase === BINGO_CENTER_PLACEHOLDER ? "bingo" : phrase; })
+    .filter(Boolean);
+  const source = phrases.length >= 25 && phrases.some((phrase) => !/^streamer\s+(?:mentions|dies|drinks|laughs|sneezes|stretches|yawns)/i.test(phrase))
+    ? phrases
+    : NEBULA_SHARED_BINGO_SPOKEN_PHRASES;
+  return Array.from({ length: 25 }, (_, index) => String(source[index] || NEBULA_SHARED_BINGO_SPOKEN_PHRASES[index] || `Phrase ${index + 1}`).slice(0, 80));
+}
+
 function coordinateAt(index: number) { return `${String.fromCharCode(65 + index % 5)}${Math.floor(index / 5) + 1}`; }
 function normalizePhrase(value: unknown) { return String(value ?? "").toLowerCase().replace(/[^a-z0-9']+/g, " ").replace(/\s+/g, " ").trim(); }
 
@@ -52,10 +77,10 @@ export function parseNebulaSharedBingoCoordinate(value: unknown) {
 
 export function defaultNebulaSharedBingoState(channelValue: string, phrases: readonly string[], now = Date.now()): NebulaSharedBingoStateV1 {
   const channel = cleanChannel(channelValue);
-  const source = phrases.map(value => String(value ?? "").trim());
+  const source = resolveNebulaSharedBingoPhrases(phrases);
   return {
     boardId: `${channel}:${new Date(now).toISOString().slice(0,10)}`,
-    squares: Array.from({length:25},(_,index)=>({coordinate:coordinateAt(index),phrase:String(source[index] || (index===12?"Bingo":`Phrase ${index+1}`)).slice(0,80),status:"open" as const})),
+    squares: Array.from({length:25},(_,index)=>({coordinate:coordinateAt(index),phrase:source[index]!,status:"open" as const})),
     participants: {},
     recentTranscripts: [],
     updatedAt: new Date(now).toISOString(),
@@ -191,9 +216,15 @@ export function buyNebulaSharedBingoCenterFree(runtime:NebulaGameRuntimeStateV1,
   return{changed:true,outcome:"freed" as const,coordinate:square.coordinate,cost:NEBULA_SHARED_BINGO_CENTER_FREE_COST,...completion};
 }
 
-export function nebulaSharedBingoSnapshot(game:NebulaSharedBingoStateV1,options:{includePhrases?:boolean;now?:number}={}) {
+export function nebulaSharedBingoSnapshot(game:NebulaSharedBingoStateV1,options:{includePhrases?:boolean;now?:number;runtime?:NebulaGameRuntimeStateV1}={}) {
   const now=Number(options.now??Date.now());
-  return{boardId:game.boardId,cells:game.squares.map(square=>({coordinate:square.coordinate,status:square.status,phrase:options.includePhrases?square.phrase:undefined,claimSeconds:square.status==="pending"&&square.claimUntil?Math.max(0,Math.ceil((Date.parse(square.claimUntil)-now)/1000)):0})),chatSquares:game.squares.filter(square=>square.status==="chat").length,stellaSquares:game.squares.filter(square=>square.status==="stella").length,participantCount:Object.keys(game.participants).length,complete:Boolean(game.completedAt),winningLine:game.winningLine??[],leaderboard:Object.values(game.participants).sort((a,b)=>b.actions-a.actions).slice(0,10),updatedAt:game.updatedAt};
+  // Donor leaderboard: Bingo membership score/wins across the game runtime,
+  // not just today's board actions. Without a runtime (pure board reads) the
+  // same shape is derived from board participants so consumers see one contract.
+  const leaderboard=options.runtime
+    ? Object.values(options.runtime.players).filter(player=>player.joinedGames?.bingo).map(player=>({username:player.displayName||player.username,score:player.joinedGames.bingo!.score,wins:player.joinedGames.bingo!.wins})).sort((a,b)=>b.score-a.score||b.wins-a.wins).slice(0,10)
+    : Object.values(game.participants).map(participant=>({username:participant.displayName||participant.username,score:participant.actions,wins:0})).sort((a,b)=>b.score-a.score).slice(0,10);
+  return{boardId:game.boardId,cells:game.squares.map(square=>({coordinate:square.coordinate,status:square.status,phrase:options.includePhrases?square.phrase:undefined,claimSeconds:square.status==="pending"&&square.claimUntil?Math.max(0,Math.ceil((Date.parse(square.claimUntil)-now)/1000)):0})),chatSquares:game.squares.filter(square=>square.status==="chat").length,stellaSquares:game.squares.filter(square=>square.status==="stella").length,participantCount:Object.keys(game.participants).length,complete:Boolean(game.completedAt),winningLine:game.winningLine??[],leaderboard,updatedAt:game.updatedAt};
 }
 
 function cleanChannel(value:string){const channel=String(value??"").trim().toLowerCase().replace(/^#/,"").slice(0,80);if(!channel)throw new Error("Bingo channel is required");return channel;}
