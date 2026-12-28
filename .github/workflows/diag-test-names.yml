@@ -1,0 +1,60 @@
+name: Diag test names (throwaway)
+
+on:
+  push:
+    branches:
+      - "diag/**"
+    paths-ignore:
+      - "diag-results/**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  names:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Typecheck (captured explicitly)
+        run: |
+          set +e
+          npm run typecheck > /tmp/typecheck-output.txt 2>&1
+          echo "TYPECHECK_EXIT=$?"
+          mkdir -p diag-results
+          {
+            echo "typecheck errors:"
+            grep -E 'error TS' /tmp/typecheck-output.txt | head -30 || true
+            echo "(no error lines above means the typecheck is clean)"
+          } > diag-results/names.md
+      - name: Build, then run the gate files
+        run: |
+          set +e
+          npm run build 2>&1 | tee /tmp/build-output.txt
+          node --import ./scripts/offline-network-guard.mjs --test tests/hearmeout-admission-presence.test.mjs tests/hearmeout-auto-radio.test.mjs tests/hearmeout-blue-import-apply.test.mjs tests/hearmeout-blue-import.test.mjs tests/hearmeout-blue-migration-bundle.test.mjs tests/hearmeout-blue-migration-inspector.test.mjs tests/hearmeout-boot-degraded.test.mjs tests/hearmeout-bot-persona-actions.test.mjs tests/hearmeout-broadcast-activation.test.mjs tests/hearmeout-broadcast-readiness.test.mjs tests/hearmeout-broadcast-window-controls.test.mjs tests/hearmeout-browser-media.test.mjs tests/hearmeout-byte-range-and-room-scope.test.mjs tests/hearmeout-crew-table-provision.test.mjs tests/hearmeout-crew-table.test.mjs tests/hearmeout-discord-activity.test.mjs tests/hearmeout-discord-adapter.test.mjs tests/hearmeout-discord-interactions.test.mjs tests/hearmeout-discord-mounted.test.mjs tests/hearmeout-discord-receive-audio.test.mjs tests/hearmeout-discord-request-origin.test.mjs tests/hearmeout-episode-hls-integration.test.mjs tests/hearmeout-guest-session.test.mjs tests/hearmeout-hls-segments-and-queue-idempotency.test.mjs tests/hearmeout-legacy-worker-adapter.test.mjs tests/hearmeout-live-lounge-bridge.test.mjs tests/hearmeout-live-lounge-runtime.test.mjs tests/hearmeout-livekit-grants.test.mjs tests/hearmeout-livekit-signer.test.mjs tests/hearmeout-lounge-media-route.test.mjs tests/hearmeout-media-private-scope.test.mjs tests/hearmeout-media-proxy-routes.test.mjs tests/hearmeout-media-resolution.test.mjs tests/hearmeout-movie-provider.test.mjs tests/hearmeout-music-library.test.mjs tests/hearmeout-party-lobby.test.mjs tests/hearmeout-persistent-cutover.test.mjs tests/hearmeout-persona-browser.test.mjs tests/hearmeout-persona-egress.test.mjs tests/hearmeout-playback-recovery.test.mjs tests/hearmeout-playback-sync.test.mjs tests/hearmeout-prepared-media-node2.test.mjs tests/hearmeout-prepared-media.test.mjs tests/hearmeout-production-authority.test.mjs tests/hearmeout-public-lounge.test.mjs tests/hearmeout-room-assistant-jobs.test.mjs tests/hearmeout-room-broadcast.test.mjs tests/hearmeout-room-browser-parse.test.mjs tests/hearmeout-room-console.test.mjs tests/hearmeout-room-control-contracts.test.mjs tests/hearmeout-room-expiry-cleanup.test.mjs tests/hearmeout-room-invite-route.test.mjs tests/hearmeout-room-media.test.mjs tests/hearmeout-room-moderation.test.mjs tests/hearmeout-room-navigation.test.mjs tests/hearmeout-room-owned-player-cleanup.test.mjs tests/hearmeout-room-persona-speech.test.mjs tests/hearmeout-room-player-browser-workflow.test.mjs tests/hearmeout-rtc-room-gateway.test.mjs tests/hearmeout-screen-broadcast.test.mjs tests/hearmeout-search-to-queue-e2e.test.mjs tests/hearmeout-shipyard-shell-scene.test.mjs tests/hearmeout-single-broadcast.test.mjs tests/hearmeout-spmt-rtc-gateway.test.mjs tests/hearmeout-spmt-rtc-relay.test.mjs tests/hearmeout-spmt-rtc-socket-adapter.test.mjs tests/hearmeout-spmt-rtc.test.mjs tests/hearmeout-start.test.mjs tests/hearmeout-supervised-worker.test.mjs tests/hearmeout-surface-bot-card.test.mjs tests/hearmeout-test-source.test.mjs tests/hearmeout-twitch-login.test.mjs tests/hearmeout-ui-api-contracts.test.mjs tests/hearmeout-voice-bridge-parity.test.mjs tests/hearmeout-voice-bridge-resilience.test.mjs tests/hearmeout-voice-queue.test.mjs tests/hearmeout-voice-worker.test.mjs tests/hearmeout-watch-hls-policy.test.mjs tests/hearmeout-watch-player-browser.test.mjs tests/hearmeout-watch-request-flow.test.mjs tests/hearmeout-watch-routes.test.mjs tests/hearmeout-watch-runtime.test.mjs tests/hearmeout-watch-security.test.mjs tests/hearmeout-watch-state-restart.test.mjs tests/hearmeout-window-cleanup.test.mjs tests/hearmeout-worker-media-cache.test.mjs tests/hearmeout-worker-music-catalog.test.mjs tests/hearmeout-xtream-hls-authorization.test.mjs tests/hearmeout-xtream-hls-conversion.test.mjs tests/hearmeout-xtream-hls-private-delivery.test.mjs tests/hearmeout-xtream-hls-route-contract.test.mjs tests/hearmeout-youtube-av-broadcast.test.mjs tests/hearmeout-youtube-resolver.test.mjs tests/hearmeout-youtube-stream-routes.test.mjs 2>&1 | tee /tmp/suite-output.txt
+          true
+      - name: Extract totals and failing names
+        run: |
+          {
+            grep -E '^# (tests|suites|pass|fail|cancelled|skipped|todo)' /tmp/suite-output.txt || true
+            echo ""
+            echo "failing names:"
+            grep -E '^[[:space:]]*not ok [0-9]+' /tmp/suite-output.txt | sed -E 's/^[[:space:]]*not ok [0-9]+ - //; s/^[[:space:]]*not ok [0-9]+[[:space:]]+//; s/[[:space:]]+$//' | sort -u || true
+          } >> diag-results/names.md
+          cat diag-results/names.md
+      - name: Commit results
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add diag-results/names.md
+          git commit -m "diag: gate results"
+          git push origin HEAD
