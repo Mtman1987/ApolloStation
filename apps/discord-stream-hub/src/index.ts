@@ -15,6 +15,8 @@ export * from "./bot-action-adapter.js";
 export * from "./suite-action-worker.js";
 export * from "./suite-action-operations.js";
 export * from "./provider-identity.js";
+export * from "./guild-roles.js";
+export * from "./tenant-migration.js";
 export * from "./points-event-router.js";
 export * from "./points.js";
 export * from "./calendar.js";
@@ -64,3 +66,5 @@ export * from "./calendar-interactions.js";
 export * from "./calendar-sync.js";
 
 export * from "./mtfixit-intake.js";
+export * from "./orphan-embed-cleanup.js";
+export * from "./dsh-acceptance.js";
