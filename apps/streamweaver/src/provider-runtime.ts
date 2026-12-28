@@ -625,6 +625,29 @@ export class StreamWeaverProviderRuntime {
         : await fetchImpl(`https://discord.com/api/v10/channels/${encodeURIComponent(channelId.trim())}`, { method: "DELETE", headers: { authorization: `Bot ${grant.credential.accessToken}`, accept: "application/json" }, signal: AbortSignal.timeout(15_000) });
       if (!response.ok) throw new Error(`Discord ${operation} channel failed with status ${response.status}.`);
     } : undefined;
+    const discordReaction = options.providerGrants && options.allowProviderWrites === true ? async (tenantId: string, channelId: string, messageId: string, emoji: string): Promise<void> => {
+      // Same plain-failure discipline as discordSend: snowflake ids
+      // and a usable emoji are checked before any grant is issued.
+      // Discord wants a unicode emoji or a custom emoji as name:id in
+      // the URL; the donor's <:name:id> / <a:name:id> markup is
+      // normalized to that form, anything with path or whitespace
+      // characters fails plainly instead of building a broken URL.
+      if (!/^\d{5,30}$/.test(channelId.trim())) throw new Error("Discord channelId must be a channel snowflake id.");
+      if (!/^\d{5,30}$/.test(messageId.trim())) throw new Error("Discord messageId must be a message snowflake id.");
+      const custom = emoji.trim().match(/^<a?:([A-Za-z0-9_]{2,32}):(\d{5,30})>$/);
+      const reaction = custom ? `${custom[1]}:${custom[2]}` : emoji.trim();
+      if (!reaction || reaction.length > 100 || (!reaction.includes(":") && /^[\x00-\x7F]+$/.test(reaction)) || /[\s/?#]/.test(reaction) || (reaction.includes(":") && !/^[A-Za-z0-9_]{2,32}:\d{5,30}$/.test(reaction))) throw new Error("Discord emoji must be a unicode emoji or a custom emoji as name:id.");
+      const connection = (options.connections ?? []).find((candidate) => candidate.tenantId === tenantId && candidate.provider === "discord" && candidate.desired);
+      if (!connection) throw new Error("No desired Discord connection is configured for this tenant.");
+      // The same provider-chat grant discordSend uses; its access token
+      // is the bot token. Reactions additionally need the bot to hold
+      // Discord's Add Reactions permission in the channel (and Read
+      // Message History); Discord's 403 surfaces plainly below.
+      const grant = await options.providerGrants!.issueProviderGrant(tenantId, "discord", connection.providerAccountId ?? connection.channelId, "provider-chat", ["gateway", "messages:write"], 300);
+      const fetchImpl = options.providerFetch ?? fetch;
+      const response = await fetchImpl(`https://discord.com/api/v10/channels/${encodeURIComponent(channelId.trim())}/messages/${encodeURIComponent(messageId.trim())}/reactions/${encodeURIComponent(reaction)}/@me`, { method: "PUT", headers: { authorization: `Bot ${grant.credential.accessToken}`, accept: "application/json" }, signal: AbortSignal.timeout(15_000) });
+      if (!response.ok) throw new Error(`Discord add reaction failed with status ${response.status}.`);
+    } : undefined;
     this.automation = new StreamWeaverAutomationConsumer({
       databasePath: options.databasePath,
       economy: this.economy,
@@ -646,6 +669,7 @@ export class StreamWeaverProviderRuntime {
       ...(discordSendDM ? { discordSendDM } : {}),
       ...(discordRole ? { discordRole } : {}),
       ...(discordChannel ? { discordChannel } : {}),
+      ...(discordReaction ? { discordReaction } : {}),
       botName: (tenantId) => this.settings.get(tenantId)?.displayName,
       // %broadcastUser% is the tenant's own Twitch channel login (the
       // desired Twitch connection's channelId), never a hardcoded name.

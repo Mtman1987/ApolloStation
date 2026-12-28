@@ -20,6 +20,8 @@ test("unbound Discord/YouTube/Kick handlers fail plainly, never fake success", a
     // Create/delete channel have host roads now; unbound they fail plainly.
     [DiscordHandlers.handleDiscordCreateChannel({ guildId: "123456789012345678", channelName: "announcements" }, ctx), /Discord create channel is not connected/],
     [DiscordHandlers.handleDiscordDeleteChannel({ channelId: "123456789012345678" }, ctx), /Discord delete channel is not connected/],
+    // Add reaction has a host road now; unbound it fails plainly.
+    [DiscordHandlers.handleDiscordReactToMessage({ channelId: "123456789012345678", messageId: "123456789012345679", emoji: "\u{1F525}" }, ctx), /Discord add reaction is not connected/],
     [YouTubeHandlers.handleYouTubeBanUser({ userId: "1" }, ctx), /YouTube ban user is not connected/],
     [YouTubeHandlers.handleYouTubeGetViewerCount({}, ctx), /YouTube get viewer count is not connected/],
     [KickHandlers.handleKickSendMessage({ message: "hi" }, ctx), /Kick send message is not connected/],

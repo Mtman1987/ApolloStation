@@ -260,6 +260,11 @@ export interface AutomationHostServices {
    * Create uses guildId/channelName/channelType; delete uses
    * channelId. */
   discordChannel?: (tenantId: string, operation: "create" | "delete", guildId: string, channelName: string, channelType: string, channelId: string) => Promise<void>;
+  /** Adds a Discord message reaction through the tenant's SPMT
+   * Discord provider grant (the same provider-chat grant as
+   * discordSend; the bot still needs Discord's Add Reactions
+   * permission in that channel, and Discord's refusal surfaces). */
+  discordReaction?: (tenantId: string, channelId: string, messageId: string, emoji: string) => Promise<void>;
   /** The tenant's configured bot name, for `{{BOT_NAME}}` command triggers. */
   botName?: (tenantId: string) => string | undefined;
   /** The tenant's Twitch channel login, for `%broadcastUser%` variables. */
@@ -704,6 +709,20 @@ export async function deleteDiscordChannel(
     );
   }
   await services.discordChannel(requireTenant(tenantId), "delete", "", "", "", channelId);
+}
+
+export async function addDiscordReaction(
+  channelId: string,
+  messageId: string,
+  emoji: string,
+  tenantId?: string,
+): Promise<void> {
+  if (!services.discordReaction) {
+    throw new Error(
+      "Discord add reaction is not connected to the Apollo automation host",
+    );
+  }
+  await services.discordReaction(requireTenant(tenantId), channelId, messageId, emoji);
 }
 
 /** Donor local-config stand-ins: Apollo keeps OBS scene mappings in the
