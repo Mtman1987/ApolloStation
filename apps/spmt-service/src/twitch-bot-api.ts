@@ -5,7 +5,7 @@ import type {IncomingMessage,ServerResponse} from 'node:http';
 import {AuthDeniedError,type AuthService} from '@spmt/auth-core';
 import type {AuthorityService} from '@spmt/authority-core';
 import type {ControlService} from '@spmt/control-core';
-import {storePinnedProviderAuthorization,theCountTwitchPolicy,type SqliteProviderCredentialAuthority,type ProviderCredentialV1} from '@spmt/provider-grants-core';
+import {type SqliteProviderCredentialAuthority,type ProviderCredentialV1} from '@spmt/provider-grants-core';
 
 const ROOT='/v1/identity/twitch-bots';
 // The bot authorize's scope set is the API set, per MT's transport
@@ -44,17 +44,6 @@ export const TWITCH_OAUTH_SCOPES:readonly string[]=['analytics:read:extensions',
 const SHARED_CALLBACK='/v1/onboarding/twitch/callback';
 const BROADCASTER_SCOPES:string[]=[...STREAMWEAVER_TWITCH_BROADCASTER_SCOPES];
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
-export interface TwitchBotRole {roleId:string;tenantId:string;ownerUserId:string;providerUserId:string;login:string;}
-export function parseTwitchBotRoles(raw:string|undefined):TwitchBotRole[]{
- const value:unknown=raw?JSON.parse(raw):[];
- if(!Array.isArray(value)||value.length>20)throw Error('SPMT_TWITCH_BOT_ROLES must be an array of at most 20 pinned roles');
- const seen=new Set<string>();
- return value.map(v=>{if(!v||typeof v!=='object')throw Error('Invalid Twitch bot role');const r=v as TwitchBotRole;
-  for(const key of ['roleId','tenantId','ownerUserId','providerUserId','login'] as const)if(typeof r[key]!=='string'||!r[key]||r[key].length>200||!/^[A-Za-z0-9._:@/-]+$/.test(r[key]))throw Error('Invalid Twitch bot role '+key);
-  if(!/^\d+$/.test(r.providerUserId)||!/^\w{1,25}$/.test(r.login)||['bot','broadcaster'].includes(r.roleId)||seen.has(r.roleId)||seen.has(r.providerUserId)||seen.has(r.login.toLowerCase()))throw Error('Duplicate or invalid pinned Twitch bot');
-  if(r.roleId==='the-count'&&r.login.toLowerCase()!=='thecountspmt')throw Error('The Count must use TheCountSPMT');
-  seen.add(r.roleId);seen.add(r.providerUserId);seen.add(r.login.toLowerCase());return {...r,login:r.login.toLowerCase()};});
-}
 export interface TwitchBotSeatRole {roleId:string;tenantId:string;}
 // Built-in fleet seats (MT, 2026-12-29): a seat is a named row in the
 // owner's fleet surface served by the SAME blank bot authorize as the
@@ -92,7 +81,7 @@ type Connection={tenant:string;owner:string;broadcaster:string;channel:string;ac
 export class TwitchBotApi {
  private readonly db:DatabaseSync;
  private readonly validated=new Map<string,number>();
- constructor(private readonly options:{databasePath:string;auth:AuthService;authority:AuthorityService;control:ControlService;credentials?:SqliteProviderCredentialAuthority;client?:{clientId:string;clientSecret:string};roles?:TwitchBotRole[];seatRoles?:TwitchBotSeatRole[];programs?:TwitchConsoleProgram[];publicBaseUrl:string;enabled:boolean;fetchImpl:typeof fetch;accessToken(req:IncomingMessage):string|undefined}){
+ constructor(private readonly options:{databasePath:string;auth:AuthService;authority:AuthorityService;control:ControlService;credentials?:SqliteProviderCredentialAuthority;client?:{clientId:string;clientSecret:string};seatRoles?:TwitchBotSeatRole[];programs?:TwitchConsoleProgram[];publicBaseUrl:string;enabled:boolean;fetchImpl:typeof fetch;accessToken(req:IncomingMessage):string|undefined}){
   this.db=new DatabaseSync(options.databasePath,{timeout:5000});
   const botSchema=this.db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='twitch_bot_connections'").get() as {sql?:string}|undefined;
   if(botSchema?.sql&&!/PRIMARY KEY\(tenant,broadcaster,role\)/.test(botSchema.sql)){this.db.exec('CREATE TABLE twitch_bot_connections_v2(tenant TEXT NOT NULL,broadcaster TEXT NOT NULL,owner TEXT NOT NULL,channel TEXT NOT NULL,account TEXT NOT NULL,login TEXT NOT NULL,role TEXT NOT NULL,desired INTEGER NOT NULL,PRIMARY KEY(tenant,broadcaster,role)); INSERT INTO twitch_bot_connections_v2 SELECT * FROM twitch_bot_connections; DROP TABLE twitch_bot_connections; ALTER TABLE twitch_bot_connections_v2 RENAME TO twitch_bot_connections');}
@@ -118,19 +107,18 @@ export class TwitchBotApi {
  // Gateway not installed/enabled (the impossible one, above).
  private allowedReason(row:Connection):string|undefined{try{const w=this.options.control.getTenant(row.tenant);if(w.status!=='active')return 'This workspace is not active';if(w.ownerUserId!==row.owner)return 'Only the workspace owner can manage its bots';if(!this.options.authority.listProviderLinks(row.owner).some(p=>p.provider==='twitch'&&p.providerUserId===row.broadcaster))return 'No Twitch link for broadcaster '+row.broadcaster+' is saved for your account — link that Twitch account from the Account page first';return undefined}catch{return 'This workspace could not be found'}}
  private allowed(row:Connection){return this.allowedReason(row)===undefined}
- private pin(role:string,tenant:string,owner:string){if(role==='bot'||role==='broadcaster')return undefined;if(this.options.programs?.some(p=>p.roleId===role))return undefined;if(this.options.seatRoles?.some(r=>r.roleId===role&&r.tenantId===tenant))return undefined;if(this.options.seatRoles?.some(r=>r.roleId===role))throw new AuthDeniedError('This bot role is reserved for its configured owner');const pin=this.options.roles?.find(r=>r.roleId===role);if(!pin||pin.tenantId!==tenant||pin.ownerUserId!==owner)throw new AuthDeniedError('This bot role is reserved for its configured owner');return pin}
+ private pin(role:string,tenant:string){if(role==='bot'||role==='broadcaster')return;if(this.options.programs?.some(p=>p.roleId===role))return;if(this.options.seatRoles?.some(r=>r.roleId===role&&r.tenantId===tenant))return;throw new AuthDeniedError('This bot role is reserved for its configured owner')}
  private async validate(accessToken:string,scopes=SCOPES){const r=await this.options.fetchImpl('https://id.twitch.tv/oauth2/validate',{headers:{authorization:'OAuth '+accessToken},redirect:'error',signal:AbortSignal.timeout(10000)}),v=await r.json() as {user_id?:string;login?:string;client_id?:string;scopes?:string[];expires_in?:number};if(!r.ok||v.client_id!==this.options.client?.clientId||!v.user_id||!v.login||!scopes.every(s=>v.scopes?.includes(s)))throw Error('Twitch bot authorization is no longer valid');return v}
  async validateManagedCredential(tenant:string,c:ProviderCredentialV1){
   if(c.provider!=='twitch'||!c.metadata.botOwner)return true;
   try{const w=this.options.control.getTenant(tenant);if(!this.options.enabled||w.status!=='active'||w.ownerUserId!==c.metadata.botOwner)return false;
-   const pin=this.pin(c.metadata.roleId??'bot',tenant,w.ownerUserId);if(pin&&(pin.providerUserId!==c.providerUserId||pin.login!==(c.metadata.username??'').toLowerCase()))return false;
+   this.pin(c.metadata.roleId??'bot',tenant);
    if(c.metadata.roleId==='broadcaster'&&!this.options.authority.listProviderLinks(w.ownerUserId).some(p=>p.provider==='twitch'&&p.providerUserId===c.providerUserId))return false;
    const key=tenant+':'+c.providerUserId+':'+hash(c.accessToken);if(Date.now()-(this.validated.get(key)??0)<1800000)return true;
    const v=await this.validate(c.accessToken,c.scopes);if(v.user_id!==c.providerUserId||v.login!.toLowerCase()!==(c.metadata.username??'').toLowerCase())return false;this.validated.set(key,Date.now());return true;
   }catch{return false}
  }
  private async liveCredential(r:Connection):Promise<ProviderCredentialV1>{
-  const pin=this.pin(r.role,r.tenant,r.owner);if(pin&&(pin.providerUserId!==r.account||pin.login!==r.login))throw Error('Pinned identity changed');
   const c=this.options.credentials?.get(r.tenant,'twitch',r.account);if(!c||c.state==='revoked'||c.state==='reauthorization-required')throw Error('Authorization unavailable');
   const credential=await this.options.credentials!.resolve({tenantId:r.tenant,provider:'twitch',providerUserId:r.account});if(!credential||!await this.validateManagedCredential(r.tenant,credential))throw Error('Authorization unavailable');
   return credential;
@@ -192,10 +180,10 @@ export class TwitchBotApi {
    const p=this.options.auth.authorize(token,req.method==='GET'&&url.pathname===ROOT?'identity:read':'identity:write',tenant);if(p.actorType!=='user')throw new AuthDeniedError('Use your signed-in account');
    const w=this.options.control.getTenant(tenant);if(w.status!=='active'||w.ownerUserId!==p.actorId)throw new AuthDeniedError('Only the active workspace owner can manage its bots');
    if(url.pathname===ROOT){
-    if(req.method==='GET'){const connections=(this.db.prepare('SELECT * FROM twitch_bot_connections WHERE owner=?').all(p.actorId) as unknown as Connection[]).filter(r=>{try{return (p.tenantMode==='any'||p.tenantIds.includes(r.tenant))&&this.options.control.getTenant(r.tenant).ownerUserId===p.actorId}catch{return false}}).map(r=>{const c=this.options.credentials?.get(r.tenant,'twitch',r.account);return {tenantId:r.tenant,broadcasterId:r.broadcaster,channel:r.channel,botId:r.account,login:r.login,role:r.role,desired:r.desired===1,state:c?.state??'unavailable',expiresAt:c?.expiresAt,eligible:this.allowed(r),scopes:c?.scopes??[]}});return json(res,200,{programs:(this.options.programs??[]).map(p=>({id:p.id,label:p.label,roleId:p.roleId,presetScopes:[...p.presetScopes],needsBot:p.needsBot,...(p.broadcasterPresetScopes?{broadcasterPresetScopes:[...p.broadcasterPresetScopes]}:{})})),twitchScopes:TWITCH_OAUTH_SCOPES,broadcasters:(this.options.credentials?.list(tenant)??[]).filter(c=>c.provider==='twitch'&&c.metadata.roleId==='broadcaster'&&c.metadata.botOwner===p.actorId).map(c=>({providerUserId:c.providerUserId,login:c.metadata.username,state:c.state,scopes:c.scopes??[]})),authorizationOrigin:this.options.publicBaseUrl,configured:Boolean(this.options.enabled&&this.options.client&&this.options.credentials),roles:[...(this.options.roles??[]).filter(r=>r.ownerUserId===p.actorId&&r.tenantId===tenant).map(r=>({roleId:r.roleId,login:r.login})),...(this.options.seatRoles??[]).filter(r=>r.tenantId===tenant).map(r=>({roleId:r.roleId,login:(this.db.prepare('SELECT login FROM twitch_bot_connections WHERE tenant=? AND role=?').get(tenant,r.roleId) as {login:string}|undefined)?.login??''}))],connections});}
+    if(req.method==='GET'){const connections=(this.db.prepare('SELECT * FROM twitch_bot_connections WHERE owner=?').all(p.actorId) as unknown as Connection[]).filter(r=>{try{return (p.tenantMode==='any'||p.tenantIds.includes(r.tenant))&&this.options.control.getTenant(r.tenant).ownerUserId===p.actorId}catch{return false}}).map(r=>{const c=this.options.credentials?.get(r.tenant,'twitch',r.account);return {tenantId:r.tenant,broadcasterId:r.broadcaster,channel:r.channel,botId:r.account,login:r.login,role:r.role,desired:r.desired===1,state:c?.state??'unavailable',expiresAt:c?.expiresAt,eligible:this.allowed(r),scopes:c?.scopes??[]}});return json(res,200,{programs:(this.options.programs??[]).map(p=>({id:p.id,label:p.label,roleId:p.roleId,presetScopes:[...p.presetScopes],needsBot:p.needsBot,...(p.broadcasterPresetScopes?{broadcasterPresetScopes:[...p.broadcasterPresetScopes]}:{})})),twitchScopes:TWITCH_OAUTH_SCOPES,broadcasters:(this.options.credentials?.list(tenant)??[]).filter(c=>c.provider==='twitch'&&c.metadata.roleId==='broadcaster'&&c.metadata.botOwner===p.actorId).map(c=>({providerUserId:c.providerUserId,login:c.metadata.username,state:c.state,scopes:c.scopes??[]})),authorizationOrigin:this.options.publicBaseUrl,configured:Boolean(this.options.enabled&&this.options.client&&this.options.credentials),roles:[...(this.options.seatRoles??[]).filter(r=>r.tenantId===tenant).map(r=>({roleId:r.roleId,login:(this.db.prepare('SELECT login FROM twitch_bot_connections WHERE tenant=? AND role=?').get(tenant,r.roleId) as {login:string}|undefined)?.login??''}))],connections});}
     if(req.method!=='POST')return json(res,405,{message:'Use GET or POST'});sameOrigin(req);const body=await readJson(req);if(body.action!=='disconnect'||typeof body.broadcasterId!=='string')throw Error('Choose a bot connection to disconnect');
     if(body.role==='broadcaster'){const c=this.options.credentials?.get(tenant,'twitch',body.broadcasterId);if(!c||c.metadata.botOwner!==p.actorId||c.metadata.roleId!=='broadcaster')throw new AuthDeniedError('Broadcaster authorization was not found');if(c.state!=='revoked')this.options.credentials!.revoke(tenant,'twitch',body.broadcasterId,c.revision);this.audit(tenant,p.actorId,'disconnect-broadcaster',body.broadcasterId);return json(res,200,{disconnected:true});}
-    const botRows=this.db.prepare('SELECT * FROM twitch_bot_connections WHERE tenant=? AND broadcaster=? AND owner=?').all(tenant,body.broadcasterId,p.actorId) as unknown as Connection[];const wantedRole=typeof body.role==='string'&&body.role?body.role:'bot';const r=botRows.find(x=>x.role===wantedRole)??botRows[0];if(!r)throw Error('Bot connection was not found');this.pin(r.role,tenant,p.actorId);
+    const botRows=this.db.prepare('SELECT * FROM twitch_bot_connections WHERE tenant=? AND broadcaster=? AND owner=?').all(tenant,body.broadcasterId,p.actorId) as unknown as Connection[];const wantedRole=typeof body.role==='string'&&body.role?body.role:'bot';const r=botRows.find(x=>x.role===wantedRole)??botRows[0];if(!r)throw Error('Bot connection was not found');this.pin(r.role,tenant);
     this.db.prepare('UPDATE twitch_bot_connections SET desired=0 WHERE tenant=? AND broadcaster=? AND role=?').run(tenant,r.broadcaster,r.role);
     if(!this.db.prepare('SELECT 1 FROM twitch_bot_connections WHERE tenant=? AND account=? AND desired=1').get(tenant,r.account)){const c=this.options.credentials?.get(tenant,'twitch',r.account);if(c&&c.state!=='revoked')this.options.credentials!.revoke(tenant,'twitch',r.account,c.revision);}
     this.validated.delete(tenant+':'+r.account);this.audit(tenant,p.actorId,'disconnect',r.account);return json(res,200,{disconnected:true});
@@ -215,14 +203,13 @@ export class TwitchBotApi {
     // authorization is stranded by the removal.
     if(url.searchParams.get('role')==='broadcaster')throw Error('Broadcaster authorization happens when you link the broadcaster — there is no separate permissions step. Link or re-link the broadcaster from the Account page.');
     const scopesParam=url.searchParams.get('scopes');let chosenScopes:string[]|undefined;if(scopesParam!==null){chosenScopes=[...new Set(scopesParam.split(',').map(s=>s.trim()).filter(Boolean))];if(!chosenScopes.length)throw Error('Choose at least one Twitch scope');for(const s of chosenScopes)if(!TWITCH_OAUTH_SCOPES.includes(s))throw Error('Unknown Twitch scope: '+s);}
-    const broadcaster=url.searchParams.get('broadcasterId')??'',role=url.searchParams.get('role')??'bot',pin=this.pin(role,tenant,p.actorId),hint=(url.searchParams.get('login')??'').trim().replace(/^@/,'').toLowerCase();
+    const broadcaster=url.searchParams.get('broadcasterId')??'',role=url.searchParams.get('role')??'bot';this.pin(role,tenant);const hint=(url.searchParams.get('login')??'').trim().replace(/^@/,'').toLowerCase();
     if(hint&&!/^\w{1,25}$/.test(hint))throw Error('The bot login hint is not a valid Twitch login');
     // Like the broadcaster provider link, the bot flow sends the user to
     // Twitch's own authorize page: the account signed in there is the bot.
     // A typed or preselected login survives only as a hint/label — it is
     // never the mechanism of authorization, and the callback establishes
-    // the bot identity from Twitch's validated identity. Pinned roles keep
-    // their configured login, which the callback verifies against the pin.
+    // the bot identity from Twitch's validated identity.
     // MT's 2026-12-27 ruling: the bot authorization takes the broadcaster
     // authorization's shape — the account is chosen first, then Authorize.
     // The page's picker can only name accounts this workspace already has
@@ -232,23 +219,20 @@ export class TwitchBotApi {
     // refuses a different account. A login naming no known connection
     // stays a free hint, so a first authorization still decides the
     // account on Twitch's own page, donor-style.
-    const knownBot=!pin&&role==='bot'&&hint?this.db.prepare('SELECT 1 FROM twitch_bot_connections WHERE tenant=? AND broadcaster=? AND login=?').get(tenant,broadcaster,hint):undefined;
-    const login=pin?.login??(knownBot?hint:'');
-    if(role==='bot'&&(hint==='thecountspmt'||this.options.roles?.some(r=>r.login===hint)))throw new AuthDeniedError('Use the reserved bot role with its owner account');
+    const knownBot=role==='bot'&&hint?this.db.prepare('SELECT 1 FROM twitch_bot_connections WHERE tenant=? AND broadcaster=? AND login=?').get(tenant,broadcaster,hint):undefined;
+    const login=knownBot?hint:'';
     const binding:Pending={tenant,owner:p.actorId,broadcaster,login,role,expires:Date.now()+600000,redirectUri:this.options.publicBaseUrl+SHARED_CALLBACK,...(chosenScopes?{scopes:chosenScopes}:{})};const startReason=this.allowedReason({...binding,account:'',channel:'',desired:1});if(startReason)throw new AuthDeniedError(startReason);
     const value=randomBytes(32).toString('base64url');this.db.prepare('DELETE FROM twitch_bot_pending WHERE expires<?').run(Date.now());this.db.prepare('INSERT INTO twitch_bot_pending VALUES(?,?,?)').run(hash(value),JSON.stringify(binding),binding.expires);
     const target=new URL('https://id.twitch.tv/oauth2/authorize');for(const [k,v]of Object.entries({client_id:this.options.client.clientId,redirect_uri:binding.redirectUri!,response_type:'code',scope:(role==='broadcaster'?BROADCASTER_SCOPES:chosenScopes??SCOPES).join(' '),force_verify:'true',state:value}))target.searchParams.set(k,v);return redirect(res,target.href,value);
    }
    if(!callback||!pending)return json(res,404,{message:'Bot route was not found'});
-   if(pending.owner!==p.actorId)throw new AuthDeniedError('Use the owner account that started authorization');const pin=this.pin(pending.role,tenant,p.actorId);
+   if(pending.owner!==p.actorId)throw new AuthDeniedError('Use the owner account that started authorization');this.pin(pending.role,tenant);
    const callbackReason=this.allowedReason({...pending,account:'',channel:'',desired:1});if(callbackReason)throw new AuthDeniedError(callbackReason);
    if(!this.db.prepare('DELETE FROM twitch_bot_pending WHERE id=?').run(hash(state)).changes)throw Error('Authorization already used');
    const code=url.searchParams.get('code');if(!code||code.length>4000)throw Error('Twitch authorization did not complete');
    const response=await this.options.fetchImpl('https://id.twitch.tv/oauth2/token',{method:'POST',body:new URLSearchParams({client_id:this.options.client.clientId,client_secret:this.options.client.clientSecret,redirect_uri:pending.redirectUri??this.options.publicBaseUrl+ROOT+'/callback',grant_type:'authorization_code',code}),redirect:'error',signal:AbortSignal.timeout(15000)}),grant=await response.json() as {access_token?:string;refresh_token?:string;expires_in?:number};
    if(!response.ok||!grant.access_token||!grant.refresh_token)throw Error('Twitch could not authorize the bot');const scopes=pending.role==='broadcaster'?BROADCASTER_SCOPES:pending.scopes??SCOPES,identity=await this.validate(grant.access_token,scopes);
-   if(pin&&identity.user_id!==pin.providerUserId)throw Error('Authorize the selected bot account');
-   if(!pin&&pending.role!=='broadcaster'&&pending.login&&identity.login!.toLowerCase()!==pending.login)throw Error('Authorize the selected bot account');
-   if(!pin&&(identity.login!.toLowerCase()==='thecountspmt'||this.options.roles?.some(r=>r.providerUserId===identity.user_id||r.login===identity.login!.toLowerCase())))throw new AuthDeniedError('This bot identity is reserved');
+   if(pending.role!=='broadcaster'&&pending.login&&identity.login!.toLowerCase()!==pending.login)throw Error('Authorize the selected bot account');
    if(pending.role==='broadcaster'&&identity.user_id!==pending.broadcaster)throw Error('Authorize your selected broadcaster account');
    if(pending.role!=='broadcaster'&&identity.user_id===pending.broadcaster)throw Error('Choose a separate bot account; broadcaster authorization stays in Account');
    // The bot identity is whatever Twitch validated on its callback — never
@@ -260,8 +244,7 @@ export class TwitchBotApi {
    const previous=this.db.prepare('SELECT * FROM twitch_bot_connections WHERE tenant=? AND broadcaster=? AND role=?').get(tenant,pending.broadcaster,pending.role) as unknown as Connection|undefined;
    const prior=this.options.credentials.get(tenant,'twitch',identity.user_id!);if(prior&&prior.metadata.botOwner!==p.actorId)throw new AuthDeniedError('This credential is managed by another authorization path');
    const seconds=Math.min(Number(grant.expires_in),Number(identity.expires_in));if(!Number.isFinite(seconds)||seconds<30||seconds>86400)throw Error('Invalid Twitch token lifetime');
-   if(pin){const policy=pin.roleId==='the-count'?theCountTwitchPolicy({tenantId:tenant,ownerUserId:p.actorId,providerUserId:pin.providerUserId}):{schemaVersion:1 as const,roleId:pin.roleId,tenantId:tenant,provider:'twitch' as const,expectedProviderUserId:pin.providerUserId,expectedLogin:pin.login,ownerUserId:p.actorId,allowedAppIds:['chat-gateway'],allowedCapabilities:['provider-chat'],allowedScopes:scopes};storePinnedProviderAuthorization(this.options.credentials,policy,{actorUserId:p.actorId,clientId:this.options.client.clientId,providerUserId:identity.user_id!,providerLogin:identity.login!,accessToken:grant.access_token,refreshToken:grant.refresh_token,scopes,expiresAt:new Date(Date.now()+seconds*1000).toISOString(),...(prior?{expectedRevision:prior.revision}:{})});}
-   else this.options.credentials.put({schemaVersion:1,tenantId:tenant,provider:'twitch',providerUserId:identity.user_id!,accessToken:grant.access_token,refreshToken:grant.refresh_token,refreshMode:'oauth',metadata:{username:pending.login,clientId:this.options.client.clientId,botOwner:p.actorId,roleId:pending.role,...(pin?{identityPinned:'true'}:{})},scopes,expiresAt:new Date(Date.now()+seconds*1000).toISOString(),allowedAppIds:pending.role==='broadcaster'?['streamweaver','chat-gateway']:['chat-gateway'],allowedCapabilities:pending.role==='broadcaster'?Object.keys(STREAMWEAVER_TWITCH_COMMAND_SCOPES):['provider-chat'],...(prior?{expectedRevision:prior.revision}:{})});
+   this.options.credentials.put({schemaVersion:1,tenantId:tenant,provider:'twitch',providerUserId:identity.user_id!,accessToken:grant.access_token,refreshToken:grant.refresh_token,refreshMode:'oauth',metadata:{username:pending.login,clientId:this.options.client.clientId,botOwner:p.actorId,roleId:pending.role},scopes,expiresAt:new Date(Date.now()+seconds*1000).toISOString(),allowedAppIds:pending.role==='broadcaster'?['streamweaver','chat-gateway']:['chat-gateway'],allowedCapabilities:pending.role==='broadcaster'?Object.keys(STREAMWEAVER_TWITCH_COMMAND_SCOPES):['provider-chat'],...(prior?{expectedRevision:prior.revision}:{})});
    if(pending.role==='broadcaster'){this.audit(tenant,p.actorId,'authorize-broadcaster',identity.user_id!);return redirect(res,this.options.publicBaseUrl+'/apps/streamweaver?botConnected=1','');}
    this.db.prepare('INSERT INTO twitch_bot_connections VALUES(?,?,?,?,?,?,?,1) ON CONFLICT(tenant,broadcaster,role) DO UPDATE SET owner=excluded.owner,channel=excluded.channel,account=excluded.account,login=excluded.login,role=excluded.role,desired=1').run(tenant,pending.broadcaster,p.actorId,channel.login.toLowerCase(),identity.user_id!,pending.login,pending.role);
    if(previous&&previous.account!==identity.user_id&&!this.db.prepare('SELECT 1 FROM twitch_bot_connections WHERE tenant=? AND account=? AND desired=1').get(tenant,previous.account)){const old=this.options.credentials.get(tenant,'twitch',previous.account);if(old&&old.state!=='revoked')this.options.credentials.revoke(tenant,'twitch',previous.account,old.revision);}
