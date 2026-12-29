@@ -638,6 +638,10 @@ async function proxy(response: ServerResponse, request: IncomingMessage, url: UR
   if (request.headers["content-type"]) headers.set("content-type", request.headers["content-type"]);
   if (!bridge && request.headers.cookie) headers.set("cookie", request.headers.cookie);
   if ((url.pathname === "/v1/auth/linked-provider-recovery/start" || /^\/v1\/identity\/providers\/(?:twitch|discord)\/start$/.test(url.pathname)) && typeof request.headers.host === "string") headers.set("x-spmt-browser-host", request.headers.host);
+  // The development door's check is origin-bound on the authority (same
+  // allowlist as the form sign-in), so the browser's Origin must cross the
+  // proxy for this one path; the generic proxy otherwise rebuilds headers.
+  if (url.pathname === "/v1/auth/dev-door" && typeof request.headers.origin === "string") headers.set("origin", request.headers.origin);
   if(bridge)headers.set("authorization",request.headers.authorization!);
   if(overlay)for(const name of ["x-spmt-listener-id","x-spmt-listener-state","x-spmt-listener-event"]){const value=request.headers[name];if(typeof value==="string")headers.set(name,value);}
   if (typeof request.headers["x-spmt-tenant"] === "string") headers.set("x-spmt-tenant", request.headers["x-spmt-tenant"]);
@@ -723,6 +727,7 @@ function nebulaArcadeProxyPath(pathname: string) {
 }
 
 function browserProxyAllowed(method: string, pathname: string) {
+  if (pathname === "/v1/auth/dev-door") return method === "POST";
   if (pathname === "/v1/auth/linked-provider-recovery/start") return method === "GET";
   if (pathname === "/v1/auth/linked-provider-recovery/password") return method === "POST";
   if(pathname==="/v1/identity/twitch-bots")return ["GET","POST"].includes(method);

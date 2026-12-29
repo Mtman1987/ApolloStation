@@ -147,6 +147,12 @@ const recoveryPasswordConfirm = element<HTMLInputElement>("apollo-recovery-passw
 const recoverySubmit = element<HTMLButtonElement>("apollo-recovery-submit");
 const recoveryMessage = element<HTMLParagraphElement>("apollo-recovery-message");
 const recoveryQuery = new URLSearchParams(window.location.search);
+// The development door returns here with ?devDoorError=1 when the pair does
+// not match; surface its inline error next to the door's own fields.
+if (recoveryQuery.get("devDoorError") === "1") {
+  const devDoorError = document.getElementById("dev-door-error");
+  if (devDoorError) devDoorError.hidden = false;
+}
 let recoveryReady = recoveryQuery.get("recovery") === "verified";
 const recoveryError = recoveryQuery.get("recoveryError");
 const recoveryUsernameInput = apolloLoginForm.elements.namedItem("username") as HTMLInputElement | null;

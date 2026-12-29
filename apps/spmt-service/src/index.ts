@@ -56,6 +56,13 @@ import { hearMeOutCatalogRegistration } from "@spmt/hearmeout";
 import { stellarCoreCatalogRegistration } from "@spmt/stellar-core";
 
 const USER_SCOPES = ["media:read","media:write","identity:read","identity:write","workspace:read","workspace:write","xp:read","apps:read","apps:install","entitlements:read","usage:read","events:read","jobs:read","jobs:write","commlink:read","commlink:write","notifications:read","notifications:write","devices:read","devices:pair","devices:command","webhooks:read","webhooks:write","assistants:read","assistants:invoke","stellar:context:read","stellar:context:write","stellar:capabilities:read","stellar:data:read","stellar:data:write"];
+// Development entrance pair, set by MT's direct instruction (main chat,
+// 2026-12-28 ~21:11 CST): his chosen dev-phase credential for this one-user
+// system, checked server-side by the /v1/auth/dev-door route below. The door
+// is development-phase by his ruling; retiring it is a production-phase step
+// on his word.
+const DEV_DOOR_NAME = "Admin";
+const DEV_DOOR_PASSWORD = "admin";
 const SANDBOX_OWNER_SCOPES = ["apps:register","jobs:any","operations:logs:read","operations:coder:read","operations:coder:invoke","overlay:widgets:read","overlay:outputs:read","overlay:outputs:write"];
 
 export interface SpmtServiceOptions {
@@ -907,6 +914,53 @@ export function createSpmtService(options: SpmtServiceOptions) {
           response.writeHead(303, { location: target.toString(), "cache-control": "no-store", "referrer-policy": "no-referrer" });
           return response.end();
         }
+      }
+
+      if (request.method === "POST" && url.pathname === "/v1/auth/dev-door") {
+        // Development entrance (MT's order, main chat 2026-12-28 ~21:11 CST):
+        // one name-and-password pair that opens a full session as the owner,
+        // ADDED alongside the existing authentication. Nothing existing is
+        // removed, disabled, or altered in behavior; the production sign-in
+        // roads stay exactly as they are. The check is server-side here on
+        // the authority — no door material ships in served JS — and the
+        // session it opens is a real one, minted through the same
+        // issueHumanSession road the SPMT bridge sign-in uses, for the
+        // owner's existing profile only (the door never creates an account).
+        const origin = header(request, "origin");
+        const allowedOrigins = new Set(["https://spacemountain.live", "http://spacemountain.live", "https://www.spacemountain.live", "http://www.spacemountain.live", "https://spmt.live", "http://spmt.live", "https://www.spmt.live", "http://www.spmt.live", "https://apollo-node-1.hostless.app"]);
+        if (!origin || !allowedOrigins.has(origin)) return json(response, 403, { error: "invalid_origin" });
+        if (runtimeMode !== "production") return json(response, 404, { error: "not_found" });
+        let body: Record<string, string>;
+        try { body = await readFormBody(request); }
+        catch { return json(response, 400, { error: "invalid_form" }); }
+        const fail = () => {
+          const target = new URL("/", origin);
+          target.searchParams.set("devDoorError", "1");
+          response.writeHead(303, { location: target.toString(), "cache-control": "no-store", "referrer-policy": "no-referrer" });
+          return response.end();
+        };
+        const name = String(body.name ?? "");
+        const password = body.password ?? "";
+        if (!name || !password || name.length > 80 || password.length > 1024) return fail();
+        const matches = (given: string, expected: string) => {
+          const a = Buffer.from(given);
+          const b = Buffer.from(expected);
+          return a.length === b.length && timingSafeEqual(a, b);
+        };
+        if (!matches(name.trim().toLowerCase(), DEV_DOOR_NAME.toLowerCase()) || !matches(password, DEV_DOOR_PASSWORD)) return fail();
+        const profile = data.getProfileByUsername("mtman1987");
+        if (!profile) return fail();
+        const tenantIds = healProfileTenantIds(profile);
+        const issued = auth.issueHumanSession({ userId: profile.userId, scopes: USER_SCOPES, tenantIds });
+        const browser = auth.issueBrowserSession(issued.accessToken);
+        const home = process.env.SPMT_PUBLIC_URL ?? "https://apollo-node-1.hostless.app";
+        response.writeHead(303, {
+          location: new URL("/", home).toString(),
+          "cache-control": "no-store",
+          "referrer-policy": "no-referrer",
+          "set-cookie": browserSessionCookie(browser.accessToken),
+        });
+        return response.end();
       }
 
       if (request.method === "POST" && url.pathname === "/v1/auth/login") {
