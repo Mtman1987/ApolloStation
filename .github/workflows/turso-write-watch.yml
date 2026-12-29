@@ -1,0 +1,52 @@
+name: Turso write watch (temporary diagnostic)
+
+# Decisive writability test for the Turso mirror: exchanges the sealed
+# restream-control credential at Node 1's /v1/auth/service-token (which
+# writes a brand-new access_sessions row — a mirrored table), then polls
+# Node 1 /health/ready for two minutes and posts the turso-sync and
+# turso-hydrate dependency details verbatim. If the mirror can write,
+# the sync reports rows written; if Turso writes are quota-blocked, the
+# sync reports the access_sessions table in its error list. Only health
+# detail strings are posted — never tokens or credential values.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    env:
+      SERVICE_CREDENTIAL: ${{ secrets.RESTREAM_CONTROL_CREDENTIAL }}
+    steps:
+      - name: Write a mirrored row on Node 1, then watch the sync
+        run: |
+          set +e
+          ORIGIN="https://apollo-node-1.hostless.app"
+          OUT=/tmp/watch-results.md
+          body=$(jq -n --arg c "$SERVICE_CREDENTIAL" '{serviceId: "restream-control", credential: $c}')
+          code=$(curl -s -o /tmp/ex.json -w '%{http_code}' -X POST "$ORIGIN/v1/auth/service-token" -H 'content-type: application/json' -d "$body")
+          {
+            echo "## turso write watch — $(date -u +%FT%TZ)"
+            echo "exchange status: $code"
+            echo "| at | turso-sync detail | turso-hydrate detail |"
+            echo "|---|---|---|"
+          } > "$OUT"
+          for i in 1 2 3 4 5 6; do
+            sleep 20
+            curl -s "$ORIGIN/health/ready" -o /tmp/health.json
+            sync=$(jq -r '.dependencies[] | select(.name=="turso-sync") | .detail' /tmp/health.json 2>/dev/null)
+            hyd=$(jq -r '.dependencies[] | select(.name=="turso-hydrate") | .detail' /tmp/health.json 2>/dev/null | head -c 220)
+            echo "| $(date -u +%T) | $sync | $hyd |" >> "$OUT"
+          done
+          cat "$OUT"
+      - name: Post results to the diagnostics inbox
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh issue comment 775 --repo "${{ github.repository }}" --body-file /tmp/watch-results.md || true
