@@ -299,6 +299,24 @@ async function syncTable(local: DatabaseSync, remote: TursoHttpAdapter, table: M
 let writeBlockBackoffUntil = 0;
 const WRITE_BLOCK_BACKOFF_MS = 30 * 60 * 1000;
 
+// The health board's reading of a sync report. A report that carries a
+// reason attempted nothing — during the write-block backoff the sync
+// returns early with the reason set and every table untouched — so it
+// must never be summarised as a successful sync ("synced in 0ms, 0 rows
+// written" is what /health/ready showed throughout the December write
+// block while every write was being refused). The donor's readiness
+// reported its storage state plainly; this is the same standard on the
+// mirror road: blocked reads as blocked, with the reason and the
+// per-table errors on the board.
+export function describeTursoSyncHealth(report: TursoSyncReport): { state: "ready" | "degraded"; detail: string } {
+  if (report.reason) return { state: "degraded", detail: report.reason };
+  if (report.error) return { state: "degraded", detail: `sync failed: ${report.error}` };
+  const failed = Object.entries(report.tables).filter(([, stats]) => stats.error);
+  const written = Object.values(report.tables).reduce((total, stats) => total + stats.written, 0);
+  const detail = `synced in ${report.durationMs}ms, ${written} rows written${failed.length ? `; errors: ${failed.map(([name, stats]) => `${name}: ${stats.error}`).join(", ")}` : ""}`;
+  return { state: failed.length ? "degraded" : "ready", detail };
+}
+
 export async function syncSpmtToTurso(options: { databasePath: string; fetchImpl?: typeof fetch }): Promise<TursoSyncReport> {
   const started = Date.now();
   const report: TursoSyncReport = { enabled:false, tables:{}, durationMs:0 };
