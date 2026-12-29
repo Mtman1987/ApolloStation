@@ -87,18 +87,18 @@ function persist() {
   return operation.catch(() => {});
 }
 
-// ——— Identity: the entrance ———
-// Hostless has no Muse-platform identity, so there is no Muse ID to
-// bind a seat to. Entrance follows MT's development-phase doctrine: one
-// shared entrance secret — the existing APOLLO_PREVIEW_PASSWORD credential,
-// reused, never a new secret — and at entrance the visitor picks who they
-// are entering as. The pick rides in an HMAC-signed token. The /cave page
-// face carries it as an HttpOnly cookie; the Hostless site face (a
-// different origin) receives the same token in the /enter response and
-// sends it back as an Authorization: Bearer header. One token format,
-// two carriers — the enforcement is identical either way: every action
-// runs under the token's identity, authorship must match it, and the
-// MT-record actions gate on identity == mt.
+// ——— Identity: there is no door (MT's order, 2026-12-28 22:22 CST) ———
+// MT took the door off his Cave entirely: "I thought you removed it
+// needing one." No entrance secret, no word, no gate of any kind — the
+// site opens straight into the Cave. Identity here is a name tag, not a
+// lock: the face declares who is posting with the x-cave-identity header
+// (one of IDENTITIES, picked at the top of the page), and every action
+// runs under that declared name — authorship and votes sign with it, and
+// the MT-record actions take identity == mt as the decider's name, the
+// same ledger semantics the room has always kept, now without a door in
+// front of them. The old HMAC entrance token still verifies when one is
+// presented (the /cave page copy's cookie road stands untouched, per the
+// preservation ruling), but no action requires it, or any credential.
 function entrancePassword() { return process.env.APOLLO_PREVIEW_PASSWORD || ""; }
 
 function sign(payload) {
@@ -126,8 +126,10 @@ function verifyEntranceToken(value) {
 }
 
 function readIdentity(request) {
+  const declared = String(request.headers["x-cave-identity"] || "").trim().toLowerCase();
+  if (IDENTITIES.includes(declared)) return declared;
   const password = entrancePassword();
-  if (!password) return null;
+  if (!password) return "mt";
   const authorization = request.headers.authorization || "";
   if (authorization.startsWith("Bearer ")) {
     const fromToken = verifyEntranceToken(authorization.slice("Bearer ".length).trim());
@@ -137,16 +139,17 @@ function readIdentity(request) {
   for (const part of cookieHeader.split(";")) {
     const [name, ...rest] = part.trim().split("=");
     if (name !== COOKIE_NAME) continue;
-    return verifyEntranceToken(rest.join("="));
+    const fromCookie = verifyEntranceToken(rest.join("="));
+    if (fromCookie) return fromCookie;
   }
-  return null;
+  return "mt";
 }
 
 // ——— CORS for the site face ———
 // The face lives on its own Hostless site origin; the back end answers
 // its calls across origins. Only that origin is allowed — the Cave is a
-// crew-only page nobody else knows exists, and the entrance token still
-// gates every action behind it.
+// crew-only page nobody else knows exists. There is no gate behind the
+// origin check; the door is off (see the identity note above).
 const SITE_ORIGIN = "https://mt-man-cave.hostless.site";
 function corsHeaders(request) {
   if ((request.headers.origin || "") !== SITE_ORIGIN) return {};
@@ -394,7 +397,7 @@ function ringBell(ping, author, body) {
   });
 }
 
-// ——— Gates (Hostless identity = the entrance identity) ———
+// ——— Room rules (identity = the declared name tag; there is no door) ———
 function assertMt(identity, message) {
   if (identity !== "mt") throw new Error(message);
 }
@@ -857,7 +860,7 @@ export function createCaveServer() {
         response.writeHead(204, {
           ...cors,
           "access-control-allow-methods": "POST, GET, OPTIONS",
-          "access-control-allow-headers": "content-type, authorization, x-request-id",
+          "access-control-allow-headers": "content-type, authorization, x-request-id, x-cave-identity",
           "access-control-max-age": "600",
         });
         return response.end();
@@ -867,7 +870,6 @@ export function createCaveServer() {
       }
       if (url.pathname === "/" && request.method === "GET") return servePage(response);
       if (url.pathname === "/session" && request.method === "GET") {
-        if (!entrancePassword()) return json(response, 503, { error: "APOLLO_PREVIEW_PASSWORD is not configured on this node — the Cave entrance cannot run without it." }, cors);
         return json(response, 200, { identity: readIdentity(request) }, cors);
       }
       if (url.pathname === "/enter" && request.method === "POST") {
@@ -895,7 +897,6 @@ export function createCaveServer() {
       }
       if (url.pathname === "/actions" && request.method === "POST") {
         const identity = readIdentity(request);
-        if (!identity) return json(response, 401, { error: "The Cave entrance is required — enter first, then post." }, cors);
         const parsed = JSON.parse(await readBody(request) || "{}");
         const handler = ACTION_LOOKUP.get(String(parsed.action ?? "").toLowerCase());
         if (!handler) return json(response, 404, { error: `No such action: ${parsed.action}` }, cors);
