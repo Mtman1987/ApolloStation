@@ -17,6 +17,18 @@ export const KILL_SWITCH_COVER_MS = 10 * 60 * 1000;
 
 export type KillSwitchTrigger = "cover" | "uncover" | undefined;
 
+/** TEST PHASE — SENDER GATE OFF (MT's direct order, 2026-12-29).
+ * While this flag is true, the trigger below accepts !cover and
+ * !uncover from ANY sender in an enrolled channel: no broadcaster
+ * check, no switch-list check. It exists so the cover road can be
+ * proven end to end without the gate standing between the test and
+ * the mechanism. Restoring the settled gate is this one flip: set it
+ * to false and the broadcaster/switch-list authorization below is
+ * the whole rule again, exactly as designed. The trail stays honest
+ * either way — the runtime's verdict names the test phase whenever
+ * an acceptance rode on this flag. */
+export const KILL_SWITCH_TEST_PHASE_ANY_SENDER = true;
+
 /** The trigger is the broadcaster in their own chat — or a user the
  * broadcaster has put on that channel's switch list with !switchadd —
  * saying exactly the command. Bots never trigger it, other providers
@@ -24,14 +36,19 @@ export type KillSwitchTrigger = "cover" | "uncover" | undefined;
  * produces exactly nothing — the same silence the design promises an
  * unlisted person. Authorization was always the message itself plus
  * the broadcaster's own list, never a role: role-based authorization
- * was rejected in the settled design (2026-12-27). */
-export function evaluateKillSwitchTrigger(message: NormalizedChatMessageV1, authorizedUsers?: ReadonlySet<string>): KillSwitchTrigger {
+ * was rejected in the settled design (2026-12-27). While the
+ * test-phase flag above is on, the sender check is skipped and any
+ * non-bot Twitch sender's exact command fires; the `gate` argument
+ * overrides the flag for the runtime and for tests of the restored
+ * gate. */
+export function evaluateKillSwitchTrigger(message: NormalizedChatMessageV1, authorizedUsers?: ReadonlySet<string>, gate?: { anySender?: boolean }): KillSwitchTrigger {
   if (message.provider !== "twitch") return undefined;
   if (message.actor.isBot) return undefined;
   const channel = message.channelId.trim().toLowerCase();
   const actor = message.actor.username.trim().toLowerCase();
   if (!channel || !actor) return undefined;
-  if (actor !== channel && !(authorizedUsers?.has(actor) ?? false)) return undefined;
+  const anySender = gate?.anySender ?? KILL_SWITCH_TEST_PHASE_ANY_SENDER;
+  if (!anySender && actor !== channel && !(authorizedUsers?.has(actor) ?? false)) return undefined;
   const text = message.text.trim().toLowerCase();
   if (text === "!cover") return "cover";
   if (text === "!uncover") return "uncover";
