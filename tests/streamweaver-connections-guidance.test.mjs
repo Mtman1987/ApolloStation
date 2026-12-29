@@ -37,7 +37,11 @@ test('Connections is MT\u2019s donor page shape: service cards, one row per conn
   assert.match(html, /<h3>Twitch<\/h3><p>Stream to Twitch and interact with your chat<\/p>/);
   assert.match(html, /Broadcaster/);
   assert.match(html, /Your main Twitch account — connected when you sign in/);
-  assert.match(html, /\/v1\/identity\/providers\/twitch\/start\?tenantId=owner-workspace&amp;returnTo=streamweaver">Connect<\/a>/);
+  assert.match(html, /\/v1\/identity\/providers\/twitch\/start\?tenantId=owner-workspace">Connect<\/a>/);
+  // The broadcaster connect IS the account OAuth (MT, 2026-12-29): the
+  // StreamWeaver-door variant (returnTo=streamweaver) is removed, so no
+  // StreamWeaver-specific broadcaster connect remains on the page.
+  assert.doesNotMatch(html, /returnTo=streamweaver/);
   assert.match(html, /Stream Bot/);
   assert.match(html, /Optional\. Must be a different account than Broadcaster if you connect one/);
   assert.match(html, /data-twitch-bot-start="bot"[^>]*>Connect Optional Bot<\/button>/);
