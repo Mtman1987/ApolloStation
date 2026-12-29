@@ -1,0 +1,131 @@
+name: Grant throw diagnostic (temporary, Slice 21)
+
+# One-off summaries-only diagnostic. Purpose 1: reproduce the broadcaster
+# grant's bare 403 with the EXACT body the liveness probe used
+# (requiredScopes: []) and, in the same run, fire the A/B variant that
+# differs ONLY in requiredScopes (["bits:read"], a scope the stored
+# broadcaster credential holds) plus the bot control grant. Purpose 2:
+# read, from the durable Turso store (SELECT only, sealed column never
+# selected), the broadcaster row's metadata.botOwner as a short hash and
+# its equality against the tenant owner id and the provider_links user id
+# (hashes and booleans only). No access token, refresh token, credential
+# value, or raw user id is ever printed or posted; granted tokens are
+# discarded with the runner.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      CRED_CHAT_GATEWAY: ${{ secrets.CHAT_GATEWAY_WORKER_CREDENTIAL }}
+      TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+      NODE1_TURSO_AUTH_TOKEN: ${{ secrets.NODE1_TURSO_AUTH_TOKEN }}
+    steps:
+      - name: A/B broadcaster grant attempts against live Node 1
+        run: |
+          set +e
+          ORIGIN="https://apollo-node-1.hostless.app"
+          OUT=/tmp/throw-results.md
+          {
+            echo "## grant throw diagnostic — window start $(date -u +%FT%TZ)"
+            body=$(jq -n --arg s "chat-gateway" --arg c "$CRED_CHAT_GATEWAY" '{serviceId: $s, credential: $c}')
+            code=$(curl -s -o /tmp/ex.json -w '%{http_code}' -X POST "$ORIGIN/v1/auth/service-token" -H 'content-type: application/json' -d "$body")
+            echo "exchange status: $code"
+            token=$(jq -r '.accessToken // empty' /tmp/ex.json 2>/dev/null)
+            if [ -n "$token" ]; then
+              bbody=$(jq -n '{schemaVersion: 1, provider: "twitch", providerUserId: "1213513185", capabilityId: "provider-chat", requiredScopes: ["chat:edit", "chat:read"], ttlSeconds: 300}')
+              bcode=$(curl -s -o /tmp/botgrant.json -w '%{http_code}' -X POST "$ORIGIN/v1/provider-grants" -H "Authorization: Bearer $token" -H 'x-spmt-tenant: spacemountainlive' -H 'content-type: application/json' -d "$bbody")
+              echo "control bot grant status: $bcode (error: $(jq -r '.error // "none"' /tmp/botgrant.json 2>/dev/null))"
+              echo "broadcaster attempt (empty scopes) at: $(date -u +%FT%TZ)"
+              gbody=$(jq -n '{schemaVersion: 1, provider: "twitch", providerUserId: "94371378", capabilityId: "streams:read", requiredScopes: [], ttlSeconds: 300}')
+              gcode=$(curl -s -o /tmp/grant.json -w '%{http_code}' -X POST "$ORIGIN/v1/provider-grants" -H "Authorization: Bearer $token" -H 'x-spmt-tenant: spacemountainlive' -H 'content-type: application/json' -d "$gbody")
+              echo "broadcaster grant (requiredScopes=[]) status: $gcode"
+              echo "broadcaster grant (requiredScopes=[]) error: $(jq -r '.error // "none"' /tmp/grant.json 2>/dev/null) (message: $(jq -r '.message // "none"' /tmp/grant.json 2>/dev/null | head -c 200))"
+              echo "broadcaster variant (bits:read) at: $(date -u +%FT%TZ)"
+              vbody=$(jq -n '{schemaVersion: 1, provider: "twitch", providerUserId: "94371378", capabilityId: "streams:read", requiredScopes: ["bits:read"], ttlSeconds: 300}')
+              vcode=$(curl -s -o /tmp/variant.json -w '%{http_code}' -X POST "$ORIGIN/v1/provider-grants" -H "Authorization: Bearer $token" -H 'x-spmt-tenant: spacemountainlive' -H 'content-type: application/json' -d "$vbody")
+              echo "broadcaster variant (requiredScopes=[bits:read]) status: $vcode"
+              echo "broadcaster variant error: $(jq -r '.error // "none"' /tmp/variant.json 2>/dev/null) (message: $(jq -r '.message // "none"' /tmp/variant.json 2>/dev/null | head -c 200))"
+              echo "broadcaster variant granted scopes: $(jq -r '(.grantedScopes // []) | join(",")' /tmp/variant.json 2>/dev/null)"
+              echo "broadcaster variant credential token present: $(jq -r 'if (.credential.accessToken | type) == "string" and (.credential.accessToken | length) > 0 then "yes" else "no" end' /tmp/variant.json 2>/dev/null)"
+            else
+              echo "attempts skipped: no service token issued"
+            fi
+            echo "window end: $(date -u +%FT%TZ)"
+          } > "$OUT"
+          cat "$OUT"
+      - name: Durable-store owner comparison (SELECT only, hashes only)
+        run: |
+          set +e
+          OUT2=/tmp/owner-results.md
+          {
+            echo "## durable-store owner comparison — $(date -u +%FT%TZ)"
+            if [ -n "$TURSO_DATABASE_URL" ] && [ -n "$NODE1_TURSO_AUTH_TOKEN" ]; then
+              HOST="${TURSO_DATABASE_URL#libsql://}"; HOST="${HOST#https://}"; HOST="${HOST%%/*}"
+              q() {
+                jq -n --arg sql "$1" '{requests: [{type: "execute", stmt: {sql: $sql}}, {type: "close"}]}' > /tmp/q.json
+                curl -s -X POST "https://$HOST/v2/pipeline" -H "Authorization: Bearer $NODE1_TURSO_AUTH_TOKEN" -H 'content-type: application/json' -d @/tmp/q.json
+              }
+              q "SELECT json_extract(body, '\$.metadata.botOwner') AS bot_owner, json_extract(body, '\$.metadata.roleId') AS role_id, revision, updated_at FROM spmt_provider_credentials WHERE tenant_id='spacemountainlive' AND provider='twitch' ORDER BY provider_user_id" > /tmp/r1.json
+              echo "credentials query ok: $(jq -r 'if .results[0].response.type=="error" then "error" else "yes" end' /tmp/r1.json 2>/dev/null)"
+              jq -r '.results[0].response.result.rows[]? | "row role=" + (.[1].value // "?") + " revision=" + (.[2].value // "?") + " updated_at=" + (.[3].value // "?") + " botOwner_sha256_12=" + (.[0].value // "null")' /tmp/r1.json 2>/dev/null | while IFS= read -r line; do echo "$line"; done > /tmp/rows.txt
+              # hash the botOwner values (raw ids never leave the runner)
+              python3 - <<'PY'
+          import json, hashlib
+          try:
+              d = json.load(open('/tmp/r1.json'))
+              rows = d['results'][0]['response']['result']['rows']
+              out = []
+              for r in rows:
+                  raw = r[0].get('value')
+                  h = hashlib.sha256(raw.encode()).hexdigest()[:12] if raw else 'null'
+                  out.append(f"cred role={r[1].get('value')} revision={r[2].get('value')} updated_at={r[3].get('value')} botOwner_sha256_12={h}")
+              open('/tmp/rows.txt','w').write('\n'.join(out) + '\n')
+          except Exception as e:
+              open('/tmp/rows.txt','w').write(f'parse failed: {type(e).__name__}\n')
+          PY
+              cat /tmp/rows.txt
+              q "SELECT user_id FROM spmt_provider_links WHERE provider='twitch' AND provider_user_id='94371378'" > /tmp/r2.json
+              q "SELECT owner_user_id FROM spmt_tenants WHERE id='spacemountainlive'" > /tmp/r3.json
+              python3 - <<'PY'
+          import json, hashlib
+          def first(path):
+              try:
+                  d = json.load(open(path))
+                  rows = d['results'][0]['response']['result']['rows']
+                  return rows[0][0].get('value') if rows else None
+              except Exception:
+                  return None
+          def creds():
+              try:
+                  d = json.load(open('/tmp/r1.json'))
+                  return [(r[1].get('value'), r[0].get('value')) for r in d['results'][0]['response']['result']['rows']]
+              except Exception:
+                  return []
+          link = first('/tmp/r2.json'); owner = first('/tmp/r3.json')
+          h = lambda v: hashlib.sha256(v.encode()).hexdigest()[:12] if v else 'null'
+          print(f"provider_links user_id sha256_12={h(link)}")
+          print(f"tenant owner_user_id sha256_12={h(owner)}")
+          print(f"provider_links user == tenant owner: {'yes' if link and owner and link==owner else 'no' if link and owner else 'unknown'}")
+          for role, bot in creds():
+              print(f"cred role={role} botOwner == tenant owner: {'yes' if bot and owner and bot==owner else 'no' if bot and owner else 'unknown'}; botOwner == provider_links user: {'yes' if bot and link and bot==link else 'no' if bot and link else 'unknown'}")
+          PY
+            else
+              echo "turso secrets not present in this workflow context"
+            fi
+          } > "$OUT2"
+          cat "$OUT2"
+          cat "$OUT2" >> /tmp/throw-results.md
+      - name: Post results to the diagnostics inbox
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh issue comment 775 --repo "${{ github.repository }}" --body-file /tmp/throw-results.md || true
