@@ -928,13 +928,18 @@ export function createSpmtService(options: SpmtServiceOptions) {
         // owner's existing profile only (the door never creates an account).
         const origin = header(request, "origin");
         const allowedOrigins = new Set(["https://spacemountain.live", "http://spacemountain.live", "https://www.spacemountain.live", "http://www.spacemountain.live", "https://spmt.live", "http://spmt.live", "https://www.spmt.live", "http://www.spmt.live", "https://apollo-node-1.hostless.app"]);
-        if (!origin || !allowedOrigins.has(origin)) return json(response, 403, { error: "invalid_origin" });
+        // The door's check is the name-and-password pair below, not the
+        // Origin: an in-app browser can send an opaque ("null") Origin —
+        // or none — for a form post, and the door exists to admit the
+        // owner's own post. Absent/opaque origins are admitted for this
+        // route only; a named foreign origin is still refused.
+        if (origin && origin !== "null" && !allowedOrigins.has(origin)) return json(response, 403, { error: "invalid_origin" });
         if (runtimeMode !== "production") return json(response, 404, { error: "not_found" });
         let body: Record<string, string>;
         try { body = await readFormBody(request); }
         catch { return json(response, 400, { error: "invalid_form" }); }
         const fail = () => {
-          const target = new URL("/", origin);
+          const target = new URL("/", origin && origin !== "null" ? origin : (process.env.SPMT_PUBLIC_URL ?? "https://apollo-node-1.hostless.app"));
           target.searchParams.set("devDoorError", "1");
           response.writeHead(303, { location: target.toString(), "cache-control": "no-store", "referrer-policy": "no-referrer" });
           return response.end();

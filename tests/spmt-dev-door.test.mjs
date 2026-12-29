@@ -6,6 +6,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createSpmtService} from '../apps/spmt-service/dist/index.js';
 import {createSpaceMountainWebHost} from '../apps/spacemountain-web/dist/server.js';
+import {createIntegratedSpaceMountainWebHost} from '../apps/spacemountain-web/dist/integrated-server.js';
 
 // The development entrance (MT's order, main chat 2026-12-28 ~21:11 CST):
 // one hard-coded name-and-password pair opens a FULL session as the owner
@@ -117,6 +118,76 @@ test('dev door refuses a wrong pair and a foreign origin, issuing no session',{t
     assert.equal(foreign.status,403);
     assert.equal(foreign.headers.get('set-cookie'),null);
   }finally{ await shutdown(ctx); }
+});
+
+// Raw post with full control of the Origin header (fetch manages its own):
+// originValue undefined sends no Origin header at all; 'null' sends the
+// opaque origin an in-app browser can produce for a form post.
+function postDoorRaw(base,fields,originValue){
+  return new Promise((resolve,reject)=>{
+    const url=new URL(base+'/v1/auth/dev-door');
+    const body=new URLSearchParams(fields).toString();
+    const headers={'content-type':'application/x-www-form-urlencoded','content-length':Buffer.byteLength(body)};
+    if(originValue!==undefined)headers.origin=originValue;
+    const req=httpRequest({hostname:url.hostname,port:url.port,path:url.pathname,method:'POST',headers},(res)=>{
+      const chunks=[];res.on('data',(chunk)=>chunks.push(chunk));res.on('end',()=>resolve({status:res.statusCode,headers:res.headers,body:Buffer.concat(chunks).toString()}));
+    });
+    req.on('error',reject);req.end(body);
+  });
+}
+
+test('dev door admits an absent or opaque origin at the authority, still refusing a named foreign origin',{timeout:90000},async()=>{
+  const ctx=await boot();
+  try{
+    for(const originValue of [undefined,'null']){
+      const response=await postDoorRaw(ctx.serviceOrigin,{name:'Admin',password:'admin'},originValue);
+      assert.equal(response.status,303,`origin ${String(originValue)} must open the door`);
+      assert.equal(response.headers.location,'https://apollo-node-1.hostless.app/');
+      const header=Array.isArray(response.headers['set-cookie'])?response.headers['set-cookie'][0]:response.headers['set-cookie'];
+      assert.match(header,/HttpOnly/);
+      const token=decodeURIComponent(header.split(';')[0].slice('spmt_token='.length));
+      assert.equal(ctx.spmt.auth.authenticateAccessToken(token)?.actorId,ctx.owner.userId);
+    }
+    const foreign=await postDoorRaw(ctx.serviceOrigin,{name:'Admin',password:'admin'},'https://evil.example');
+    assert.equal(foreign.status,403);
+    assert.equal(foreign.headers['set-cookie'],undefined);
+  }finally{ await shutdown(ctx); }
+});
+
+// Production's actual front door is the INTEGRATED host (start-node.mjs
+// launches integrated-server.js, not the plain web host): its cross-origin
+// guard refused the audit's door post outright (cross_origin_request,
+// 2026-12-28 ~22:18 CST) because the entrance exception named only the
+// browser sign-in, and its generic API proxy rewrites Origin to the
+// loopback service origin, which the authority's allowlist refuses. This
+// test walks the door through that host exactly as the audit did.
+test('dev door opens through the integrated ingress from the entrance origins and an opaque origin',{timeout:90000},async()=>{
+  const ctx=await boot();
+  const ingress=createIntegratedSpaceMountainWebHost({spmtOrigin:ctx.serviceOrigin,host:'127.0.0.1',port:0});
+  await ingress.listen();
+  const ingressOrigin=`http://127.0.0.1:${ingress.server.address().port}`;
+  try{
+    for(const originValue of ['https://spacemountain.live','https://spmt.live','https://apollo-node-1.hostless.app','null']){
+      const response=await postDoorRaw(ingressOrigin,{name:'Admin',password:'admin'},originValue);
+      assert.equal(response.status,303,`origin ${originValue} must open the door through the integrated ingress`);
+      const header=Array.isArray(response.headers['set-cookie'])?response.headers['set-cookie'][0]:response.headers['set-cookie'];
+      assert.match(header,/HttpOnly/);
+      const cookie=header.split(';')[0];
+      const token=decodeURIComponent(cookie.slice('spmt_token='.length));
+      assert.equal(ctx.spmt.auth.authenticateAccessToken(token)?.actorId,ctx.owner.userId);
+      const session=await fetch(ingressOrigin+'/v1/session',{headers:{cookie}});
+      assert.equal(session.status,200);
+      assert.equal((await session.json()).actorId,ctx.owner.userId);
+    }
+    const foreign=await postDoorRaw(ingressOrigin,{name:'Admin',password:'admin'},'https://evil.example');
+    assert.equal(foreign.status,403);
+    assert.match(foreign.body,/cross_origin_request/);
+    assert.equal(foreign.headers['set-cookie'],undefined);
+  }finally{
+    try{ingress.server.closeAllConnections?.();}catch{}
+    await Promise.race([ingress.close(),new Promise((resolve)=>setTimeout(resolve,5000))]);
+    await shutdown(ctx);
+  }
 });
 
 test('dev door resolves the pre-existing owner profile and creates nothing',{timeout:90000},async()=>{

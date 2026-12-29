@@ -27,6 +27,20 @@ test("the entrance origin may post only the browser sign-in through Apollo ingre
       }
       return;
     }
+    if (url.pathname === "/v1/auth/dev-door") {
+      // Mirrors the real authority's door allowance: the listed entrance
+      // origins, an absent Origin, or the opaque "null" origin an in-app
+      // browser can send — a named foreign origin is refused.
+      const origin = req.headers.origin;
+      if (origin === undefined || origin === "null" || ["https://spacemountain.live", "http://spacemountain.live", "https://www.spacemountain.live", "http://www.spacemountain.live", "https://spmt.live", "http://spmt.live", "https://www.spmt.live", "http://www.spmt.live", "https://apollo-node-1.hostless.app"].includes(origin)) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end('{"stub":"spmt-service"}');
+      } else {
+        res.writeHead(403, { "content-type": "application/json" });
+        res.end('{"error":"invalid_origin"}');
+      }
+      return;
+    }
     res.writeHead(200, { "content-type": "application/json" });
     res.end('{"stub":"spmt-service"}');
   });
@@ -53,6 +67,19 @@ test("the entrance origin may post only the browser sign-in through Apollo ingre
     const native = await post("/v1/auth/session/bridge-login", base);
     assert.equal(native.status, 200, "same-origin API posts still proxy to the SPMT service");
     assert.match(await native.text(), /spmt-service/);
+    // The development entrance rides the same entrance lane, scoped to its
+    // own route: the listed origins reach the service with Origin intact,
+    // and the opaque "null" origin an in-app browser can send is admitted
+    // for the door only — the browser sign-in and every other route keep
+    // refusing it at the guard.
+    for (const origin of ["https://spacemountain.live", "https://spmt.live", "https://apollo-node-1.hostless.app", "null"]) {
+      const response = await post("/v1/auth/dev-door", origin);
+      assert.equal(response.status, 200, `${origin} dev-door post must reach the SPMT service with its origin intact`);
+      assert.match(await response.text(), /spmt-service/);
+    }
+    assert.equal((await post("/v1/auth/dev-door", "https://evil.example")).status, 403, "a named foreign origin must stay rejected for the dev door");
+    assert.equal((await post("/v1/auth/browser-login", "null")).status, 403, "the opaque origin stays rejected for the browser sign-in");
+    assert.equal((await post("/v1/auth/token", "null")).status, 403, "the opaque origin stays rejected for other routes");
   } finally {
     await ingress?.close();
     spmt.closeAllConnections();
