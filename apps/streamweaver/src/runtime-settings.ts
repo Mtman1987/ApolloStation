@@ -20,7 +20,7 @@ export interface StreamWeaverTwitchSelectionDurable {
 /** Public creator links only; provider identities and credentials stay in Account. */
 export class StreamWeaverRuntimeSettingsStore {
   private readonly db: DatabaseSync;
-  private readonly durableSelection?: StreamWeaverTwitchSelectionDurable;
+  private readonly durableSelection: StreamWeaverTwitchSelectionDurable | undefined;
   private selectionRestoreStarted = false;
   constructor(path: string, durableSelection?: StreamWeaverTwitchSelectionDurable) {
     this.durableSelection = durableSelection;
