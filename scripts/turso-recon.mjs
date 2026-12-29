@@ -170,6 +170,19 @@ async function reconTarget(label, url, token) {
     target.sessions[key] = entry;
   }
 
+  // ---- Provider credential metadata (Slice 21 grant check) ----
+  // Metadata ONLY: the sealed_credentials column is never selected, and the
+  // body projection is read only through json_extract of its non-secret
+  // fields (role, username, scope names, capability names, timestamps).
+  // Scopes and capabilities are returned one row per item so the script's
+  // string summarizer cannot truncate or shape-reduce the lists.
+  if (has("spmt_provider_credentials")) {
+    await run("provider_credentials:rows", "SELECT tenant_id, provider, provider_user_id, state, revision, expires_at, updated_at, json_extract(body, '$.metadata.roleId') AS role_id, json_extract(body, '$.metadata.username') AS username, json_extract(body, '$.updatedAt') AS body_updated_at FROM spmt_provider_credentials ORDER BY tenant_id, provider, provider_user_id", 50);
+    await run("provider_credentials:scopes", "SELECT tenant_id, provider_user_id, json_extract(body, '$.metadata.roleId') AS role_id, je.value AS item FROM spmt_provider_credentials AS c, json_each(c.body, '$.scopes') AS je ORDER BY tenant_id, provider_user_id, je.key", 400);
+    await run("provider_credentials:capabilities", "SELECT tenant_id, provider_user_id, json_extract(body, '$.metadata.roleId') AS role_id, je.value AS item FROM spmt_provider_credentials AS c, json_each(c.body, '$.allowedCapabilities') AS je ORDER BY tenant_id, provider_user_id, je.key", 400);
+    await run("provider_credentials:broadcaster_count", "SELECT COUNT(*) AS n FROM spmt_provider_credentials WHERE tenant_id = 'spacemountainlive' AND provider = 'twitch' AND json_extract(body, '$.metadata.roleId') = 'broadcaster'");
+  }
+
   // ---- Step-1 battery: seed-era XP / workspace promotion groundwork ----
   // Settles the 653-vs-12,419 users question (hydrate-identical row count
   // vs COUNT(*)), identifies the tenants that exist, and measures how the
@@ -276,3 +289,4 @@ writeFileSync("turso-recon-report.json", JSON.stringify(report, null, 2));
 const digest = digestMarkdown(report);
 writeFileSync("turso-recon-digest.md", digest);
 if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, digest);
+
