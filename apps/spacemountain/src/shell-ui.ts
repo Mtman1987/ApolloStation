@@ -1,7 +1,7 @@
 import { createAppFrameHost, measureShellLayout } from "@spmt/embed";
 import type { EmbedBridgeMessageV1, RuntimeStateV1, ThemeTokensV1 } from "@spmt/contracts";
 import { installProductBackdrop, resolveProductBackdrop, resolveProductTheme } from "@spmt/ui";
-import { SpaceMountainShellUi as BaseShellUi, type SpaceMountainUiOptions } from "./shell-ui-base.js";
+import { SpaceMountainShellUi as BaseShellUi, themedAppIconUrl, type SpaceMountainUiOptions } from "./shell-ui-base.js";
 import { buildAppFrameTarget, type SpaceMountainAppCardV1, type SpaceMountainShellSnapshotV1 } from "./index.js";
 import { OverlayBayParityController } from "./overlay-bay-ui.js";
 export type { SpaceMountainUiOptions, SpaceMountainViewV1 } from "./shell-ui-base.js";
@@ -51,7 +51,7 @@ const APPFRAME_PRESENTATION_CSS = `
 .spmt-space-root[data-spmt-view="app"] .spmt-space-main{position:fixed!important;right:14px!important;bottom:14px!important;left:14px!important;width:auto!important;max-width:none!important;height:auto!important;min-height:0!important;margin:0!important;padding:0!important;overflow:hidden!important}
 .spmt-space-root[data-spmt-view="app"] .spmt-embedded-app-shell{width:100%!important;height:100%!important;min-height:0!important;overflow:hidden!important}
 .spmt-rocket-dock{z-index:860!important}.spmt-workspace-tray{z-index:870!important}.spmt-shell-header-stack{z-index:880!important}
-.spmt-dock-owned header{position:sticky;top:0;z-index:2;display:grid;grid-template-columns:26px minmax(0,1fr);align-items:center;gap:7px;padding:5px 5px 7px;background:linear-gradient(180deg,rgba(8,9,14,.96),rgba(8,9,14,.72));font-size:8px}.spmt-dock-owned header img{width:26px;height:26px;object-fit:contain}.spmt-dock-owned header strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.spmt-surface-glyph{width:27px;height:27px;display:grid;place-items:center;flex:0 0 auto;border:1px solid color-mix(in srgb,var(--accent2) 25%,transparent);border-radius:var(--spmt-radius-sm);color:var(--accent2);font-size:13px;font-weight:900}.spmt-dock-owned button[aria-current="page"]{color:#fff;border-color:color-mix(in srgb,var(--accent) 34%,transparent);background:color-mix(in srgb,var(--accent) 14%,transparent);box-shadow:inset 3px 0 0 var(--accent)}
+.spmt-dock-owned header{position:sticky;top:0;z-index:2;display:grid;grid-template-columns:26px minmax(0,1fr);align-items:center;gap:7px;padding:5px 5px 7px;background:linear-gradient(180deg,rgba(8,9,14,.96),rgba(8,9,14,.72));font-size:10.5px}.spmt-dock-owned header img{width:26px;height:26px;object-fit:contain}.spmt-dock-owned header strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.spmt-surface-glyph{width:27px;height:27px;display:grid;place-items:center;flex:0 0 auto;border:1px solid color-mix(in srgb,var(--accent2) 25%,transparent);border-radius:var(--spmt-radius-sm);color:var(--accent2);font-size:13px;font-weight:900}.spmt-dock-owned button[aria-current="page"]{color:#fff;border-color:color-mix(in srgb,var(--accent) 34%,transparent);background:color-mix(in srgb,var(--accent) 14%,transparent);box-shadow:inset 3px 0 0 var(--accent)}
 .spmt-space-root *{scrollbar-width:thin;scrollbar-color:transparent transparent}.spmt-space-root *:hover{scrollbar-color:color-mix(in srgb,var(--accent) 62%,transparent) transparent}.spmt-space-root *::-webkit-scrollbar{width:4px;height:4px}.spmt-space-root *::-webkit-scrollbar-track{background:transparent}.spmt-space-root *::-webkit-scrollbar-thumb{border-radius:var(--spmt-radius-pill);background:transparent}.spmt-space-root *:hover::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--accent) 62%,transparent)}
 .spmt-dock-group{display:flex;flex-direction:column;gap:2px}.spmt-dock-group>summary{cursor:pointer;list-style:none;padding:9px 8px 4px;font-size:11px;font-weight:900;letter-spacing:.1em;text-transform:uppercase;color:var(--accent2);min-height:32px}.spmt-dock-group>summary::-webkit-details-marker{display:none}.spmt-dock-group>summary::after{content:"▸";float:right;opacity:.7}.spmt-dock-group[open]>summary::after{content:"▾"}
 .spmt-space-root[data-spmt-grouped-dock="true"] .spmt-rocket-dock nav button{min-height:44px!important;flex-direction:row!important;justify-content:flex-start!important;gap:9px!important;padding:7px 9px!important}
@@ -60,16 +60,20 @@ const APPFRAME_PRESENTATION_CSS = `
 @media(max-width:900px){
  .spmt-shell-header-stack{right:10px!important}
  .spmt-cosmic-header{height:72px!important;min-height:72px!important;max-height:72px!important;gap:6px!important;padding:6px 8px!important}
- .spmt-brand-cluster{gap:5px!important}.spmt-brand{gap:4px!important}.spmt-brand img{width:38px!important;height:38px!important}.spmt-brand strong{display:block!important;font-size:8px!important;letter-spacing:.05em!important}.spmt-header-clocks{display:flex!important;gap:5px!important;font-size:7px!important}.spmt-header-clocks small{font-size:6px!important}
+ .spmt-brand-cluster{gap:5px!important}.spmt-brand{gap:4px!important}.spmt-brand img{width:54px!important;height:38px!important}.spmt-brand strong{display:none!important}.spmt-header-clocks{display:none!important}.spmt-header-actions{overflow-x:visible!important}.spmt-header-action-icon{width:24px!important;height:24px!important}.spmt-header-actions .spmt-core-nav-icon{width:26px!important;height:26px!important}
  .spmt-header-actions{gap:3px!important}.spmt-header-actions button{min-height:34px!important;padding:5px 6px!important}.spmt-account-copy{display:none!important}
  .spmt-rocket-dock{left:10px!important;right:auto!important;box-sizing:border-box!important;display:flex!important;flex-direction:column!important;align-items:stretch!important;padding:0!important;overflow:hidden!important}
  .spmt-dock-orbit{display:grid!important;aspect-ratio:1!important;margin:0 auto 3px!important}
  .spmt-rocket-dock nav{width:100%!important;min-height:0!important;display:flex!important;flex:1!important;flex-direction:column!important;justify-content:flex-start!important;overflow:hidden!important}
  .spmt-dock-core,.spmt-dock-account,.spmt-dock-apps{min-width:0!important;display:flex!important;flex-direction:column!important}.spmt-dock-apps{overflow-y:auto!important;overflow-x:hidden!important}
- .spmt-rocket-dock nav button{min-height:43px!important;flex:0 0 auto!important;flex-direction:column!important;justify-content:center!important;gap:2px!important;padding:4px!important}.spmt-rocket-dock nav label{display:none!important}.spmt-space-root[data-spmt-grouped-dock="true"] .spmt-rocket-dock nav label{display:block!important;font-size:10px!important}.spmt-space-root[data-spmt-grouped-dock="true"] .spmt-dock-group>summary{font-size:9px;padding:7px 4px 2px}.spmt-dock-owned header{grid-template-columns:1fr;justify-items:center}.spmt-dock-owned header strong{display:none}
+ .spmt-rocket-dock nav button{min-height:52px!important;flex:0 0 auto!important;flex-direction:column!important;justify-content:center!important;gap:2px!important;padding:4px!important}.spmt-rocket-dock nav label{display:block!important;font-size:10.5px!important}.spmt-space-root[data-spmt-grouped-dock="true"] .spmt-rocket-dock nav label{display:block!important;font-size:10.5px!important}.spmt-space-root[data-spmt-grouped-dock="true"] .spmt-dock-group>summary{font-size:10.5px;padding:7px 4px 2px}.spmt-dock-owned header{grid-template-columns:1fr;justify-items:center}
  .spmt-space-root[data-spmt-dock="collapsed"] .spmt-rocket-dock{left:10px!important;right:auto!important;bottom:auto!important;padding:0!important;border-radius:var(--spmt-radius-circle)!important;overflow:hidden!important}.spmt-space-root[data-spmt-dock="collapsed"] .spmt-dock-orbit{display:grid!important;margin:0!important;border-radius:var(--spmt-radius-circle)!important}
  .spmt-space-root .spmt-space-main,.spmt-space-root[data-spmt-view="app"] .spmt-space-main{right:9px!important;bottom:9px!important;left:9px!important}
  .spmt-workspace-tray{left:10px!important;right:10px!important;bottom:max(10px,env(safe-area-inset-bottom))!important}.spmt-workspace-frames{height:min(68dvh,640px)!important}.spmt-workspace-tray.maximized .spmt-workspace-frames{left:10px!important;right:10px!important;bottom:84px!important}
+}
+@media(max-width:560px){
+ .spmt-brand img{width:46px!important;height:32px!important}
+ .spmt-header-actions{gap:2px!important}.spmt-header-actions button{padding:4px 5px!important}.spmt-header-action-icon{width:20px!important;height:20px!important}.spmt-header-actions .spmt-core-nav-icon{width:24px!important;height:24px!important}
 }
 `;
 
@@ -356,7 +360,7 @@ export class SpaceMountainShellUi {
     if (owner.dataset.spmtSurfaceSignature !== signature) {
       owner.dataset.spmtSurfaceSignature = signature;
       const theme = bridgeTheme(this.snapshot.workspace);
-      const iconUrl = app.iconUrl || `/assets/product/app-icons/${theme.themeId ?? "solar-flare"}/${encodeURIComponent(appId)}.png`;
+      const iconUrl = themedAppIconUrl(theme.themeId ?? "solar-flare", appId) ?? app.iconUrl ?? `/assets/product/app-icons/${theme.themeId ?? "solar-flare"}/${encodeURIComponent(appId)}.png`;
       const pageButton = (page: AppSurfacePageV1) => `<button type="button" data-spmt-surface-page="${escapeHtml(page.id)}" aria-label="${escapeHtml(page.description ? `${page.label} — ${page.description}` : page.label)}" title="${escapeHtml(page.description ? `${page.label} — ${page.description}` : page.label)}"><span class="spmt-surface-glyph" aria-hidden="true">${escapeHtml(page.glyph ?? (page.home ? "⌂" : "◇"))}</span><label>${escapeHtml(page.label)}</label></button>`;
       // Group by name in first-appearance order; only the active page's
       // group starts open. Ungrouped manifests render exactly as before.

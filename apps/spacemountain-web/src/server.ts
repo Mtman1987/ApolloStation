@@ -90,6 +90,12 @@ const ASSETS = new Map<string, { file: string; type: string }>([
     `/assets/product/app-icons/${theme}/${appId}.png`,
     { file: resolve(REPOSITORY_ROOT, `apps/spacemountain-web/assets/app-icons/${theme}/${appId}.png`), type: "image/png" },
   ] as const)),
+  // D1 (front-end copy Stage 2): MT's own legacy app artwork, restored from
+  // spacemountain-live public/assets/app-*.png, served theme-independently.
+  ...(["streamweaver", "hearmeout", "discord-stream-hub"] as const).map((appId) => [
+    `/assets/product/app-art/${appId}.png`,
+    { file: resolve(REPOSITORY_ROOT, `apps/spacemountain-web/assets/app-art/${appId}.png`), type: "image/png" },
+  ] as const),
 ]);
 
 export interface SpaceMountainWebHostOptions {

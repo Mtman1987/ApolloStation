@@ -40,23 +40,34 @@ test("XP renders exactly once, inside the dock account block (B9)", () => {
   assert.doesNotMatch(header, /XP/);
 });
 
-test("one logo site: the header brand; nav icons and the home hero carry no logo image (B6)", () => {
-  assert.equal(base.split('data-theme-logo="spmt"').length - 1, 1);
-  assert.match(header, /data-theme-logo="spmt"/);
+test("one logo site: the header brand carries MT's own artwork; the home hero carries his main artwork (B6, D5)", () => {
+  // Superseded in Slice 20 under MT's 2026-12-27 front-end copy ruling: the
+  // header brand is his original space-logo-header.png (not a per-theme
+  // generated variant, and never theme-swapped), and the home hero carries
+  // his space-logo-main.png. The themed "spmt" logo kind no longer renders
+  // anywhere in the shell base.
+  assert.equal(base.split('data-theme-logo="spmt"').length - 1, 0);
+  assert.match(header, /<img src="\/assets\/product\/space-logo-header\.png" alt="">/);
+  const home = base.slice(base.indexOf("  private home() {"), base.indexOf("  private shipyard()"));
+  assert.match(home, /<img class="spmt-hero-logo-large" src="\/assets\/product\/space-logo-main\.png" alt="">/);
   assert.doesNotMatch(base, /data-theme-logo="hero-secondary"/);
   const coreNavIcon = base.slice(base.indexOf("function coreNavIcon"), base.indexOf("function themedHeaderIcon"));
   assert.doesNotMatch(coreNavIcon, /data-theme-logo/);
 });
 
-test("gate and auth logos ride the same themed logo road as the header (B7)", () => {
+test("gate and auth logos keep the themed logo road; the shell syncs them to the active theme (B7, disposition in Slice 20)", () => {
   assert.match(page, /class="auth-product-logo" data-theme-logo="spmt"/);
   assert.match(page, /class="gate-logo" data-theme-logo="spmt"/);
   // The shell render syncs every themed logo in the document to the active theme.
   assert.match(base, /document\.querySelectorAll<HTMLImageElement>\("img\[data-theme-logo\]"\)/);
 });
 
-test("display type follows the donor pairing: Space Grotesk stack for brand and page titles (B7)", () => {
-  assert.match(base, /\.spmt-brand strong\{font-family:"Space Grotesk",Inter/);
+test("wordmark type follows the legacy spec: system sans, black weight, tracked, gradient .LIVE (D16); page titles keep Space Grotesk", () => {
+  // Superseded in Slice 20: DIVERGENCES D16 — the legacy wordmark is the
+  // system sans at weight 900 with 0.16em tracking and ".LIVE" as a
+  // red-to-amber gradient span, not Space Grotesk in a flat accent.
+  assert.match(base, /\.spmt-brand strong\{font-family:Inter,ui-sans-serif,system-ui,sans-serif;font-size:14px;letter-spacing:\.16em;text-transform:uppercase\}/);
+  assert.match(base, /\.spmt-brand em\{font-style:normal;background:linear-gradient\(90deg,#ef4444,#f59e0b\);-webkit-background-clip:text;background-clip:text;color:transparent\}/);
   assert.match(base, /\.spmt-page-title h1\{font-family:"Space Grotesk",Inter/);
 });
 
