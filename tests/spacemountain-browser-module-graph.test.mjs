@@ -12,6 +12,14 @@ function browserModuleMetadata(html, base) {
   return { imports, entries };
 }
 
+// Module URLs carry a deploy content stamp as a path segment
+// (/assets/<group>/<stamp>/<file>) so a new deploy is never served from a
+// browser's cache of the previous deploy's modules. Membership assertions
+// below compare the canonical (stamp-free) form.
+function canonicalModuleUrl(url) {
+  return url.replace(/(\/assets\/[^/]+)\/[a-f0-9]{8,32}\//, "$1/");
+}
+
 function importedSpecifiers(source) {
   return [...source.matchAll(/(?:import\s+(?:[^"']*?\s+from\s+)?|export\s+(?:\*|\{[^}]*\})\s+from\s+)["']([^"']+)["']/g)]
     .map((match) => match[1]);
@@ -40,7 +48,7 @@ async function assertBrowserModuleGraph(base, pagePath) {
     }
   }
 
-  return visited;
+  return new Set([...visited].map(canonicalModuleUrl));
 }
 
 test("SpaceMountain serves the complete browser module graph before boot", async () => {
@@ -55,6 +63,10 @@ test("SpaceMountain serves the complete browser module graph before boot", async
     const address = web.server.address();
     assert.ok(address && typeof address !== "string");
     const base = `http://127.0.0.1:${address.port}`;
+
+    const shellPage = await (await fetch(`${base}/`)).text();
+    assert.match(shellPage, /\/assets\/web\/[a-f0-9]{16}\/client\.js/, "shell module URLs must carry the deploy content stamp");
+    assert.match(shellPage, /\/assets\/spacemountain\/[a-f0-9]{16}\/shell-ui\.js/, "shell import map must carry the deploy content stamp");
 
     const shellGraph = await assertBrowserModuleGraph(base, "/");
     assert.ok(shellGraph.has(`${base}/assets/web/client.js`));

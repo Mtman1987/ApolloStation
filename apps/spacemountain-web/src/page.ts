@@ -1,4 +1,18 @@
-export function renderSpaceMountainPage(nonce: string, buildSha: string, candidateApp = false) {
+// Browser module URLs carry a content stamp (computed in server.ts from the
+// exact bytes being served): the pages that point at the modules are served
+// no-store, but the modules themselves come back cacheable for hours on the
+// live road, so an unstamped URL keeps a browser executing the previous
+// deploy's code until the cached entry expires. The stamp is a path segment,
+// so relative imports between modules resolve inside the stamped directory
+// and inherit the same freshness.
+export function stampedModuleAssetPath(path: string, stamp: string): string {
+  if (!stamp) return path;
+  const slash = path.lastIndexOf("/");
+  return `${path.slice(0, slash)}/${stamp}${path.slice(slash)}`;
+}
+
+export function renderSpaceMountainPage(nonce: string, buildSha: string, candidateApp = false, assetStamp = "") {
+  const asset = (path: string) => stampedModuleAssetPath(path, assetStamp);
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -10,7 +24,7 @@ export function renderSpaceMountainPage(nonce: string, buildSha: string, candida
   <meta name="description" content="SPMT ecosystem home, with its Shipyard app catalog, workspace, and connected community services.">
   <title>Home · SpaceMountain</title>
   <link rel="stylesheet" href="/assets/web/spmt-auth.css">
-  <script type="importmap" nonce="${nonce}">{"imports":{"@spmt/contracts":"/assets/contracts/index.js","@spmt/contracts/human-reference":"/assets/contracts/human-reference.js","@spmt/embed":"/assets/embed/index.js","@spmt/sdk":"/assets/sdk/index.js","@spmt/sdk/provider-identity":"/assets/sdk/provider-identity.js","@spmt/ui":"/assets/ui/index.js","@spmt/ui/community-calendar":"/assets/ui/community-calendar.js","@spmt/spacemountain":"/assets/spacemountain/index.js","@spmt/spacemountain/ui":"/assets/spacemountain/shell-ui.js"}}</script>
+  <script type="importmap" nonce="${nonce}">{"imports":{"@spmt/contracts":"${asset("/assets/contracts/index.js")}","@spmt/contracts/human-reference":"${asset("/assets/contracts/human-reference.js")}","@spmt/embed":"${asset("/assets/embed/index.js")}","@spmt/sdk":"${asset("/assets/sdk/index.js")}","@spmt/sdk/provider-identity":"${asset("/assets/sdk/provider-identity.js")}","@spmt/ui":"${asset("/assets/ui/index.js")}","@spmt/ui/community-calendar":"${asset("/assets/ui/community-calendar.js")}","@spmt/spacemountain":"${asset("/assets/spacemountain/index.js")}","@spmt/spacemountain/ui":"${asset("/assets/spacemountain/shell-ui.js")}"}}</script>
   <script nonce="${nonce}">
     // Install before the application module so even module parse/load failures are reported.
     (() => {
@@ -29,7 +43,7 @@ export function renderSpaceMountainPage(nonce: string, buildSha: string, candida
       send("document-bootstrap", { readyState: document.readyState });
     })();
   </script>
-  <script type="module" src="/assets/web/client.js" nonce="${nonce}"></script>
+  <script type="module" src="${asset("/assets/web/client.js")}" nonce="${nonce}"></script>
 </head>
 <body>
   <main id="auth-view" class="auth-view" data-mode="checking">
