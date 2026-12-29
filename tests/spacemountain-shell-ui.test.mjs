@@ -216,3 +216,17 @@ test("Personal SPMT account settings remain distinct from shared workspace setti
   assert.match(base, /Open SPMT Account/);
   assert.match(base, /Shared appearance, layout, motion, and workspace behavior live in one canonical profile/);
 });
+
+test("Account settings host the connections page in its ruled home (MT, 2026-12-29 16:03)", () => {
+  // The console lives beside the account-level provider OAuths, as a
+  // section of the account page with its own controller and CSS, and
+  // the Linked identities section points at it instead of into the apps.
+  assert.match(base, /from "\.\/connections-console\.js"/);
+  assert.match(base, /ConnectionsConsoleController/);
+  assert.match(base, /CONNECTIONS_CONSOLE_CSS/);
+  assert.match(base, /this\.syncConnectionsConsole\(root\)/);
+  assert.match(base, /<span>CONNECTIONS<\/span><h2>Connected accounts & channels<\/h2>/);
+  assert.match(base, /<div data-connections-console><\/div>/);
+  assert.match(base, /Bot connections for your apps are managed in Connections, just below\./);
+  assert.doesNotMatch(base, /configured separately inside StreamWeaver/);
+});
