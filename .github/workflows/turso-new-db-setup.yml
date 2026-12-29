@@ -57,7 +57,7 @@ jobs:
       # script prints names, org, group, location, and counts only —
       # never a value — so its output is safe to post by design.
       - name: Post the setup output to the diagnostics issue
-        if: ${{ !cancelled() }}
+        if: ${{ always() }}
         env:
           GH_TOKEN: ${{ secrets.SPMT_GITHUB_ADMIN_TOKEN }}
         run: |

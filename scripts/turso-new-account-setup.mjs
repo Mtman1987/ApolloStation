@@ -69,14 +69,24 @@ function required(name) {
 }
 
 async function platform(path, platformToken, init = {}) {
-  const response = await fetch(`${PLATFORM_API}${path}`, {
-    ...init,
-    headers: {
-      authorization: `Bearer ${platformToken}`,
-      "content-type": "application/json",
-      ...(init.headers ?? {}),
-    },
-  });
+  // Every platform call is bounded: run 52453699412 hung for eight
+  // minutes on one of these calls (bare fetch, no timeout) and had to
+  // be cancelled blind. A call that cannot answer in 30 seconds now
+  // fails with its own path named, in the run's posted output.
+  let response;
+  try {
+    response = await fetch(`${PLATFORM_API}${path}`, {
+      ...init,
+      signal: AbortSignal.timeout(30_000),
+      headers: {
+        authorization: `Bearer ${platformToken}`,
+        "content-type": "application/json",
+        ...(init.headers ?? {}),
+      },
+    });
+  } catch (error) {
+    throw new Error(`Turso Platform API ${init.method ?? "GET"} ${path} did not answer: ${error instanceof Error ? error.message : String(error)}`);
+  }
   const text = await response.text();
   if (!response.ok) {
     throw new Error(`Turso Platform API ${init.method ?? "GET"} ${path} failed: HTTP ${response.status}: ${text.slice(0, 300)}`);
@@ -85,7 +95,7 @@ async function platform(path, platformToken, init = {}) {
 }
 
 async function sealSecret(name, value) {
-  await execFileAsync("gh", ["secret", "set", name, "--repo", REPO], { input: value });
+  await execFileAsync("gh", ["secret", "set", name, "--repo", REPO], { input: value, timeout: 60_000 });
   console.log(`sealed: ${name}`);
 }
 
