@@ -93,7 +93,15 @@ export function createIntegratedSpaceMountainWebHost(options:IntegratedSpaceMoun
       // only retire the exact head item after its min-age) and DSH enforces
       // the same static-origin allowlist before answering CORS.
       const loungeAdvanceRequest=request.method==='POST'&&LOUNGE_CORS_PATHS.has(url.pathname)&&LOUNGE_STATIC_ORIGINS.includes(request.headers.origin??'');
-      if (!sameOrigin&&!activityRequest&&!entranceAuthRequest&&!loungeAdvanceRequest) return json(response, 403, { error: "cross_origin_request", message: "Open this action from the signed-in app." });
+      // The Man Cave's face is a Hostless static site on its own origin
+      // (MT ruling, 2026-12-28) and posts to the Cave back end under
+      // /cave cross-origin. The Cave server enforces its own entrance
+      // (the shared secret plus the identity token it issues) and sends
+      // CORS headers for exactly that origin, so let its posts through
+      // the guard — the same allowlist shape as the entrance lane above,
+      // scoped to the Cave's own paths and that one origin.
+      const caveSiteRequest=request.method==='POST'&&/^\/cave\/(enter|actions|session|leave)$/.test(url.pathname)&&request.headers.origin==='https://mt-man-cave.hostless.site';
+      if (!sameOrigin&&!activityRequest&&!entranceAuthRequest&&!loungeAdvanceRequest&&!caveSiteRequest) return json(response, 403, { error: "cross_origin_request", message: "Open this action from the signed-in app." });
     }
 
     if(url.pathname === "/bulletin" || url.pathname.startsWith("/bulletin/")) {
