@@ -1,0 +1,57 @@
+name: Twitch bot discovery probe (temporary diagnostic)
+
+# Summaries-only probe of the Chat Gateway discovery road: exchanges the
+# sealed chat-gateway worker credential at /v1/auth/service-token on
+# Node 1, then reads GET /v1/chat/twitch-bot-connections — the exact
+# endpoint Chat Gateway polls — and posts ONLY the HTTP statuses and,
+# per connection: tenantId, connectionId, channelId, providerAccountId,
+# desired. Access tokens and credential values never leave the runner;
+# no token, secret, or credential material is printed or posted.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      CRED_CHAT_GATEWAY: ${{ secrets.CHAT_GATEWAY_WORKER_CREDENTIAL }}
+    steps:
+      - name: Exchange and read Twitch bot discovery from live Node 1
+        run: |
+          set +e
+          ORIGIN="https://apollo-node-1.hostless.app"
+          OUT=/tmp/discovery-results.md
+          {
+            echo "## twitch bot discovery probe — $(date -u +%FT%TZ)"
+            body=$(jq -n --arg s "chat-gateway" --arg c "$CRED_CHAT_GATEWAY" '{serviceId: $s, credential: $c}')
+            code=$(curl -s -o /tmp/ex.json -w '%{http_code}' -X POST "$ORIGIN/v1/auth/service-token" -H 'content-type: application/json' -d "$body")
+            err=$(jq -r '.error // "none"' /tmp/ex.json 2>/dev/null)
+            echo "exchange status: $code (error: $err)"
+            token=$(jq -r '.accessToken // .token // empty' /tmp/ex.json 2>/dev/null)
+            if [ -n "$token" ]; then
+              dcode=$(curl -s -o /tmp/disc.json -w '%{http_code}' "$ORIGIN/v1/chat/twitch-bot-connections" -H "Authorization: Bearer $token")
+              echo "discovery status: $dcode"
+              echo "| tenantId | connectionId | channelId | providerAccountId | desired |"
+              echo "|---|---|---|---|---|"
+              jq -r '.connections[]? | "| \(.tenantId) | \(.connectionId) | \(.channelId) | \(.providerAccountId) | \(.desired) |"' /tmp/disc.json 2>/dev/null
+              cnt=$(jq -r '.connections | length' /tmp/disc.json 2>/dev/null)
+              echo "connections returned: ${cnt:-unparseable}"
+              dmsg=$(jq -r '.message // .error // "none"' /tmp/disc.json 2>/dev/null | head -c 200)
+              echo "discovery message: $dmsg"
+            else
+              echo "discovery skipped: no token issued"
+            fi
+          } > "$OUT"
+          cat "$OUT"
+      - name: Post results to the diagnostics inbox
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh issue comment 775 --repo "${{ github.repository }}" --body-file /tmp/discovery-results.md || true
