@@ -57,8 +57,8 @@ export function renderSpaceMountainPage(nonce: string, buildSha: string, candida
         <form id="login-form" autocomplete="off" hidden aria-hidden="true">
           <a class="secondary-button spmt-start" href="/v1/auth/spmt/start">Sign in with SPMT (automatic)</a>
           <label>SPMT session bridge JSON<textarea name="bridgeJson" rows="5" maxlength="30000" autocomplete="off" autocapitalize="off" spellcheck="false" required placeholder='{"token":"…","user":{…}}'></textarea></label>
-          <button type="button" id="open-spmt" class="secondary-button">Open SPMT bridge JSON (copy it)</button>
           <button type="submit">Sign in with SPMT</button>
+          <p id="spmt-auth-error" class="spmt-auth-help" role="alert" hidden></p>
           <p class="spmt-auth-help">Sent straight to Apollo over HTTPS to verify. Not saved in browser storage.</p>
         </form>
         <form id="apollo-login-form" autocomplete="on">

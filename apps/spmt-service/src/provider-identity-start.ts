@@ -9,7 +9,7 @@ const runtimeMode = process.env.SPMT_RUNTIME_MODE === "sandbox" ? "sandbox" : "p
 const checked = runtimeMode === "sandbox" ? validateSandboxServiceEnvironment(process.env) : undefined;
 const databasePath = checked?.databasePath ?? process.env.SPMT_DATABASE_PATH ?? process.env.DATABASE_PATH;
 if (!databasePath) throw new Error("DATABASE_PATH is required; SPMT will not fall back to a local production database");
-const publicBaseUrl = checked?.publicBaseUrl ?? process.env.SPMT_PUBLIC_URL ?? "https://spmt.live";
+const publicBaseUrl = checked?.publicBaseUrl ?? process.env.SPMT_PUBLIC_URL ?? "https://apollo-node-1.hostless.app";
 const webhookKeySource = process.env.SPMT_WEBHOOK_KEY;
 if (!webhookKeySource) throw new Error("SPMT_WEBHOOK_KEY is required");
 const webhookKey = Buffer.from(webhookKeySource, "base64url");

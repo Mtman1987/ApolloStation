@@ -13,7 +13,7 @@ export interface SpmtOutputGatewayOptionsV1{port:number;host?:string;publicBaseU
 
 export function createSpmtOutputGateway(service: SpmtOutputGatewayServiceV1, options: SpmtOutputGatewayOptionsV1) {
   const fetchImpl = options.fetchImpl ?? fetch;
-  const publicBaseUrl = new URL(options.publicBaseUrl ?? "https://spmt.live");
+  const publicBaseUrl = new URL(options.publicBaseUrl ?? "https://apollo-node-1.hostless.app");
   let innerPort = 0;
   const outer = createServer(async (request, response) => {
     try {
@@ -107,7 +107,7 @@ function requestOrigin(request:IncomingMessage|undefined,publicBaseUrl:URL|undef
     const proto=forwarded==="http"||forwarded==="https"?forwarded:(/^(?:127\.0\.0\.1|localhost)(?::\d+)?$/.test(host)?"http":"https");
     return `${proto}://${host}`;
   }
-  return (publicBaseUrl??new URL("https://spmt.live")).origin;
+  return (publicBaseUrl??new URL("https://apollo-node-1.hostless.app")).origin;
 }
 // Deterministic mirror of createBroadcastOverlayScene (apps/spacemountain/src/
 // overlay-scenes.ts): starfield + Lounge panel widgets in the broadcast slots
