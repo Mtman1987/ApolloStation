@@ -7,7 +7,35 @@ import type {AuthorityService} from '@spmt/authority-core';
 import type {ControlService} from '@spmt/control-core';
 import {storePinnedProviderAuthorization,theCountTwitchPolicy,type SqliteProviderCredentialAuthority,type ProviderCredentialV1} from '@spmt/provider-grants-core';
 
-const ROOT='/v1/identity/twitch-bots',SCOPES=['chat:read','chat:edit'];
+const ROOT='/v1/identity/twitch-bots';
+// The bot authorize's scope set is the API set, per MT's transport
+// ruling (main chat, 2026-12-29 05:53 CST: "No IRC — do Twitch API").
+// The bot speaks through Twitch's Send Chat Message endpoint, whose
+// documented requirement on the sender's own user token is
+// user:write:chat; user:bot is the documented companion scope for
+// the bot's identity in that endpoint's family, and user:read:chat
+// is the read half of the same documented chat family. The IRC pair
+// this replaces (chat:read / chat:edit) belonged to the retired IRC
+// transport. channel:bot is deliberately NOT here: it is a
+// broadcaster-side grant (the broadcaster authorizing the app to act
+// through a bot, for the app-token road) — this build sends on the
+// bot's own user token, where it does not apply.
+// The scopes the bot authorize carries, settled by reading MT's
+// donor code end to end (2026-12-29; his 05:58 CST direction: the
+// code is the spec). The donor's in-chat bot is a SPLIT: it
+// connects over IRC and speaks IRC in normal chat, and speaks
+// through Send Chat Message only when the channel is in a shared
+// session (with for_source_only: true). Both roads truly exist in
+// his code, so the authorize carries their union: chat:read +
+// chat:edit for the IRC road; user:write:chat for her user-token
+// API send; user:bot, named in the donor's own permission-failure
+// detector for the app-token road that speaks as her; and
+// user:read:chat, the read half of the API chat family.
+// channel:bot is deliberately NOT here: it is a broadcaster-side
+// grant (the broadcaster authorizing the app to act through a
+// bot), consumed by the app-token road — it is not a scope the bot
+// itself holds.
+const SCOPES=['chat:read','chat:edit','user:read:chat','user:write:chat','user:bot'];
 const SHARED_CALLBACK='/v1/onboarding/twitch/callback';
 const BROADCASTER_SCOPES:string[]=[...STREAMWEAVER_TWITCH_BROADCASTER_SCOPES];
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
@@ -77,14 +105,32 @@ export class TwitchBotApi {
  // runner dials Twitch itself with what this returns, exactly as the
  // donor's setupTwitchClient did. The Chat Gateway discovery road
  // above is untouched and keeps its own consumer.
- async desiredBotSessions():Promise<Array<{tenantId:string;channel:string;login:string;accessToken:string}>>{
-  if(!this.options.enabled||!this.options.credentials)return[];
-  const out:Array<{tenantId:string;channel:string;login:string;accessToken:string}>=[];
+ async desiredBotSessions():Promise<Array<{tenantId:string;channel:string;login:string;broadcasterId:string;senderId:string;clientId:string;accessToken:string}>>{
+  if(!this.options.enabled||!this.options.credentials||!this.options.client)return[];
+  const out:Array<{tenantId:string;channel:string;login:string;broadcasterId:string;senderId:string;clientId:string;accessToken:string}>=[];
   for(const r of this.db.prepare('SELECT * FROM twitch_bot_connections WHERE desired=1').all() as unknown as Connection[]){
    if(!this.allowed(r))continue;
-   try{const credential=await this.liveCredential(r);out.push({tenantId:r.tenant,channel:r.channel,login:r.login,accessToken:credential.accessToken});}catch{/* not connectable tonight; the fleet surface states the reason */}
+   try{const credential=await this.liveCredential(r);out.push({tenantId:r.tenant,channel:r.channel,login:r.login,broadcasterId:r.broadcaster,senderId:r.account,clientId:this.options.client.clientId,accessToken:credential.accessToken});}catch{/* not connectable tonight; the fleet surface states the reason */}
   }
   return out;
+ }
+ private appTokenCache?:{token:string;expiresAt:number};
+ // The donor's app access token (client credentials grant), cached
+ // with its expiry margin (streamweaver's getAppToken: expires_in
+ // minus 120 seconds). It is the shared-chat detection lookup
+ // candidate and the first send candidate on the source-only API
+ // road — the app speaking as the bot needs her user:bot grant on
+ // her own authorize, which the union scope set carries.
+ async appAccessToken():Promise<string|undefined>{
+  if(!this.options.client)return undefined;
+  if(this.appTokenCache&&Date.now()<this.appTokenCache.expiresAt)return this.appTokenCache.token;
+  try{
+   const r=await this.options.fetchImpl('https://id.twitch.tv/oauth2/token',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({grant_type:'client_credentials',client_id:this.options.client.clientId,client_secret:this.options.client.clientSecret}),redirect:'error',signal:AbortSignal.timeout(10000)});
+   const v=await r.json() as {access_token?:string;expires_in?:number};
+   if(!r.ok||!v.access_token)return undefined;
+   this.appTokenCache={token:v.access_token,expiresAt:Date.now()+Math.max(0,(Number(v.expires_in)||3600)-120)*1000};
+   return this.appTokenCache.token;
+  }catch{return undefined}
  }
  private async discovery(req:IncomingMessage,res:ServerResponse,token:string){
   if(req.method!=='GET')return json(res,405,{message:'Use GET'});const p=this.options.auth.authorize(token,'providers:grant');if(p.actorType!=='service'||p.actorId!=='chat-gateway')throw new AuthDeniedError('Only Chat Gateway may discover bot connections');
