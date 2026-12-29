@@ -41,7 +41,7 @@ function drawPage(control) {
 function rowsFor(control, fleetIn) {
   const js = streamWeaverBrowserJs();
   let rows;
-  vm.runInNewContext(integrationsSlice(js) + ';capture(twitchRowsHtml(fleetIn));', {
+  vm.runInNewContext(integrationsSlice(js) + ';capture(twitchRowsHtml(fleetIn) + twitchAddHtml(fleetIn));', {
     owner: () => true,
     control,
     setPage: () => {}, field: () => '', button: () => '',
@@ -134,7 +134,7 @@ test('Fleet state drives the rows: credential, bot connection, coverage badges, 
   assert.match(rows, /Re-authorize<\/a>/);
   // Broadcaster coverage: granted scopes are short of the StreamWeaver
   // broadcaster preset, so a red badge names the missing scope.
-  assert.match(rows, /data-twitch-coverage="missing">Missing: channel:read:subscriptions<\/span>/);
+  assert.match(rows, /data-twitch-coverage="missing">Connected — missing: channel:read:subscriptions<\/span>/);
   // Stream Bot connected from data: donor's connected line, the bot's
   // handle, and a green Connected badge — granted scopes cover the
   // program's current preset.
@@ -157,7 +157,7 @@ test('Fleet state drives the rows: credential, bot connection, coverage badges, 
   assert.doesNotMatch(rows, /community-bot/);
 });
 
-test('Broadcaster with full preset coverage keeps the plain connected presentation, no missing badge', () => {
+test('Broadcaster with full preset coverage carries the same green Connected badge as the bot rows, no missing badge', () => {
   const rows = rowsFor(OWNER_CONTROL, {
     configured: true, authorizationOrigin: 'https://spmt.example',
     broadcasters: [{ providerUserId: '111', login: 'captainlive', state: 'active', scopes: ['user:read:chat', 'channel:read:subscriptions', 'chat:read'] }],
@@ -165,7 +165,11 @@ test('Broadcaster with full preset coverage keeps the plain connected presentati
     connections: [],
   });
   assert.match(rows, /Re-authorize<\/a>/);
-  assert.doesNotMatch(rows, /Missing:/);
+  // One status language for every row: full coverage is the green
+  // Connected badge (previously the broadcaster row carried no badge
+  // at all while the bot rows did).
+  assert.match(rows, /data-twitch-coverage="ok">Connected<\/span>/);
+  assert.doesNotMatch(rows, /missing:/);
 });
 
 test('A connected row short of its preset shows a red missing badge and a Fix it start with the full preset union', () => {
@@ -323,4 +327,115 @@ test('The corner: one card per bot-needing program, red without a covering row a
   // StreamWeaver bot is short of its preset, so its card stays red.
   assert.match(green, /data-twitch-corner-state="ok">HearMeOut: bot connected<\/span>/);
   assert.match(green, /data-twitch-corner-state="missing">StreamWeaver: no bot connected<\/span>/);
+});
+
+test('The add box renders apart from the rows, so the fleet redraw cannot carry it away', () => {
+  const js = streamWeaverBrowserJs();
+  const render = (call, controlIn, fleetIn) => {
+    let out;
+    vm.runInNewContext(integrationsSlice(js) + ';capture(' + call + ');', {
+      owner: () => true,
+      control: controlIn,
+      setPage: () => {}, field: () => '', button: () => '',
+      esc: String, encodeURIComponent, api: async () => ({}), status: () => {},
+      fleetIn,
+      capture: (v) => { out = v; },
+    });
+    return out;
+  };
+  const fleet = {
+    configured: true, authorizationOrigin: 'https://spmt.example',
+    broadcasters: [{ providerUserId: '111', login: 'captainlive', state: 'active', scopes: ['user:read:chat', 'channel:read:subscriptions'] }],
+    programs: PROGRAMS, twitchScopes: TWITCH_SCOPES, connections: [],
+  };
+  // Rows alone carry no part of the add box: the 5-second fleet redraw
+  // rewrites this string, and the box must not be inside it.
+  const rowsOnly = render('twitchRowsHtml(fleetIn)', OWNER_CONTROL, fleet);
+  assert.doesNotMatch(rowsOnly, /data-twitch-add/);
+  // The box itself renders from the same fleet data, marked ready once
+  // populated; with a broadcaster linked, its connect-first note starts
+  // hidden (the sync toggles it as link state changes).
+  const add = render('twitchAddHtml(fleetIn)', OWNER_CONTROL, fleet);
+  assert.match(add, /<section data-twitch-add data-twitch-add-ready>/);
+  assert.match(add, /<option value="hearmeout-bot">HearMeOut<\/option>/);
+  assert.match(add, /<p data-twitch-add-note hidden>Connect the Broadcaster first\.<\/p>/);
+  // The pre-fleet skeleton: disabled select, no ready marker, note shown.
+  const skeleton = render('twitchAddHtml(null)', { tenantId: 'owner-workspace', providerLinks: [] }, null);
+  assert.match(skeleton, /<select data-twitch-program disabled>/);
+  assert.doesNotMatch(skeleton, /data-twitch-add-ready/);
+  assert.match(skeleton, /<p data-twitch-add-note>Connect the Broadcaster first\.<\/p>/);
+});
+
+test('A populated add box survives fleet refreshes: only its note and authorize state follow the fleet', () => {
+  const js = streamWeaverBrowserJs();
+  const refreshStart = js.indexOf('function refreshTwitchConsole(');
+  const refreshEnd = js.indexOf('function twitchCornerHtml(', refreshStart);
+  assert.ok(refreshStart >= 0 && refreshEnd > refreshStart);
+  const syncStart = js.indexOf('function syncTwitchAddBox(');
+  const syncEnd = js.indexOf('async function twitchBotFleet()', syncStart);
+  assert.ok(syncStart >= 0 && syncEnd > syncStart);
+  const source = integrationsSlice(js) + js.slice(refreshStart, refreshEnd) + js.slice(syncStart, syncEnd);
+  const note = { hidden: false };
+  const btn = { disabled: true };
+  const readyBox = {
+    hasAttribute: (name) => name === 'data-twitch-add-ready',
+    querySelector: (sel) => sel === '[data-twitch-add-note]' ? note : sel === '[data-twitch-console-authorize]' ? btn : null,
+    querySelectorAll: () => [{ checked: true }],
+  };
+  const probe = { assignments: 0 };
+  let populated = false;
+  let slotHtml = '';
+  const slot = { querySelector: (sel) => (sel === '[data-twitch-add]' && populated ? readyBox : null) };
+  Object.defineProperty(slot, 'innerHTML', {
+    get: () => slotHtml,
+    set: (v) => { probe.assignments += 1; slotHtml = v; populated = v.includes('data-twitch-add-ready'); },
+  });
+  const control = {
+    tenantId: 'owner-workspace',
+    providerLinks: [{ provider: 'twitch', providerUserId: '111', displayName: 'CaptainLive', revokedAt: null }],
+  };
+  const stage = {};
+  vm.runInNewContext(source + `;(() => {
+    syncTwitchAddBox({ programs: [], twitchScopes: [] });
+    stage.afterPopulate = { assignments: probe.assignments, noteHidden: note.hidden, btnDisabled: btn.disabled };
+    syncTwitchAddBox({ programs: [], twitchScopes: [], configured: false });
+    stage.afterSecond = { assignments: probe.assignments, noteHidden: note.hidden, btnDisabled: btn.disabled };
+    control.providerLinks = [];
+    syncTwitchAddBox({ programs: [], twitchScopes: [] });
+    stage.afterUnlink = { assignments: probe.assignments, noteHidden: note.hidden };
+  })();`, {
+    owner: () => true,
+    control,
+    slots: () => ({ querySelector: (sel) => (sel === '[data-twitch-add-slot]' ? slot : null) }),
+    slot, note, btn, probe, stage,
+    botBroadcasterId: '111',
+    setPage: () => {}, field: () => '', button: () => '',
+    esc: String, encodeURIComponent, api: async () => ({}), status: () => {},
+  });
+  // First sync populates the box from the fleet; the note follows the
+  // linked broadcaster (hidden) and Authorize enables with a scope
+  // checked and a broadcaster resolved.
+  assert.deepEqual(stage.afterPopulate, { assignments: 1, noteHidden: true, btnDisabled: false });
+  assert.match(slotHtml, /data-twitch-add-ready/);
+  // A later refresh — even with a changed fleet payload — must not
+  // rebuild the box: the owner's program pick, open scopes panel and
+  // checked scopes live only in that DOM.
+  assert.deepEqual(stage.afterSecond, { assignments: 1, noteHidden: true, btnDisabled: false });
+  // When the broadcaster link goes away, only the note follows.
+  assert.deepEqual(stage.afterUnlink, { assignments: 1, noteHidden: false });
+});
+
+test('The fleet refresh redraws rows only when the payload changed, and never writes the add box', () => {
+  const js = streamWeaverBrowserJs();
+  const start = js.indexOf('async function twitchBotFleet()');
+  const end = js.indexOf('async function youtubeConnections()', start);
+  assert.ok(start >= 0 && end > start);
+  const body = js.slice(start, end);
+  // The redraw is guarded on the serialized fleet: an unchanged poll
+  // leaves the rows, the corner and the scroll position untouched.
+  assert.match(body, /JSON\.stringify\(value\)/);
+  assert.match(body, /fleetRenderKey/);
+  // The add box is serviced by its own preserving sync, not by the redraw.
+  assert.match(body, /syncTwitchAddBox\(value\)/);
+  assert.doesNotMatch(body, /data-twitch-add/);
 });
