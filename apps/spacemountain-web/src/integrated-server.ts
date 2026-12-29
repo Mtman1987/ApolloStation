@@ -87,6 +87,17 @@ export function createIntegratedSpaceMountainWebHost(options:IntegratedSpaceMoun
       // HTTP entrance variants stay allowed so a lapsed Pages certificate
       // cannot lock sign-in out; the form itself still posts to HTTPS Node 1.
       const entranceAuthRequest=request.method==='POST'&&url.pathname==='/v1/auth/browser-login'&&['https://spacemountain.live','http://spacemountain.live','https://www.spacemountain.live','http://www.spacemountain.live','https://spmt.live','http://spmt.live','https://www.spmt.live','http://www.spmt.live','https://apollo-node-1.hostless.app'].includes(request.headers.origin??'');
+      // The development entrance (MT's order, main chat 2026-12-28 ~21:11 CST)
+      // is a second form on those same entrance pages and on the shell's own
+      // gate, posting to its own route. It gets the same entrance lane as the
+      // browser sign-in above, scoped to its route only. The door's actual
+      // check is the server-side name-and-password pair on the authority, so
+      // this lane also admits the opaque/absent Origin an in-app browser can
+      // send for a form post ("null"), for this route only — every other
+      // route keeps the guard exactly as it was. (Walked failure this fixes:
+      // the audit's door post from the entrance was refused by this guard
+      // with cross_origin_request, 2026-12-28 ~22:18 CST.)
+      const devDoorRequest=request.method==='POST'&&url.pathname==='/v1/auth/dev-door'&&(['https://spacemountain.live','http://spacemountain.live','https://www.spacemountain.live','http://www.spacemountain.live','https://spmt.live','http://spmt.live','https://www.spmt.live','http://www.spmt.live','https://apollo-node-1.hostless.app'].includes(request.headers.origin??'')||request.headers.origin===undefined||request.headers.origin==='null');
       // The static Lounge scene shell (spacemountain.live/lounge-scene/) is
       // decoupled from Node deploys; its panels report music/Stella advance
       // cross-origin. Those two lanes are unauthenticated by design (they can
@@ -101,7 +112,7 @@ export function createIntegratedSpaceMountainWebHost(options:IntegratedSpaceMoun
       // the guard — the same allowlist shape as the entrance lane above,
       // scoped to the Cave's own paths and that one origin.
       const caveSiteRequest=request.method==='POST'&&/^\/cave\/(enter|actions|session|leave)$/.test(url.pathname)&&request.headers.origin==='https://mt-man-cave.hostless.site';
-      if (!sameOrigin&&!activityRequest&&!entranceAuthRequest&&!loungeAdvanceRequest&&!caveSiteRequest) return json(response, 403, { error: "cross_origin_request", message: "Open this action from the signed-in app." });
+      if (!sameOrigin&&!activityRequest&&!entranceAuthRequest&&!devDoorRequest&&!loungeAdvanceRequest&&!caveSiteRequest) return json(response, 403, { error: "cross_origin_request", message: "Open this action from the signed-in app." });
     }
 
     if(url.pathname === "/bulletin" || url.pathname.startsWith("/bulletin/")) {
@@ -144,10 +155,14 @@ export function createIntegratedSpaceMountainWebHost(options:IntegratedSpaceMoun
     if(NEBULA_RUNTIME.test(url.pathname)&&options.nebulaArcadeOrigin)return proxyDirect(request,response,options.nebulaArcadeOrigin,url.pathname+url.search,true);
     // Node 2 reaches the private SPMT authority through Node 1 public ingress.
     // Forward the complete versioned API, not just overlay endpoints.
-    // The entrance sign-in is the one SPMT API call whose Origin must reach
-    // the service unrewritten: the service allowlists the public entrance
-    // origin itself before it issues the browser session cookie.
-    if(request.method==="POST"&&url.pathname==="/v1/auth/browser-login")return proxyDirect(request,response,options.spmtOrigin,url.pathname+url.search,false);
+    // The entrance sign-in and the development entrance are the SPMT API
+    // calls whose Origin must reach the service unrewritten: the service
+    // allowlists the public entrance origin itself before it issues the
+    // browser session cookie. (The generic SPMT API proxy below rewrites
+    // Origin to the loopback service origin, which the service's allowlist
+    // refuses — that rewrite is what the door's post died on after passing
+    // the guard, until the door joined this lane.)
+    if(request.method==="POST"&&(url.pathname==="/v1/auth/browser-login"||url.pathname==="/v1/auth/dev-door"))return proxyDirect(request,response,options.spmtOrigin,url.pathname+url.search,false);
     if(SPMT_API.test(url.pathname))return proxyDirect(request,response,options.spmtOrigin,url.pathname+url.search,true);
     // One Discord Interactions Endpoint URL per app: verify once here and
     // dispatch HearMeOut (Node 2) vs DiscordStreamHub (Node 1) by command /
