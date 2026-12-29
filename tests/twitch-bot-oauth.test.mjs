@@ -165,3 +165,57 @@ test('HearMeOut bot seat: the identical blank authorize on its own role, beside 
  assert.equal(after.connections.find(c=>c.role==='hearmeout-bot').desired,false);
  assert.equal(after.connections.find(c=>c.role==='bot').desired,true,'seat disconnect leaves the generic bot desired');
 }));
+
+test('OAuth Console fleet GET returns programs, the canonical scope list and per-connection scopes',async()=>fixture(async f=>{
+ const empty=await fetch(f.browser+ROOT+'?tenantId=a',{headers:{cookie:f.sessions.owner}}).then(r=>r.json());
+ assert.ok(Array.isArray(empty.programs),'fleet GET carries the console programs');
+ const byId=Object.fromEntries(empty.programs.map(p=>[p.id,p]));
+ for(const id of ['streamweaver','nebula-arcade','discord-stream-hub','hearmeout','stellar-core','chat-gateway','restream-control'])assert.ok(byId[id],'program declared for '+id);
+ assert.equal(byId.streamweaver.roleId,'bot');assert.equal(byId.streamweaver.needsBot,true);assert.deepEqual(byId.streamweaver.presetScopes,['chat:read','chat:edit','user:read:chat','user:write:chat','user:bot']);assert.ok(Array.isArray(byId.streamweaver.broadcasterPresetScopes)&&byId.streamweaver.broadcasterPresetScopes.length>0);
+ assert.equal(byId.hearmeout.roleId,'hearmeout-bot');assert.equal(byId.hearmeout.needsBot,true);assert.deepEqual(byId.hearmeout.presetScopes,['chat:read','chat:edit','user:read:chat','user:write:chat','user:bot']);
+ assert.equal(byId['nebula-arcade'].roleId,'nebula-arcade');assert.equal(byId['nebula-arcade'].needsBot,false);assert.deepEqual(byId['nebula-arcade'].presetScopes,[]);
+ assert.ok(Array.isArray(empty.twitchScopes),'fleet GET carries the canonical Twitch scope list');
+ for(const scope of ['chat:read','clips:edit','channel:manage:redemptions','user:write:chat','whispers:read'])assert.ok(empty.twitchScopes.includes(scope),'canonical list carries '+scope);
+ assert.equal(new Set(empty.twitchScopes).size,empty.twitchScopes.length,'canonical list has no duplicates');
+ assert.equal(result(await f.callback(await f.begin())).get('botConnected'),'1');
+ const list=await fetch(f.browser+ROOT+'?tenantId=a',{headers:{cookie:f.sessions.owner}}).then(r=>r.json());
+ assert.deepEqual(list.connections[0].scopes,['chat:read','chat:edit','user:read:chat','user:write:chat','user:bot'],'connection entry carries the stored credential scopes');
+ assert.ok(list.broadcasters.every(b=>Array.isArray(b.scopes)),'broadcaster entries carry a scopes array');
+}));
+
+test('OAuth Console chosen scopes (preset-plus-one) round-trip through pending, callback validation and the stored credential',async()=>fixture(async f=>{
+ const chosen=['chat:read','chat:edit','user:read:chat','user:write:chat','user:bot','clips:edit'];
+ // The callback validates the CHOSEN set: the default identity, which
+ // lacks clips:edit, is refused even though it satisfies the old union.
+ const refused=await f.begin('owner',{scopes:chosen.join(',')});
+ assert.equal(refused.response.status,302);assert.equal(refused.target.searchParams.get('scope'),chosen.join(' '),'the authorize URL carries exactly the chosen set');
+ assert.match(result(await f.callback(refused)).get('botError'),/no longer valid/);
+ assert.equal(f.service.providerCredentials.get('a','twitch','200'),undefined);
+ f.setIdentity({scopes:chosen});
+ const p=await f.begin('owner',{scopes:chosen.join(',')});
+ assert.equal(p.target.searchParams.get('scope'),'chat:read chat:edit user:read:chat user:write:chat user:bot clips:edit');
+ assert.equal(result(await f.callback(p)).get('botConnected'),'1');
+ assert.deepEqual(f.service.providerCredentials.get('a','twitch','200').scopes,chosen,'stored credential holds exactly the chosen set');
+ const list=await fetch(f.browser+ROOT+'?tenantId=a',{headers:{cookie:f.sessions.owner}}).then(r=>r.json());
+ assert.deepEqual(list.connections[0].scopes,chosen);
+}));
+
+test('OAuth Console start refuses an unknown scope by name',async()=>fixture(async f=>{
+ const refused=await f.begin('owner',{scopes:'chat:read,not-a-real-scope'});
+ assert.equal(refused.response.status,400);
+ assert.match((await refused.response.json()).message,/not-a-real-scope/);
+ const empty=await f.begin('owner',{scopes:''});
+ assert.equal(empty.response.status,400);
+}));
+
+test('OAuth Console program role start is not refused by pin',async()=>fixture(async f=>{
+ // nebula-arcade is a declared console program (roleId = its app id) with
+ // no seat role and no env-pinned role: pin must let it through, and the
+ // ordinary blank authorize completes on that role.
+ const p=await f.begin('owner',{role:'nebula-arcade',login:''});
+ assert.equal(p.response.status,302);assert.equal(p.target.origin,'https://id.twitch.tv');
+ assert.equal(result(await f.callback(p)).get('botConnected'),'1');
+ const list=await fetch(f.browser+ROOT+'?tenantId=a',{headers:{cookie:f.sessions.owner}}).then(r=>r.json());
+ assert.equal(list.connections[0].role,'nebula-arcade');assert.equal(list.connections[0].login,'testbot');
+ assert.deepEqual(f.service.providerCredentials.get('a','twitch','200').scopes,['chat:read','chat:edit','user:read:chat','user:write:chat','user:bot'],'a scope-less program start keeps the default set');
+}));
