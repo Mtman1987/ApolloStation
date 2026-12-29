@@ -1,6 +1,6 @@
 # Nebula Arcade supervised provider runtime
 
-Status: implemented in Green; production provider tenants remain explicit and empty by default.
+Status: implemented in Green; production runs as the one fixed owner tenant (spacemountainlive), configured explicitly. Nebula Arcade is owner-central (MT ruling, 2026-12-29): it is not a per-user dependency, and no tenant or channel is ever adopted from provider discovery or observed traffic.
 
 ## Ownership
 
@@ -19,11 +19,11 @@ The cohort authenticates `chat-gateway` and `nebula-arcade` independently. Provi
 
 ## Runtime and safety gates
 
-`NEBULA_ARCADE_RUNTIME_CONFIG_PATH` is an absolute JSON path. Unknown fields, duplicate tenants/channels, unknown games, and credential-like extra fields are rejected. `NEBULA_ARCADE_DATABASE_PATH` is also absolute. Sandbox mode requires sandbox-named files and disabled outbound access. When shadow live ingress is explicitly enabled, configured provider tenants may run through Chat Gateway while game results are added to the room's `game` lane.
+`NEBULA_ARCADE_RUNTIME_CONFIG_PATH` is an absolute JSON path. Unknown fields, duplicate tenants/channels, unknown games, and credential-like extra fields are rejected. `NEBULA_ARCADE_DATABASE_PATH` is also absolute. Sandbox mode requires sandbox-named files and disabled outbound access. When shadow live ingress is explicitly enabled, the configured owner tenant may run through Chat Gateway while game results are added to the room's `game` lane.
 
 The Sprite cohort always starts and authenticates the Nebula consumer against a tracked zero-tenant sandbox configuration. This proves composition, migrations, service separation, and clean shutdown without opening a provider socket or sending an external message.
 
-Automatic Tag rotation uses fresh Twitch presence from Chat Gateway. A failed or stale poll never becomes an empty live-user list; the runtime reports `presence-required` when it has no usable observation. Optional live-player channel following is explicitly configured. Durable announcement and media queues retry independently of gameplay receipts. Production activation still requires the controlled two-tenant provider rehearsal, canonical presence projection, donor-state reconciliation, deployed overlay proof, and owner acceptance.
+Automatic Tag rotation uses fresh Twitch presence. A failed or stale poll never becomes an empty live-user list; the runtime reports `presence-required` when it has no usable observation. The Chat Gateway composition no longer supplies presence or live-player channel following: both were per-tenant coupling and came out under the owner-central ruling. Durable announcement and media queues retry independently of gameplay receipts. Production activation still requires the controlled owner-tenant provider rehearsal, canonical presence projection, donor-state reconciliation, deployed overlay proof, and owner acceptance.
 
 See [chat command behavior](NEBULA_CHAT_COMMANDS.md) and [settings/shared-policy audit](NEBULA_GAME_SETTINGS_AUDIT.md) for aliases, guides, recent channel activity, opt-outs and remaining gaps.
 
