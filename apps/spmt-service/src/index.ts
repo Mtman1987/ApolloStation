@@ -1,5 +1,5 @@
 import { HumanReferenceApi, HumanReferenceService } from "./human-reference-api.js";
-import {TwitchBotApi,parseTwitchBotRoles,TWITCH_BOT_SEAT_ROLES,type TwitchBotRole,type TwitchBotSeatRole} from "./twitch-bot-api.js";
+import {TwitchBotApi,parseTwitchBotRoles,TWITCH_BOT_SEAT_ROLES,buildTwitchConsolePrograms,type TwitchBotRole,type TwitchBotSeatRole,type TwitchConsoleProgram} from "./twitch-bot-api.js";
 import {createTwitchBotPresence} from "./bot-presence.js";
 import {RestreamLoginApi} from "./restream-login-api.js";
 import {normalizeTikTokLiveEvent} from "@spmt/commlink-core";
@@ -137,9 +137,12 @@ export function createSpmtService(options: SpmtServiceOptions) {
   const control = new ControlService({ store, outputBaseUrl: publicBaseUrl });
   // Keep the production Shipyard catalog populated from the first-party app manifests.
   // registerApp is an idempotent upsert: it preserves existing tenant installs and data.
+  // The OAuth Console program list is built from these SAME first-party
+  // catalog registrations, joined with each app's Twitch declaration.
+  let twitchConsolePrograms: TwitchConsoleProgram[] = [];
   if (runtimeMode === "production") {
     const appUrl = (appId: string) => new URL(`/apps/${appId}`, appLaunchBaseUrl).toString();
-    for (const app of [
+    const firstPartyCatalog = [
       streamweaverCatalogRegistration(appUrl("streamweaver")),
       nebulaArcadeCatalogRegistration(appUrl("nebula-arcade")),
       discordStreamHubCatalogRegistration(appUrl("discord-stream-hub")),
@@ -147,7 +150,9 @@ export function createSpmtService(options: SpmtServiceOptions) {
       stellarCoreCatalogRegistration(appUrl("stellar-core")),
       chatGatewayCatalogRegistration(appUrl("chat-gateway")),
       restreamControlCatalogRegistration(appUrl("restream-control")),
-    ]) control.registerApp(app);
+    ];
+    for (const app of firstPartyCatalog) control.registerApp(app);
+    twitchConsolePrograms = buildTwitchConsolePrograms(firstPartyCatalog);
   }
   const billing = new MonetizationService(options.billingManifest ?? loadBillingManifest(), store, undefined, { enforceLimits: runtimeMode !== "sandbox" });
   const data = new PlatformDataService({ store: platformStore, auth, webhookKey: options.webhookKey });
@@ -207,7 +212,7 @@ export function createSpmtService(options: SpmtServiceOptions) {
   const commlinkForumApi=new CommlinkForumApi({store:commlinkForumStore,auth,control,accessToken});
   const commlinkForumForwardingApi=new CommlinkForumForwardingApi({store:commlinkForumForwardingStore,auth,control,accessToken});
   const publicMemory=new StellarPublicMemory(options.databasePath,executionJobs,communityAssistant,tenant=>commlinkLiveChat.list({tenantId:tenant,limit:500}),tenant=>control.getTenant(tenant).ownerUserId);
-  const twitchBots=new TwitchBotApi({databasePath:options.databasePath,auth,authority,control,publicBaseUrl,enabled:runtimeMode==="production",fetchImpl,accessToken,roles:parseTwitchBotRoles(JSON.stringify(options.twitchBotRoles??[])),seatRoles:options.twitchBotSeatRoles??TWITCH_BOT_SEAT_ROLES,...(providerCredentials?{credentials:providerCredentials}:{}),...(accountProviderOAuthClient(options,"twitch")?{client:accountProviderOAuthClient(options,"twitch")!}:{})});
+  const twitchBots=new TwitchBotApi({databasePath:options.databasePath,auth,authority,control,publicBaseUrl,enabled:runtimeMode==="production",fetchImpl,accessToken,roles:parseTwitchBotRoles(JSON.stringify(options.twitchBotRoles??[])),seatRoles:options.twitchBotSeatRoles??TWITCH_BOT_SEAT_ROLES,programs:twitchConsolePrograms,...(providerCredentials?{credentials:providerCredentials}:{}),...(accountProviderOAuthClient(options,"twitch")?{client:accountProviderOAuthClient(options,"twitch")!}:{})});
   const youtubeOAuth=new YouTubeOAuthApi({databasePath:options.databasePath,auth,authority,control,publicBaseUrl,enabled:runtimeMode==="production",fetchImpl,accessToken,...(providerCredentials?{credentials:providerCredentials}:{}),...(options.providerOAuthClients?.youtube?{client:options.providerOAuthClients.youtube}:{})});
   const restreamLogin=new RestreamLoginApi({auth,control,accessToken,...(providerCredentials?{credentials:providerCredentials}:{})});
   const assistantApi = new SpmtAssistantApi({store:assistantStore,publicMemory,speechPresence,privateAssistant:new StellarPrivateAssistant(assistantStore,executionJobs,communityAssistant),auth,control,jobs:executionJobs,assets:mediaAssets,enabled:runtimeMode === "production" || options.speechEnabled === true,executionTarget:stellarExecutionTarget,accessToken});
