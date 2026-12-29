@@ -2,13 +2,15 @@ import { DatabaseSync } from "node:sqlite";
 import type { NormalizedChatMessageV1 } from "@spmt/contracts";
 
 // Kill-switch cover (test build, Companion + kill-switch block step 2):
-// the broadcaster types !cover in their own Twitch chat, the StreamWeaver
-// provider runtime's observer writes the cover into the StreamWeaver
-// database, and this module's page — served by the StreamWeaver web host,
-// which opens the same database — polls the state endpoint and paints
-// itself red. The cover is the design's half measure: it hides the room,
-// it does not touch the stream. !uncover clears it; a cover also releases
-// itself after KILL_SWITCH_COVER_MS so a test can never stick red.
+// the broadcaster types !cover in their own Twitch chat, the ghost
+// listener (kill-switch-listener.ts — anonymous, read-only, no OAuth:
+// MT's design, restated 2026-12-29 03:25 CST) hears it and the provider
+// runtime writes the cover into the StreamWeaver database, and this
+// module's page — served by the StreamWeaver web host, which opens the
+// same database — polls the state endpoint and paints itself red. The
+// cover is the design's half measure: it hides the room, it does not
+// touch the stream. !uncover clears it; a cover also releases itself
+// after KILL_SWITCH_COVER_MS so a test can never stick red.
 
 export const KILL_SWITCH_COVER_MS = 10 * 60 * 1000;
 
