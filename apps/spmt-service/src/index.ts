@@ -1,5 +1,5 @@
 import { HumanReferenceApi, HumanReferenceService } from "./human-reference-api.js";
-import {TwitchBotApi,parseTwitchBotRoles,TWITCH_BOT_SEAT_ROLES,buildTwitchConsolePrograms,type TwitchBotRole,type TwitchBotSeatRole,type TwitchConsoleProgram} from "./twitch-bot-api.js";
+import {TwitchBotApi,TWITCH_BOT_SEAT_ROLES,buildTwitchConsolePrograms,type TwitchBotSeatRole,type TwitchConsoleProgram} from "./twitch-bot-api.js";
 import {createTwitchBotPresence} from "./bot-presence.js";
 import {RestreamLoginApi} from "./restream-login-api.js";
 import {normalizeTikTokLiveEvent} from "@spmt/commlink-core";
@@ -90,7 +90,6 @@ export interface SpmtServiceOptions {
   providerGrants?: ProviderGrantIssuerV1;
   providerCredentialKey?: Uint8Array;
   providerOAuthClients?: ProviderOAuthClientsV1;
-  twitchBotRoles?: TwitchBotRole[];
   twitchBotSeatRoles?: TwitchBotSeatRole[];
   stellarChatEnabled?: boolean;
   stellarExecutionTarget?: ExecutionTargetV1;
@@ -221,7 +220,7 @@ export function createSpmtService(options: SpmtServiceOptions) {
   const commlinkForumApi=new CommlinkForumApi({store:commlinkForumStore,auth,control,accessToken});
   const commlinkForumForwardingApi=new CommlinkForumForwardingApi({store:commlinkForumForwardingStore,auth,control,accessToken});
   const publicMemory=new StellarPublicMemory(options.databasePath,executionJobs,communityAssistant,tenant=>commlinkLiveChat.list({tenantId:tenant,limit:500}),tenant=>control.getTenant(tenant).ownerUserId);
-  const twitchBots=new TwitchBotApi({databasePath:options.databasePath,auth,authority,control,publicBaseUrl,enabled:runtimeMode==="production",fetchImpl,accessToken,roles:parseTwitchBotRoles(JSON.stringify(options.twitchBotRoles??[])),seatRoles:options.twitchBotSeatRoles??TWITCH_BOT_SEAT_ROLES,programs:twitchConsolePrograms,...(providerCredentials?{credentials:providerCredentials}:{}),...(accountProviderOAuthClient(options,"twitch")?{client:accountProviderOAuthClient(options,"twitch")!}:{})});
+  const twitchBots=new TwitchBotApi({databasePath:options.databasePath,auth,authority,control,publicBaseUrl,enabled:runtimeMode==="production",fetchImpl,accessToken,seatRoles:options.twitchBotSeatRoles??TWITCH_BOT_SEAT_ROLES,programs:twitchConsolePrograms,...(providerCredentials?{credentials:providerCredentials}:{}),...(accountProviderOAuthClient(options,"twitch")?{client:accountProviderOAuthClient(options,"twitch")!}:{})});
   const youtubeOAuth=new YouTubeOAuthApi({databasePath:options.databasePath,auth,authority,control,publicBaseUrl,enabled:runtimeMode==="production",fetchImpl,accessToken,...(providerCredentials?{credentials:providerCredentials}:{}),...(options.providerOAuthClients?.youtube?{client:options.providerOAuthClients.youtube}:{})});
   const restreamLogin=new RestreamLoginApi({auth,control,accessToken,...(providerCredentials?{credentials:providerCredentials}:{})});
   const assistantApi = new SpmtAssistantApi({store:assistantStore,publicMemory,speechPresence,privateAssistant:new StellarPrivateAssistant(assistantStore,executionJobs,communityAssistant),auth,control,jobs:executionJobs,assets:mediaAssets,enabled:runtimeMode === "production" || options.speechEnabled === true,executionTarget:stellarExecutionTarget,accessToken});
@@ -1845,7 +1844,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     ...(twitchClientId ? { twitchClientId } : {}),
     ...(twitchClientSecret ? { twitchClientSecret } : {}),
     ...(providerCredentialKey ? { providerCredentialKey } : {}),
-    twitchBotRoles:parseTwitchBotRoles(process.env.SPMT_TWITCH_BOT_ROLES),
     ...(Object.keys(providerOAuthClients).length ? { providerOAuthClients } : {}),
     ...(discordBotToken ? { discordBotToken } : {}),
     stellarChatEnabled,
