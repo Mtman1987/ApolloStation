@@ -76,6 +76,26 @@ const MIRROR_TABLES: MirrorTable[] = [
   // the password hashes and session token hashes already mirrored above.
   { local:"twitch_bot_connections", remote:"spmt_twitch_bot_connections", columns:["tenant","broadcaster","owner","channel","account","login","role","desired"], keyColumns:["tenant","broadcaster"], ddl:'CREATE TABLE IF NOT EXISTS "spmt_twitch_bot_connections" ("tenant" TEXT NOT NULL, "broadcaster" TEXT NOT NULL, "owner" TEXT NOT NULL, "channel" TEXT NOT NULL, "account" TEXT NOT NULL, "login" TEXT NOT NULL, "role" TEXT NOT NULL, "desired" INTEGER NOT NULL, PRIMARY KEY ("tenant", "broadcaster"))' },
   { local:"provider_credentials", remote:"spmt_provider_credentials", columns:["id","tenant_id","provider","provider_user_id","state","revision","expires_at","refresh_owner","refresh_expires_at","sealed_credentials","updated_at","body"], keyColumns:["id"], ddl:'CREATE TABLE IF NOT EXISTS "spmt_provider_credentials" ("id" TEXT PRIMARY KEY, "tenant_id" TEXT NOT NULL, "provider" TEXT NOT NULL, "provider_user_id" TEXT NOT NULL, "state" TEXT NOT NULL, "revision" INTEGER NOT NULL, "expires_at" TEXT NOT NULL, "refresh_owner" TEXT, "refresh_expires_at" TEXT, "sealed_credentials" TEXT NOT NULL, "updated_at" TEXT NOT NULL, "body" TEXT NOT NULL)' },
+  // Foundation Batch 2 (Slice 21): Commlink's own records join the
+  // mirror. In the donor (Cosmo Commlink), conversations and messages
+  // are layer-one durable records — the mail half of the single chat
+  // system that "remembers wherever you look at it" (MT, 2026-12-29)
+  // — and they lived only in Node 1's ephemeral file, so every flip
+  // erased posted mail while the mirrored identity state around it
+  // survived. They ride the same road now, verbatim: every column the
+  // local tables carry, keyed by their own primary keys.
+  { local:"commlink_conversations", remote:"spmt_commlink_conversations", columns:["id","tenant_id","participants","updated_at","body"], keyColumns:["id"], ddl:'CREATE TABLE IF NOT EXISTS "spmt_commlink_conversations" ("id" TEXT PRIMARY KEY, "tenant_id" TEXT NOT NULL, "participants" TEXT NOT NULL, "updated_at" TEXT NOT NULL, "body" TEXT NOT NULL)' },
+  { local:"commlink_messages", remote:"spmt_commlink_messages", columns:["id","tenant_id","conversation_id","recipients","text_search","created_at","body"], keyColumns:["id"], ddl:'CREATE TABLE IF NOT EXISTS "spmt_commlink_messages" ("id" TEXT PRIMARY KEY, "tenant_id" TEXT NOT NULL, "conversation_id" TEXT NOT NULL, "recipients" TEXT NOT NULL, "text_search" TEXT NOT NULL, "created_at" TEXT NOT NULL, "body" TEXT NOT NULL)' },
+  // commlink_live_chat is the WINDOW, not the archive: the donor
+  // deliberately keeps no durable live-chat history (it re-fetches a
+  // bounded window from the live runtime), so this mirror is filed
+  // under its true name — live-lane CONTINUITY across flips, not the
+  // durable record. It earns its place after 2026-12-29, when three
+  // deploys burned the gateway's ingestion record before it could be
+  // read and a whole window of chat became unanswerable. Continuity
+  // is all it claims; the durable Commlink record is the workspace,
+  // the mail above, and the receipts.
+  { local:"commlink_live_chat", remote:"spmt_commlink_live_chat", columns:["id","tenant_id","provider","connection_id","channel_id","message_id","occurred_at","text","provider_user_id","canonical_user_id","username","body"], keyColumns:["id"], ddl:'CREATE TABLE IF NOT EXISTS "spmt_commlink_live_chat" ("id" TEXT PRIMARY KEY, "tenant_id" TEXT NOT NULL, "provider" TEXT NOT NULL, "connection_id" TEXT NOT NULL, "channel_id" TEXT NOT NULL, "message_id" TEXT NOT NULL, "occurred_at" TEXT NOT NULL, "text" TEXT NOT NULL, "provider_user_id" TEXT NOT NULL, "canonical_user_id" TEXT, "username" TEXT NOT NULL, "body" TEXT NOT NULL)' },
 ];
 
 const DIRTY_TABLE = "spmt_turso_sync_dirty";
