@@ -8,11 +8,9 @@ import {createSpaceMountainWebHost} from '../apps/spacemountain-web/dist/server.
 import {streamweaverCatalogRegistration} from '../apps/streamweaver/dist/index.js';
 import {chatGatewayCatalogRegistration} from '../apps/chat-gateway/dist/index.js';
 import {SupervisedChatGatewayService} from '../apps/chat-gateway/dist/service.js';
-import {parseTwitchBotRoles} from '../apps/spmt-service/dist/twitch-bot-api.js';
 const ROOT='/v1/identity/twitch-bots';
 async function fixture(run){const dir=mkdtempSync(join(tmpdir(),'twitch-bot-'));let identity={user_id:'200',login:'testbot',client_id:'twitch-client',scopes:['chat:read','chat:edit','user:read:chat','user:write:chat','user:bot'],expires_in:3600},onLookup;const calls=[];
- const roles=[{roleId:'the-count',tenantId:'a',ownerUserId:'owner',providerUserId:'999',login:'thecountspmt'}];
- const service=createSpmtServiceWithProviderIdentity({databasePath:join(dir,'spmt.sqlite'),webhookKey:Buffer.alloc(32,3),providerCredentialKey:Buffer.alloc(32,4),host:'127.0.0.1',port:0,publicBaseUrl:'https://spmt.test',providerOAuthClients:{twitch:{clientId:'twitch-client',clientSecret:'twitch-secret'}},twitchBotRoles:roles,twitchBotSeatRoles:[{roleId:'hearmeout-bot',tenantId:'a'}],fetchImpl:async(url,init)=>{calls.push(String(url));assert.equal(init.redirect,'error');if(String(url).endsWith('/token'))return Response.json({access_token:'bot-access-for-tests-only',refresh_token:'bot-refresh-for-tests-only',expires_in:3600});if(String(url).endsWith('/validate'))return Response.json(identity);if(onLookup)onLookup();return Response.json({data:[{id:'100',login:'broadcaster'}]});}});
+ const service=createSpmtServiceWithProviderIdentity({databasePath:join(dir,'spmt.sqlite'),webhookKey:Buffer.alloc(32,3),providerCredentialKey:Buffer.alloc(32,4),host:'127.0.0.1',port:0,publicBaseUrl:'https://spmt.test',providerOAuthClients:{twitch:{clientId:'twitch-client',clientSecret:'twitch-secret'}},twitchBotSeatRoles:[{roleId:'hearmeout-bot',tenantId:'a'}],fetchImpl:async(url,init)=>{calls.push(String(url));assert.equal(init.redirect,'error');if(String(url).endsWith('/token'))return Response.json({access_token:'bot-access-for-tests-only',refresh_token:'bot-refresh-for-tests-only',expires_in:3600});if(String(url).endsWith('/validate'))return Response.json(identity);if(onLookup)onLookup();return Response.json({data:[{id:'100',login:'broadcaster'}]});}});
  let web;try{service.control.registerApp(streamweaverCatalogRegistration('https://sw.example'));service.control.registerApp(chatGatewayCatalogRegistration('https://chat.example'));for(const id of ['owner','viewer','other'])service.authority.ensureUser(id);for(const [tenantId,ownerUserId]of [['a','owner'],['b','other']]){service.control.registerTenant({tenantId,ownerUserId,displayName:tenantId});service.authority.getOrCreateWorkspace(tenantId);service.control.installApp(tenantId,'streamweaver');service.control.installApp(tenantId,'chat-gateway')}service.authority.linkProvider('owner','twitch','100');await service.listen();const base='http://127.0.0.1:'+service.server.address().port;web=createSpaceMountainWebHost({spmtOrigin:base,host:'127.0.0.1',port:0});await web.listen();const browser='http://127.0.0.1:'+web.server.address().port;
  const sessions=Object.fromEntries(['owner','viewer','other'].map(user=>[user,'spmt_token='+encodeURIComponent(service.auth.issueHumanSession({userId:user,scopes:['identity:read','identity:write'],tenantIds:['a','b']}).accessToken)]));
  const begin=async(user='owner',params={})=>{const q=new URLSearchParams({tenantId:'a',broadcasterId:'100',login:'testbot',...params});const response=await fetch(browser+ROOT+'/start?'+q,{headers:{cookie:sessions[user]},redirect:'manual'});if(response.status!==302)return {response};const target=new URL(response.headers.get('location'));return {response,target,state:target.searchParams.get('state'),cookie:response.headers.get('set-cookie').split(';')[0]}};
@@ -29,7 +27,7 @@ test('Twitch bot consent binds owner, cookie, expected account and one-time stat
  assert.ok(result(await f.callback(p,'viewer')).get('botError'));assert.ok(result(await f.callback(p,'owner','wrong')).get('botError'));assert.equal(f.calls.length,0);
  assert.equal(result(await f.callback(p)).get('botConnected'),'1');assert.match(result(await f.callback(p)).get('botError'),/expired/);assert.equal(f.calls.length,3);
  const c=f.service.providerCredentials.get('a','twitch','200');assert.deepEqual(c.allowedCapabilities,['provider-chat']);assert.deepEqual(c.allowedAppIds,['chat-gateway']);assert.doesNotMatch(JSON.stringify(c),/bot-access-for-tests|bot-refresh-for-tests/);assert.equal(f.service.authority.listProviderLinks('owner').length,1,'bot account must not become a human identity');
- const list=await fetch(f.browser+ROOT+'?tenantId=a',{headers:{cookie:f.sessions.owner}}).then(r=>r.json());assert.equal(list.connections[0].login,'testbot');assert.equal(list.roles[0].roleId,'the-count');assert.equal((await f.discover()).connections[0].desired,true);
+ const list=await fetch(f.browser+ROOT+'?tenantId=a',{headers:{cookie:f.sessions.owner}}).then(r=>r.json());assert.equal(list.connections[0].login,'testbot');assert.equal(list.roles[0].roleId,'hearmeout-bot');assert.equal((await f.discover()).connections[0].desired,true);
  assert.equal((await fetch(f.base+'/v1/chat/twitch-bot-connections',{headers:{cookie:f.sessions.owner}})).status,403);assert.equal((await f.disconnect('viewer')).status,403);assert.equal((await f.disconnect('owner','https://other.example')).status,403);
  assert.equal((await f.disconnect()).status,200);assert.equal((await f.discover()).connections[0].desired,false);assert.equal(f.service.providerCredentials.get('a','twitch','200').state,'revoked');
 }));
@@ -42,12 +40,6 @@ test('shared Account callback dispatches bot consent and returns to StreamWeaver
  assert.equal(result(response).get('botConnected'),'1');
  assert.equal(f.service.authority.listProviderLinks('owner').length,1);
  assert.deepEqual(f.service.providerCredentials.get('a','twitch','200').allowedAppIds,['chat-gateway']);
-}));
-test('reserved Count identity cannot be authorized or replaced through an ordinary role',async()=>fixture(async f=>{
- assert.equal((await f.begin('owner',{login:'TheCountSPMT'})).response.status,403);assert.equal((await f.begin('other',{tenantId:'b',role:'the-count'})).response.status,403);
- let p=await f.begin('owner',{role:'the-count'});f.setIdentity({user_id:'998',login:'thecountspmt'});assert.match(result(await f.callback(p)).get('botError'),/selected bot/);assert.equal(f.service.providerCredentials.get('a','twitch','998'),undefined);
- p=await f.begin('owner',{role:'the-count'});f.setIdentity({user_id:'999'});assert.equal(result(await f.callback(p)).get('botConnected'),'1');assert.equal(f.service.providerCredentials.get('a','twitch','999').metadata.identityPinned,'true');
- p=await f.begin();f.setIdentity({user_id:'999',login:'testbot'});assert.match(result(await f.callback(p)).get('botError'),/reserved/);assert.equal(f.service.providerCredentials.get('a','twitch','999').metadata.username,'thecountspmt');
 }));
 test('Twitch callback rejects wrong client, missing scope and revoked workspace access',async()=>fixture(async f=>{
  let p=await f.begin();f.setIdentity({client_id:'foreign-client'});assert.match(result(await f.callback(p)).get('botError'),/no longer valid/);
@@ -63,10 +55,6 @@ test('gateway uses discovered bot, replaces its sender and stops after disconnec
  await f.disconnect();gateway.lastTwitchBotSync=0;await gateway.reconcile();assert.deepEqual(closed,['200','201']);assert.equal(options.connections.filter(c=>c.desired).length,0);
  }finally{await gateway.close()}
 }));
-test('pinned bot deployment roles validate identities and uniqueness',()=>{
- assert.throws(()=>parseTwitchBotRoles('[{"roleId":"the-count","tenantId":"a","ownerUserId":"o","providerUserId":"999","login":"wrong"}]'),/The Count/);assert.deepEqual(parseTwitchBotRoles(undefined),[]);
-});
-
 test('the broadcaster link is the one authorization: it carries the full scope set and provides command grants without replacing its chat bot',async()=>fixture(async f=>{
  assert.equal(result(await f.callback(await f.begin())).get('botConnected'),'1');
  // The eliminated permissions step refuses by name on its old road.
