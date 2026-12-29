@@ -12,10 +12,19 @@
  * and a fresh install marks existing rows dirty so they reconcile against
  * Turso by content comparison instead of rewriting; rows already identical
  * remotely are cleared without a write for every table, not just XP; and a
- * Turso write-quota block backs the whole sync off for 30 minutes instead
- * of hammering DDL every cycle. Local deletes never delete remote rows
+ * Turso write-quota block backs the whole sync off instead of hammering
+ * DDL every cycle. Local deletes never delete remote rows
  * (revocations/expirations are state inside row bodies); their markers are
  * cleared and counted, not treated as fatal.
+ *
+ * Rebuilt 2026-12-29 (Slice 21, MT's start word): the drain is
+ * change-driven — a local-only poll watches the dirty table and wakes the
+ * drain on markers, so an idle system makes zero remote calls — and the
+ * refusal behavior is persisted: the first write-refusal ends the pass,
+ * the blocked state is written to a local table that survives restarts,
+ * and the backoff grows 30m → 2h → 8h across consecutive refusals until a
+ * successful pass clears it. The sync never migrates: it writes only rows
+ * the live system newly changed, never a backfill of pre-existing data.
  */
 import { DatabaseSync } from "node:sqlite";
 import { TursoHttpAdapter, type TursoValue } from "@spmt/turso-http";
@@ -24,6 +33,7 @@ export type TursoSyncReport = {
   enabled: boolean;
   reason?: string;
   error?: string;
+  blocked?: { since?: string; until: string; reason: string; backoffStep: number };
   tables: Record<string, { local: number; written: number; pending?: number; error?: string }>;
   durationMs: number;
   syncedAt?: string;
@@ -296,8 +306,133 @@ async function syncTable(local: DatabaseSync, remote: TursoHttpAdapter, table: M
   return { local:dirtyRows.length, written, pending:Number(count?.count ?? 0) };
 }
 
-let writeBlockBackoffUntil = 0;
-const WRITE_BLOCK_BACKOFF_MS = 30 * 60 * 1000;
+// ---------------------------------------------------------------------------
+// Rebuilt sync state (Slice 21, MT's start word 2026-12-29): the scheduler
+// and the refusal behavior were the pounding, not the capture. The blocked
+// state lives in a local table so a restart can no longer forget a refusal
+// and re-hammer: the old in-memory backoff reset on every restart, and each
+// restart retried until refused again. Backoff grows honestly across
+// consecutive refusals — 30 minutes, then 2 hours, then 8 hours, capped —
+// and only a successful pass resets it.
+// ---------------------------------------------------------------------------
+const STATE_TABLE = "spmt_turso_sync_state";
+const BACKOFF_STEPS_MS = [30 * 60 * 1000, 2 * 60 * 60 * 1000, 8 * 60 * 60 * 1000];
+
+export type TursoSyncState = {
+  blockedUntil: number;
+  blockedSince?: string;
+  refusalReason?: string;
+  consecutiveRefusals: number;
+  lastPassAt?: string;
+  lastPassWritten: number;
+};
+
+const EMPTY_SYNC_STATE: TursoSyncState = { blockedUntil: 0, consecutiveRefusals: 0, lastPassWritten: 0 };
+
+function ensureSyncStateTable(local: DatabaseSync): void {
+  local.exec(`CREATE TABLE IF NOT EXISTS ${ident(STATE_TABLE)} (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    blocked_until INTEGER NOT NULL DEFAULT 0,
+    blocked_since TEXT,
+    refusal_reason TEXT,
+    consecutive_refusals INTEGER NOT NULL DEFAULT 0,
+    last_pass_at TEXT,
+    last_pass_written INTEGER NOT NULL DEFAULT 0
+  ) STRICT;`);
+}
+
+function readSyncStateFrom(local: DatabaseSync): TursoSyncState {
+  // Caller guarantees the table exists (writable paths ensure it first;
+  // the read-only path checks tableExists before calling).
+  const row = local.prepare(`SELECT blocked_until, blocked_since, refusal_reason, consecutive_refusals, last_pass_at, last_pass_written FROM ${ident(STATE_TABLE)} WHERE id = 1`).get() as {
+    blocked_until: number; blocked_since: string | null; refusal_reason: string | null; consecutive_refusals: number; last_pass_at: string | null; last_pass_written: number;
+  } | undefined;
+  if (!row) return { ...EMPTY_SYNC_STATE };
+  const state: TursoSyncState = {
+    blockedUntil: Number(row.blocked_until ?? 0),
+    consecutiveRefusals: Number(row.consecutive_refusals ?? 0),
+    lastPassWritten: Number(row.last_pass_written ?? 0),
+  };
+  if (row.blocked_since) state.blockedSince = row.blocked_since;
+  if (row.refusal_reason) state.refusalReason = row.refusal_reason;
+  if (row.last_pass_at) state.lastPassAt = row.last_pass_at;
+  return state;
+}
+
+function writeSyncStateTo(local: DatabaseSync, state: TursoSyncState): void {
+  ensureSyncStateTable(local);
+  local.prepare(`INSERT INTO ${ident(STATE_TABLE)} (id, blocked_until, blocked_since, refusal_reason, consecutive_refusals, last_pass_at, last_pass_written)
+    VALUES (1, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET blocked_until = excluded.blocked_until, blocked_since = excluded.blocked_since,
+      refusal_reason = excluded.refusal_reason, consecutive_refusals = excluded.consecutive_refusals,
+      last_pass_at = excluded.last_pass_at, last_pass_written = excluded.last_pass_written`)
+    .run(state.blockedUntil, state.blockedSince ?? null, state.refusalReason ?? null, state.consecutiveRefusals, state.lastPassAt ?? null, state.lastPassWritten);
+}
+
+function recordRefusalIn(local: DatabaseSync, previous: TursoSyncState, reason: string, now: number): TursoSyncState {
+  const consecutiveRefusals = previous.consecutiveRefusals + 1;
+  const stepIndex = Math.min(consecutiveRefusals - 1, BACKOFF_STEPS_MS.length - 1);
+  const next: TursoSyncState = {
+    blockedUntil: now + BACKOFF_STEPS_MS[stepIndex]!,
+    blockedSince: previous.blockedSince ?? new Date(now).toISOString(),
+    refusalReason: reason,
+    consecutiveRefusals,
+    ...(previous.lastPassAt ? { lastPassAt: previous.lastPassAt } : {}),
+    lastPassWritten: previous.lastPassWritten,
+  };
+  writeSyncStateTo(local, next);
+  return next;
+}
+
+function recordPassSuccessIn(local: DatabaseSync, written: number, now: number): TursoSyncState {
+  const next: TursoSyncState = {
+    blockedUntil: 0,
+    consecutiveRefusals: 0,
+    lastPassAt: new Date(now).toISOString(),
+    lastPassWritten: written,
+  };
+  writeSyncStateTo(local, next);
+  return next;
+}
+
+function blockedReasonText(state: TursoSyncState): string {
+  return `Turso writes blocked — refused (${state.refusalReason ?? "write operations are forbidden"}); blocked since ${state.blockedSince ?? "unknown"}; no write attempts until ${new Date(state.blockedUntil).toISOString()}`;
+}
+
+function isWriteRefusal(message: string): boolean {
+  return /write operations are forbidden/i.test(message);
+}
+
+/** Read the persisted sync state without touching Turso. Missing file/table reads as a fresh state. */
+export function readTursoSyncState(databasePath: string): TursoSyncState {
+  try {
+    const local = new DatabaseSync(databasePath, { timeout: 5000, readOnly: true });
+    try {
+      if (!tableExists(local, STATE_TABLE)) return { ...EMPTY_SYNC_STATE };
+      return readSyncStateFrom(local);
+    } finally {
+      local.close();
+    }
+  } catch {
+    return { ...EMPTY_SYNC_STATE };
+  }
+}
+
+/** Count pending change markers. Local-only: never opens a remote connection. */
+export function countPendingTursoChanges(databasePath: string): number {
+  try {
+    const local = new DatabaseSync(databasePath, { timeout: 5000, readOnly: true });
+    try {
+      if (!tableExists(local, DIRTY_TABLE)) return 0;
+      const row = local.prepare(`SELECT COUNT(*) AS count FROM ${ident(DIRTY_TABLE)}`).get() as { count: number } | undefined;
+      return Number(row?.count ?? 0);
+    } finally {
+      local.close();
+    }
+  } catch {
+    return 0;
+  }
+}
 
 // The health board's reading of a sync report. A report that carries a
 // reason attempted nothing — during the write-block backoff the sync
@@ -313,6 +448,12 @@ export function describeTursoSyncHealth(report: TursoSyncReport): { state: "read
   if (report.error) return { state: "degraded", detail: `sync failed: ${report.error}` };
   const failed = Object.entries(report.tables).filter(([, stats]) => stats.error);
   const written = Object.values(report.tables).reduce((total, stats) => total + stats.written, 0);
+  if (!failed.length && written === 0) {
+    // A change-driven sync writes 0 rows on a quiet day; health must say
+    // that is idle-quiet, in plain words, and never let "0 rows written"
+    // stand alone as the health reading (the December failure shape).
+    return { state: "ready", detail: `synced in ${report.durationMs}ms, 0 rows written (idle — nothing new to write)` };
+  }
   const detail = `synced in ${report.durationMs}ms, ${written} rows written${failed.length ? `; errors: ${failed.map(([name, stats]) => `${name}: ${stats.error}`).join(", ")}` : ""}`;
   return { state: failed.length ? "degraded" : "ready", detail };
 }
@@ -320,13 +461,6 @@ export function describeTursoSyncHealth(report: TursoSyncReport): { state: "read
 export async function syncSpmtToTurso(options: { databasePath: string; fetchImpl?: typeof fetch }): Promise<TursoSyncReport> {
   const started = Date.now();
   const report: TursoSyncReport = { enabled:false, tables:{}, durationMs:0 };
-  if (Date.now() < writeBlockBackoffUntil) {
-    report.enabled = true;
-    report.reason = `Turso writes blocked (quota); sync backing off until ${new Date(writeBlockBackoffUntil).toISOString()}`;
-    report.durationMs = Date.now() - started;
-    report.syncedAt = new Date().toISOString();
-    return report;
-  }
   const url = dbUrl(), token = authToken();
   if (!url || !token) {
     report.reason = "TURSO_DATABASE_URL / TURSO_AUTH_TOKEN (or NODE1_TURSO_AUTH_TOKEN fallback) not set; local SQLite only";
@@ -335,7 +469,6 @@ export async function syncSpmtToTurso(options: { databasePath: string; fetchImpl
     return report;
   }
   report.enabled = true;
-  const remote = new TursoHttpAdapter({ url, authToken:token, ...(options.fetchImpl ? { fetchImpl:options.fetchImpl } : {}) });
   let local: DatabaseSync | undefined;
   try {
     // Idempotent and cheap; run every cycle so a table newly added to
@@ -343,19 +476,51 @@ export async function syncSpmtToTurso(options: { databasePath: string; fetchImpl
     // existing install too, not only when tracking was never installed.
     prepareTursoSyncTracking({ databasePath: options.databasePath });
     local = new DatabaseSync(options.databasePath, { timeout:5000 });
+    ensureSyncStateTable(local);
+    const state = readSyncStateFrom(local);
+    if (state.blockedUntil > Date.now()) {
+      // Blocked: a refusal is a state the system reports and waits out.
+      // This return happens before the remote adapter is even constructed —
+      // while blocked, the sync makes no remote call of any kind, and the
+      // state that got it here is persisted, so a restart changes nothing.
+      report.reason = blockedReasonText(state);
+      report.blocked = { ...(state.blockedSince ? { since: state.blockedSince } : {}), until: new Date(state.blockedUntil).toISOString(), reason: state.refusalReason ?? "write operations are forbidden", backoffStep: state.consecutiveRefusals };
+      report.durationMs = Date.now() - started;
+      report.syncedAt = new Date().toISOString();
+      return report;
+    }
+    const remote = new TursoHttpAdapter({ url, authToken:token, ...(options.fetchImpl ? { fetchImpl:options.fetchImpl } : {}) });
+    let refusal: { table: string; message: string } | undefined;
     for (const table of MIRROR_TABLES) {
       try {
         report.tables[table.remote] = await syncTable(local, remote, table);
       } catch (error) {
         const message = safeSyncError(error, token);
-        if (/write operations are forbidden/i.test(message)) {
-          writeBlockBackoffUntil = Date.now() + WRITE_BLOCK_BACKOFF_MS;
-        }
         const pending = tableExists(local, DIRTY_TABLE)
           ? Number((local.prepare(`SELECT COUNT(*) AS count FROM ${ident(DIRTY_TABLE)} WHERE table_name = ?`).get(table.remote) as { count:number } | undefined)?.count ?? 0)
           : 0;
         report.tables[table.remote] = { local:0, written:0, pending, error:message };
         console.error(`[spmt] Turso sync failed for ${table.remote}: ${message}`);
+        if (isWriteRefusal(message)) {
+          // The first refusal ends the pass immediately: the remaining
+          // tables are not marched through, and the block is persisted
+          // before this function returns.
+          refusal = { table: table.remote, message };
+          break;
+        }
+      }
+    }
+    if (refusal) {
+      const next = recordRefusalIn(local, state, refusal.message, Date.now());
+      report.reason = blockedReasonText(next);
+      report.blocked = { ...(next.blockedSince ? { since: next.blockedSince } : {}), until: new Date(next.blockedUntil).toISOString(), reason: refusal.message, backoffStep: next.consecutiveRefusals };
+      console.error(`[spmt] Turso sync REFUSED at ${refusal.table}: ${refusal.message} — pass ended; blocked since ${next.blockedSince}, no write attempts until ${new Date(next.blockedUntil).toISOString()}`);
+    } else {
+      const written = Object.values(report.tables).reduce((total, stats) => total + stats.written, 0);
+      recordPassSuccessIn(local, written, Date.now());
+      if (written > 0) {
+        const perTable = Object.entries(report.tables).filter(([, stats]) => stats.written > 0).map(([name, stats]) => `${name}:${stats.written}`).join(", ");
+        console.log(`[spmt] Turso sync wrote ${written} row(s) at ${new Date().toISOString()} (${perTable})`);
       }
     }
   } catch (error) {
@@ -367,4 +532,97 @@ export async function syncSpmtToTurso(options: { databasePath: string; fetchImpl
   report.durationMs = Date.now() - started;
   report.syncedAt = new Date().toISOString();
   return report;
+}
+
+// ---------------------------------------------------------------------------
+// Change-driven driver (Slice 21 rebuild): the drain runs when change
+// markers exist, and only then. A short local poll reads the dirty table
+// (SQLite, on this machine — it never opens a remote connection), and an
+// hourly safety sweep performs the same local-only check. Idle therefore
+// costs zero remote calls: no timer asks Turso anything. While the
+// persisted state is blocked, the driver does not even run a pass — the
+// first poll after the block expires drains what accumulated.
+// ---------------------------------------------------------------------------
+export type TursoSyncDriver = {
+  start(): void;
+  stop(): Promise<void>;
+  runNow(): Promise<TursoSyncReport | undefined>;
+  pendingCount(): number;
+};
+
+export function createTursoSyncDriver(options: {
+  databasePath: string;
+  fetchImpl?: typeof fetch;
+  pollMs?: number;
+  debounceMs?: number;
+  sweepMs?: number;
+  onReport?: (report: TursoSyncReport) => void | Promise<void>;
+  syncFn?: (options: { databasePath: string; fetchImpl?: typeof fetch }) => Promise<TursoSyncReport>;
+}): TursoSyncDriver {
+  const pollMs = options.pollMs ?? 5_000;
+  const debounceMs = options.debounceMs ?? 2_000;
+  const sweepMs = options.sweepMs ?? 60 * 60 * 1000;
+  const syncFn = options.syncFn ?? syncSpmtToTurso;
+  let pollTimer: NodeJS.Timeout | undefined;
+  let sweepTimer: NodeJS.Timeout | undefined;
+  let debounceTimer: NodeJS.Timeout | undefined;
+  let inFlight: Promise<TursoSyncReport | undefined> | undefined;
+  let stopped = false;
+
+  const gate = (): { pending: number; blockedUntil: number } => ({
+    pending: countPendingTursoChanges(options.databasePath),
+    blockedUntil: readTursoSyncState(options.databasePath).blockedUntil,
+  });
+
+  const drain = async (): Promise<TursoSyncReport | undefined> => {
+    if (inFlight) return inFlight;
+    const run = (async () => {
+      const report = await syncFn({ databasePath: options.databasePath, ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}) });
+      await options.onReport?.(report);
+      return report;
+    })();
+    inFlight = run;
+    try {
+      return await run;
+    } finally {
+      if (inFlight === run) inFlight = undefined;
+    }
+  };
+
+  const check = () => {
+    if (stopped || inFlight || debounceTimer) return;
+    const { pending, blockedUntil } = gate();
+    if (pending <= 0) return;
+    if (blockedUntil > Date.now()) return;
+    debounceTimer = setTimeout(() => {
+      debounceTimer = undefined;
+      if (stopped) return;
+      const again = gate();
+      if (again.pending > 0 && again.blockedUntil <= Date.now()) void drain().catch(() => undefined);
+    }, debounceMs);
+    debounceTimer.unref();
+  };
+
+  return {
+    start() {
+      if (pollTimer) return;
+      stopped = false;
+      check();
+      pollTimer = setInterval(check, pollMs); pollTimer.unref();
+      sweepTimer = setInterval(check, sweepMs); sweepTimer.unref();
+    },
+    async stop() {
+      stopped = true;
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = undefined; }
+      if (sweepTimer) { clearInterval(sweepTimer); sweepTimer = undefined; }
+      if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = undefined; }
+      if (inFlight) { try { await inFlight; } catch { /* the report path already logged it */ } }
+    },
+    runNow() {
+      return drain();
+    },
+    pendingCount() {
+      return gate().pending;
+    },
+  };
 }
