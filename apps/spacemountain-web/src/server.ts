@@ -69,6 +69,7 @@ const ASSETS = new Map<string, { file: string; type: string }>([
   ["/assets/product/model-rocket.png", { file: resolve(REPOSITORY_ROOT, "apps/spacemountain-web/assets/model-rocket.png"), type: "image/png" }],
   ["/assets/product/space-logo-header.png", { file: resolve(REPOSITORY_ROOT, "apps/spacemountain-web/assets/space-logo-header.png"), type: "image/png" }],
   ["/assets/product/space-logo-main.png", { file: resolve(REPOSITORY_ROOT, "apps/spacemountain-web/assets/space-logo-main.png"), type: "image/png" }],
+  ["/assets/product/astronaut-avatar.jpg", { file: resolve(REPOSITORY_ROOT, "apps/spacemountain-web/assets/astronaut-avatar.jpg"), type: "image/jpeg" }],
   ["/assets/product/commlink-communications-background.webp", { file: resolve(REPOSITORY_ROOT, "apps/spacemountain-web/assets/commlink-communications-background.webp"), type: "image/webp" }],
   ["/assets/product/stellar-core-background.webp", { file: resolve(REPOSITORY_ROOT, "apps/spacemountain-web/assets/stellar-core-background.webp"), type: "image/webp" }],
   ["/assets/product/mission-control-background.webp", { file: resolve(REPOSITORY_ROOT, "apps/spacemountain-web/assets/mission-control-background.webp"), type: "image/webp" }],

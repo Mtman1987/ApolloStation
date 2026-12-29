@@ -3,10 +3,14 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 // Slice 2 of the Apollo UI global audit (INVENTORY.md B1 shell half, B6, B7,
-// B8, B9, B14, B16, B17): one header with no account controls, one logo site,
-// account identity only in the dock account menu, one XP render, a title
-// that follows the current view/app, tied Home counts, and a Shipyard that
-// lists Commlink without duplicate app cards.
+// B8, B9, B14, B16, B17): one header, one logo site, a title that follows the
+// current view/app, tied Home counts, and a Shipyard that lists Commlink
+// without duplicate app cards. Slice 19 (2026-12-28) supersedes B8's account
+// placement and B9's single-XP-render pin under the front-end copy ruling:
+// the legacy spacemountain.live header holds the account (DIVERGENCES.md D7),
+// so the header account block is restored and XP renders in the two legacy
+// identity blocks. The superseded tests below are rewritten, not deleted,
+// and say so in their names.
 
 const base = readFileSync(new URL("../apps/spacemountain/src/shell-ui-base.ts", import.meta.url), "utf8");
 const wrapper = readFileSync(new URL("../apps/spacemountain/src/shell-ui.ts", import.meta.url), "utf8");
@@ -15,29 +19,43 @@ const page = readFileSync(new URL("../apps/spacemountain-web/src/page.ts", impor
 const header = base.slice(base.indexOf("  private header() {"), base.indexOf("  private dock() {"));
 const dock = base.slice(base.indexOf("  private dock() {"), base.indexOf("  private body() {"));
 
-test("the shell header carries no account controls (B8)", () => {
-  assert.doesNotMatch(header, /spmt-account-summary|spmt-account-link|data-sign-out|data-account-menu/);
+test("the shell header carries the account block (Slice 19; supersedes B8 placement)", () => {
+  // B8 put the account only in the dock, following the donor sidebar
+  // standard. The front-end copy ruling makes the legacy front end the
+  // visual spec, and its header holds the account (D7), so the header
+  // renders the account block and its dropdown again.
+  assert.match(header, /this\.headerAccount\(\)/);
+  assert.match(header, /this\.headerAccountMenu\(\)/);
   assert.doesNotMatch(base, /spmt-account-summary/);
-  // Sign out exists exactly twice in the file: the dock menu item and its
-  // one click binding. No bare header sign-out remains.
+  // Sign out exists exactly twice in the file: the header dropdown's Logout
+  // item and its one shared click binding. No bare sign-out anywhere.
   assert.equal(base.split("data-sign-out").length - 1, 2);
 });
 
-test("account identity lives only in the dock account menu, donor S5 shape (B8)", () => {
+test("the dock keeps its account block; its menu keeps Profile and SPMT Account (Slice 19 disposition)", () => {
   assert.match(dock, /class="spmt-dock-profile" data-account-menu/);
-  assert.match(dock, /class="spmt-dock-profile-menu" role="menu"/);
+  assert.match(dock, /class="spmt-dock-profile-menu" id="spmt-dock-account-menu" role="menu"/);
   const menu = dock.slice(dock.indexOf("spmt-dock-profile-menu"));
-  // Label block first, then Profile, SPMT Account, and Sign out inside the menu.
+  // Label block first, then Profile and SPMT Account inside the menu.
   assert.match(menu, /spmt-dock-profile-menu-head/);
-  assert.ok(menu.indexOf('data-account-open') > -1 && menu.indexOf('data-account-open') < menu.indexOf('data-sign-out'));
+  assert.match(menu, /data-account-open/);
   assert.match(menu, /spmt-account-link/);
+  // Sign out moved to the header dropdown, the only place the legacy design
+  // carries it (D7); the dock menu no longer carries it. Named disposition
+  // in SLICE-19-HEADER-ACCOUNT.md.
+  assert.doesNotMatch(menu, /data-sign-out/);
   assert.match(base, /\[data-account-menu\]/);
 });
 
-test("XP renders exactly once, inside the dock account block (B9)", () => {
-  assert.equal(base.split('toLocaleString()} XP').length - 1, 1);
+test("XP renders in the two legacy identity blocks and nowhere else (B9, as superseded)", () => {
+  // B9's break was a stray corner chip plus a duplicated header summary;
+  // its pin (exactly one XP render) assumed the dock-only placement. The
+  // legacy design carries the balance in both identity blocks — the header
+  // account's SPMT/XP line and the dock profile chip — so the balance is
+  // read exactly twice, once per block, and rendered nowhere else.
+  assert.equal(base.split("this.snapshot.xp?.balance").length - 1, 2);
   assert.match(dock, /spmt-dock-profile-xp/);
-  assert.doesNotMatch(header, /XP/);
+  assert.match(base, /spmt-header-account-meta/);
 });
 
 test("one logo site: the header brand; nav icons and the home hero carry no logo image (B6)", () => {
