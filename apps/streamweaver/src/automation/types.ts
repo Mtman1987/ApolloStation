@@ -199,6 +199,9 @@ export enum SubActionType {
   COMMENT = 1009,
   GET_COMMANDS = 1013,
 
+  // For loop (id already advertised in SubActionRegistry)
+  FOR_LOOP = 7020,
+
   // Additional variable ops
   SET_USER_VAR = 1050,
   GET_USER_VAR = 1051,
