@@ -1,0 +1,27 @@
+name: Release gate diagnostic (temporary)
+
+# Disposable diagnostic: runs the hostless-three-node-deploy validate
+# job's gate test set verbatim on unmodified main, full output, to name
+# the test that has been failing the release gate since ~20:53Z.
+# Removed from main after the diagnosis is filed.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Gate test set (verbatim from the release validate job)
+        run: node --test tools/apollo-bulletin/degraded-persistence.test.mjs tools/apollo-bulletin/readiness.test.mjs tools/apollo-bulletin/schedule.test.mjs tools/apollo-bulletin/recovery.test.mjs tests/apollo-bulletin-hosted-worker.test.mjs tests/apollo-bulletin-browser-sim.test.mjs tests/apollo-bulletin-overlay.test.mjs tests/hostless-runtime-config-bootstrap.test.mjs
