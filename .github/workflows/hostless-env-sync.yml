@@ -61,7 +61,7 @@ jobs:
           hostless --version
       - name: Sync runtime secrets only (no deploy)
         env:
-          HOSTLESS_TOKEN: ${{ inputs.node == 'keeper' && inputs.keeper_account == 'node2' && secrets.HOSTLESS_NODE2_TOKEN || inputs.node == 'node1' && secrets.HOSTLESS_NODE1_TOKEN || inputs.node == 'keeper' && secrets.HOSTLESS_NODE1_TOKEN || inputs.node == 'node3' && secrets.HOSTLESS_NODE3_TOKEN || secrets.HOSTLESS_NODE2_TOKEN }}
+          HOSTLESS_TOKEN: ${{ inputs.node == 'keeper' && inputs.keeper_account == 'node2' && secrets.HOSTLESS_NODE2_TOKEN || inputs.node == 'node1' && secrets.HOSTLESS_NODE1_TOKEN || inputs.node == 'keeper' && secrets.HOSTLESS_NODE1_TOKEN || inputs.node == 'node3' && secrets.HOSTLESS_NODE3_ATHENA_TOKEN || secrets.HOSTLESS_NODE2_TOKEN }}
           APOLLO_SYNC_RUNTIME_SECRETS: "1"
           APOLLO_SYNC_ONLY: "1"
           APOLLO_CREATE_ONLY: ${{ inputs.create_only && '1' || '' }}
