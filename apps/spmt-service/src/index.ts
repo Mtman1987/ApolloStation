@@ -219,13 +219,19 @@ export function createSpmtService(options: SpmtServiceOptions) {
   health.setDependency("turso-sync", "degraded", "not started");
   health.setDependency("outbound-integrations", runtimeMode === "sandbox" ? "degraded" : "ready", runtimeMode === "sandbox" ? "disabled by sandbox contract" : "enabled");
   health.setDependency("twitch-bot-presence", "degraded", "not started");
-  // Bot presence, the normal road (MT's order, 2026-12-29 05:41 CST):
-  // this service holds the bot credentials in its own store, so it —
-  // not the Chat Gateway's reconcile machinery — dials the bot into
-  // chat, the way MT's legacy apps did it in-process. Started in
+  // Bot presence, the normal road (MT's order, 2026-12-29 05:41 CST),
+  // transport settled by the donor-code read (his 05:58 CST
+  // direction: the code is the spec): his in-chat bot connects over
+  // IRC and speaks IRC in normal chat, switching to Twitch's Send
+  // Chat Message API — source-only — only inside a shared session.
+  // This service holds the bot credentials in its own store, so it —
+  // not the Chat Gateway's reconcile machinery — puts the bot to
+  // work itself, in-process, the way his legacy apps do. Started in
   // listen() after the Turso hydrate, like the sync driver.
   const botPresence = createTwitchBotPresence({
     listSessions: () => twitchBots.desiredBotSessions(),
+    getAppToken: () => twitchBots.appAccessToken(),
+    fetchImpl,
     onStatus: (state, detail) => health.setDependency("twitch-bot-presence", state, detail),
   });
   const sendDiscordDm = options.sendDiscordDm ?? (options.discordBotToken ? createDiscordDmSender(options.discordBotToken, fetchImpl) : undefined);
