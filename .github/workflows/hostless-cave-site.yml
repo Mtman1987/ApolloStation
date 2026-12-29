@@ -1,0 +1,53 @@
+name: Hostless Man Cave site (static site placement)
+
+# Place the MT Man Cave front end on Hostless as a SITE — its own static
+# site resource with its own address (MT's ruling, 2026-12-28: "put the
+# front end on a hostless site"). Probe mode only reads the account's
+# projects/sites and the MCP site tool schemas. Create mode makes one
+# site creation attempt on the chosen account, uploads the built face
+# from sites/man-cave/, and reads the site back. Sites are unmetered on
+# every account, including the third, whose first APP was refused with
+# the first-resource payment message — the wall is app-shaped, and a
+# static site creation already succeeded there. Reports land on issue
+# #775, the crew's diagnostics issue. Nothing here deploys or restarts
+# any node app; the deployed /cave back end on Node 1 is untouched by
+# this workflow.
+
+on:
+  workflow_dispatch:
+    inputs:
+      account:
+        description: "Account whose token to use: node3 (default), node1 or node2"
+        required: true
+        type: choice
+        options: [node3, node1, node2]
+        default: node3
+      mode:
+        description: "probe reads only; create makes one site creation attempt + upload; update re-uploads to the existing site"
+        required: true
+        type: choice
+        options: [probe, create, update]
+        default: probe
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  cave-site:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Probe or place the Man Cave site
+        env:
+          HOSTLESS_TOKEN: ${{ inputs.account == 'node1' && secrets.HOSTLESS_NODE1_TOKEN || inputs.account == 'node2' && secrets.HOSTLESS_NODE2_TOKEN || secrets.HOSTLESS_NODE3_TOKEN }}
+          APOLLO_SITE_MODE: ${{ inputs.mode }}
+          APOLLO_SITE_ACCOUNT: ${{ inputs.account }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/hostless/ensure-cave-site.mjs
