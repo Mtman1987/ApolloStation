@@ -165,9 +165,18 @@ test("production app launch defaults to SpaceMountain while the SPMT bridge stay
   assert.ok(!browser.includes("api/oauth/authorize"));
   assert.ok(!browser.includes("beginSpmtSso"));
   assert.ok(!browser.includes("canonicalOAuthRedirectUri"));
-  assert.ok(browser.includes('window.open("https://spmt.live/api/session/bridge"'));
+  // MT's geography ruling (main chat, 2026-12-28 ~21:15 CST) supersedes the
+  // two assertions this test carried before Slice 21 Part 2: the fixed
+  // system's roads live on the node addresses ("no spmt"), so the shell no
+  // longer opens spmt.live's bridge-JSON page (the paste form and the
+  // bridge-login post above remain), and the launcher's public base
+  // defaults to the node address — the identity origin IS the node
+  // address now. The spmt.live sign-in itself is untouched and works;
+  // what changed is that Apollo no longer points at the bridge into it,
+  // which was never connected (MT, 2026-12-28 ~22:13-22:14 CST).
+  assert.ok(!browser.includes("spmt.live/api/session/bridge"));
   assert.ok(browser.includes('"/v1/auth/session/bridge-login"'));
-  assert.ok(!launcher.includes("apollo-node-1.hostless.app"));
+  assert.ok(launcher.includes('SPMT_PUBLIC_URL ?? "https://apollo-node-1.hostless.app"'));
 });
 
 test("Node 1 always pins the OAuth callback base to its stable Hostless origin", () => {
