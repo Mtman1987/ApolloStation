@@ -218,6 +218,20 @@ export class SubActionExecutor {
         result = await TwitchHandlers.handleTwitchRemoveUserFromGroup(subAction, context);
       } else if (subAction.type === SubActionType.TWITCH_USER_IN_GROUP) {
         result = await TwitchHandlers.handleTwitchUserInGroup(subAction, context);
+      } else if (subAction.type === SubActionType.TWITCH_SEND_SHOUTOUT) {
+        result = await TwitchHandlers.handleTwitchSendShoutout(subAction, context);
+      } else if (subAction.type === SubActionType.TWITCH_START_RAID) {
+        result = await TwitchHandlers.handleTwitchStartRaid(subAction, context);
+      } else if (subAction.type === SubActionType.TWITCH_CANCEL_RAID) {
+        result = await TwitchHandlers.handleTwitchCancelRaid(subAction, context);
+      } else if (subAction.type === SubActionType.TWITCH_UPDATE_REWARD) {
+        result = await TwitchHandlers.handleTwitchUpdateReward(subAction, context);
+      } else if (subAction.type === SubActionType.TWITCH_PAUSE_REWARD) {
+        result = await TwitchHandlers.handleTwitchPauseReward(subAction, context);
+      } else if (subAction.type === SubActionType.TWITCH_CREATE_POLL) {
+        result = await TwitchHandlers.handleTwitchCreatePoll(subAction, context);
+      } else if (subAction.type === SubActionType.TWITCH_END_POLL) {
+        result = await TwitchHandlers.handleTwitchEndPoll(subAction, context);
       }
       
       // OBS Handlers
