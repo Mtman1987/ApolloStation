@@ -62,13 +62,35 @@ export class TwitchBotApi {
    const v=await this.validate(c.accessToken,c.scopes);if(v.user_id!==c.providerUserId||v.login!.toLowerCase()!==(c.metadata.username??'').toLowerCase())return false;this.validated.set(key,Date.now());return true;
   }catch{return false}
  }
+ private async liveCredential(r:Connection):Promise<ProviderCredentialV1>{
+  const pin=this.pin(r.role,r.tenant,r.owner);if(pin&&(pin.providerUserId!==r.account||pin.login!==r.login))throw Error('Pinned identity changed');
+  const c=this.options.credentials?.get(r.tenant,'twitch',r.account);if(!c||c.state==='revoked'||c.state==='reauthorization-required')throw Error('Authorization unavailable');
+  const credential=await this.options.credentials!.resolve({tenantId:r.tenant,provider:'twitch',providerUserId:r.account});if(!credential||!await this.validateManagedCredential(r.tenant,credential))throw Error('Authorization unavailable');
+  return credential;
+ }
+ // Bot presence, the normal road (MT's order, 2026-12-29 05:41 CST):
+ // the sessions the in-process presence runner (bot-presence.ts) should
+ // have in chat right now — every desired connection whose workspace
+ // still allows it and whose credential resolves live, with the fresh
+ // access token in hand. This is the donor's getStoredTokens +
+ // ensureValidToken step, served from the authority's own store: the
+ // runner dials Twitch itself with what this returns, exactly as the
+ // donor's setupTwitchClient did. The Chat Gateway discovery road
+ // above is untouched and keeps its own consumer.
+ async desiredBotSessions():Promise<Array<{tenantId:string;channel:string;login:string;accessToken:string}>>{
+  if(!this.options.enabled||!this.options.credentials)return[];
+  const out:Array<{tenantId:string;channel:string;login:string;accessToken:string}>=[];
+  for(const r of this.db.prepare('SELECT * FROM twitch_bot_connections WHERE desired=1').all() as unknown as Connection[]){
+   if(!this.allowed(r))continue;
+   try{const credential=await this.liveCredential(r);out.push({tenantId:r.tenant,channel:r.channel,login:r.login,accessToken:credential.accessToken});}catch{/* not connectable tonight; the fleet surface states the reason */}
+  }
+  return out;
+ }
  private async discovery(req:IncomingMessage,res:ServerResponse,token:string){
   if(req.method!=='GET')return json(res,405,{message:'Use GET'});const p=this.options.auth.authorize(token,'providers:grant');if(p.actorType!=='service'||p.actorId!=='chat-gateway')throw new AuthDeniedError('Only Chat Gateway may discover bot connections');
   const connections=[];for(const r of this.db.prepare('SELECT * FROM twitch_bot_connections').all() as unknown as Connection[]){if(p.tenantMode!=='any'&&!p.tenantIds.includes(r.tenant))continue;
    let desired=this.options.enabled&&r.desired===1&&this.allowed(r);const key=r.tenant+':'+r.account;
-   try{const pin=this.pin(r.role,r.tenant,r.owner);if(pin&&(pin.providerUserId!==r.account||pin.login!==r.login))throw Error('Pinned identity changed');const c=this.options.credentials?.get(r.tenant,'twitch',r.account);desired=desired&&Boolean(c&&c.state!=='revoked'&&c.state!=='reauthorization-required');
-    if(desired){const credential=await this.options.credentials!.resolve({tenantId:r.tenant,provider:'twitch',providerUserId:r.account});if(!credential||!await this.validateManagedCredential(r.tenant,credential))throw Error('Authorization unavailable');}
-   }catch{desired=false;this.validated.delete(key)}
+   if(desired){try{await this.liveCredential(r)}catch{desired=false;this.validated.delete(key)}}
    connections.push({schemaVersion:1,tenantId:r.tenant,provider:'twitch',connectionId:'twitch-bot-'+hash(r.broadcaster+':'+r.account).slice(0,16),channelId:r.channel,providerAccountId:r.account,desired});
   }return json(res,200,{connections});
  }

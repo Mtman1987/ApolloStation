@@ -1,5 +1,6 @@
 import { HumanReferenceApi, HumanReferenceService } from "./human-reference-api.js";
 import {TwitchBotApi,parseTwitchBotRoles,type TwitchBotRole} from "./twitch-bot-api.js";
+import {createTwitchBotPresence} from "./bot-presence.js";
 import {RestreamLoginApi} from "./restream-login-api.js";
 import {normalizeTikTokLiveEvent} from "@spmt/commlink-core";
 import {PublicPersonaApi} from "./public-persona-api.js";
@@ -217,6 +218,16 @@ export function createSpmtService(options: SpmtServiceOptions) {
   let tursoSyncReport: TursoSyncReport | undefined;
   health.setDependency("turso-sync", "degraded", "not started");
   health.setDependency("outbound-integrations", runtimeMode === "sandbox" ? "degraded" : "ready", runtimeMode === "sandbox" ? "disabled by sandbox contract" : "enabled");
+  health.setDependency("twitch-bot-presence", "degraded", "not started");
+  // Bot presence, the normal road (MT's order, 2026-12-29 05:41 CST):
+  // this service holds the bot credentials in its own store, so it —
+  // not the Chat Gateway's reconcile machinery — dials the bot into
+  // chat, the way MT's legacy apps did it in-process. Started in
+  // listen() after the Turso hydrate, like the sync driver.
+  const botPresence = createTwitchBotPresence({
+    listSessions: () => twitchBots.desiredBotSessions(),
+    onStatus: (state, detail) => health.setDependency("twitch-bot-presence", state, detail),
+  });
   const sendDiscordDm = options.sendDiscordDm ?? (options.discordBotToken ? createDiscordDmSender(options.discordBotToken, fetchImpl) : undefined);
 
   if (options.sandboxFixtures) seedSandboxFixtures(control, data, publicBaseUrl);
@@ -1420,6 +1431,7 @@ export function createSpmtService(options: SpmtServiceOptions) {
         server.listen(port, host, () => {
           server.off("error", reject);
           startTursoSync();
+          if (runtimeMode === "production") botPresence.start();
           done();
         });
       });
@@ -1427,6 +1439,7 @@ export function createSpmtService(options: SpmtServiceOptions) {
     async close() {
       clearInterval(operatorTimer); clearInterval(mediaSweepTimer); clearInterval(stellarCapabilityTimer); clearInterval(stellarPrivacyTimer);
       if (tursoSyncDriver) { const driver = tursoSyncDriver; tursoSyncDriver = undefined; await driver.stop(); }
+      await botPresence.stop();
       // Final write-back before the stores close, so a deploy or restart
       // does not lose the last interval of sign-ins and session changes.
       if (runtimeMode === "production") {
