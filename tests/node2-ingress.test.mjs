@@ -73,6 +73,11 @@ test('Node 2 sends bare browser app navigations into the Apollo shell and proxie
     assert.equal(nav.headers.get('location'), 'https://shell.example/?app=streamweaver&view=integrations');
     const frame = await (await fetch(origin + '/apps/streamweaver?surface=shell', { headers: { accept: 'text/html' } })).json();
     assert.equal(frame.app, 'streamweaver');
+    const rootNav = await fetch(origin + '/', { headers: { accept: 'text/html' }, redirect: 'manual' });
+    assert.equal(rootNav.status, 302);
+    assert.equal(rootNav.headers.get('location'), 'https://shell.example/?app=streamweaver');
+    const rootTool = await (await fetch(origin + '/', { headers: { accept: '*/*' } })).json();
+    assert.equal(rootTool.app, 'streamweaver');
     const profile = await (await fetch(origin + '/v1/workspace/profile')).json();
     assert.equal(profile.app, 'spmt');
   } finally {
