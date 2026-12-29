@@ -787,6 +787,94 @@ export class SubActionRegistry {
       handler: 'handleDiscordSendMessage'
     });
 
+    this.register({
+      id: 5002,
+      name: 'Send Discord DM',
+      category: 'Discord/Messages',
+      description: 'Send a direct message to a Discord user',
+      fields: [
+        { name: 'userId', type: 'text', label: 'User ID', required: true },
+        { name: 'message', type: 'text', label: 'Message', required: true }
+      ],
+      handler: 'handleDiscordSendDM'
+    });
+
+    this.register({
+      id: 5003,
+      name: 'Add Discord Role',
+      category: 'Discord/Roles',
+      description: 'Add a role to a Discord user',
+      fields: [
+        { name: 'guildId', type: 'text', label: 'Guild ID', required: true },
+        { name: 'userId', type: 'text', label: 'User ID', required: true },
+        { name: 'roleId', type: 'text', label: 'Role ID', required: true }
+      ],
+      handler: 'handleDiscordAddRole'
+    });
+
+    this.register({
+      id: 5004,
+      name: 'Remove Discord Role',
+      category: 'Discord/Roles',
+      description: 'Remove a role from a Discord user',
+      fields: [
+        { name: 'guildId', type: 'text', label: 'Guild ID', required: true },
+        { name: 'userId', type: 'text', label: 'User ID', required: true },
+        { name: 'roleId', type: 'text', label: 'Role ID', required: true }
+      ],
+      handler: 'handleDiscordRemoveRole'
+    });
+
+    this.register({
+      id: 5005,
+      name: 'Create Discord Channel',
+      category: 'Discord/Channels',
+      description: 'Create a Discord channel',
+      fields: [
+        { name: 'guildId', type: 'text', label: 'Guild ID', required: true },
+        { name: 'channelName', type: 'text', label: 'Channel Name', required: true },
+        { name: 'channelType', type: 'select', label: 'Channel Type', required: false, default: 'GUILD_TEXT', options: [{ label: 'Text', value: 'GUILD_TEXT' }, { label: 'Voice', value: 'GUILD_VOICE' }] }
+      ],
+      handler: 'handleDiscordCreateChannel'
+    });
+
+    this.register({
+      id: 5006,
+      name: 'Delete Discord Channel',
+      category: 'Discord/Channels',
+      description: 'Delete a Discord channel',
+      fields: [
+        { name: 'channelId', type: 'text', label: 'Channel ID', required: true }
+      ],
+      handler: 'handleDiscordDeleteChannel'
+    });
+
+    this.register({
+      id: 5007,
+      name: 'React to Discord Message',
+      category: 'Discord/Messages',
+      description: 'Add a reaction to a Discord message',
+      fields: [
+        { name: 'channelId', type: 'text', label: 'Channel ID', required: true },
+        { name: 'messageId', type: 'text', label: 'Message ID', required: true },
+        { name: 'emoji', type: 'text', label: 'Emoji', required: true }
+      ],
+      handler: 'handleDiscordReactToMessage'
+    });
+
+    this.register({
+      id: 5008,
+      name: 'Update Discord Presence',
+      category: 'Discord/Presence',
+      description: 'Update the Discord bot presence',
+      fields: [
+        { name: 'status', type: 'select', label: 'Status', required: false, default: 'online', options: [{ label: 'Online', value: 'online' }, { label: 'Idle', value: 'idle' }, { label: 'Do Not Disturb', value: 'dnd' }, { label: 'Invisible', value: 'invisible' }] },
+        { name: 'activity', type: 'text', label: 'Activity', required: false },
+        { name: 'activityType', type: 'select', label: 'Activity Type', required: false, default: 'PLAYING', options: [{ label: 'Playing', value: 'PLAYING' }, { label: 'Streaming', value: 'STREAMING' }, { label: 'Listening', value: 'LISTENING' }, { label: 'Watching', value: 'WATCHING' }] }
+      ],
+      handler: 'handleDiscordUpdatePresence'
+    });
+
     // YouTube
     this.register({
       id: 6001,
