@@ -887,6 +887,115 @@ export class SubActionRegistry {
       handler: 'handleYouTubeSendMessage'
     });
 
+    this.register({
+      id: 6002,
+      name: 'Delete YouTube Chat Message',
+      category: 'YouTube/Chat',
+      description: 'Delete a message from YouTube live chat',
+      fields: [
+        { name: 'messageId', type: 'text', label: 'Message ID', required: true }
+      ],
+      handler: 'handleYouTubeDeleteMessage'
+    });
+
+    this.register({
+      id: 6003,
+      name: 'Timeout YouTube User',
+      category: 'YouTube/Moderation',
+      description: 'Timeout a user in YouTube live chat',
+      fields: [
+        { name: 'userId', type: 'text', label: 'User ID', required: true },
+        { name: 'duration', type: 'number', label: 'Duration (seconds)', required: false, default: 300 }
+      ],
+      handler: 'handleYouTubeTimeoutUser'
+    });
+
+    this.register({
+      id: 6004,
+      name: 'Ban YouTube User',
+      category: 'YouTube/Moderation',
+      description: 'Ban a user from YouTube live chat',
+      fields: [
+        { name: 'userId', type: 'text', label: 'User ID', required: true }
+      ],
+      handler: 'handleYouTubeBanUser'
+    });
+
+    this.register({
+      id: 6005,
+      name: 'Unban YouTube User',
+      category: 'YouTube/Moderation',
+      description: 'Unban a user in YouTube live chat',
+      fields: [
+        { name: 'userId', type: 'text', label: 'User ID', required: true }
+      ],
+      handler: 'handleYouTubeUnbanUser'
+    });
+
+    this.register({
+      id: 6006,
+      name: 'Mod YouTube User',
+      category: 'YouTube/Moderation',
+      description: 'Make a user a moderator in YouTube live chat',
+      fields: [
+        { name: 'userId', type: 'text', label: 'User ID', required: true }
+      ],
+      handler: 'handleYouTubeModUser'
+    });
+
+    this.register({
+      id: 6007,
+      name: 'Unmod YouTube User',
+      category: 'YouTube/Moderation',
+      description: 'Remove moderator from a user in YouTube live chat',
+      fields: [
+        { name: 'userId', type: 'text', label: 'User ID', required: true }
+      ],
+      handler: 'handleYouTubeUnmodUser'
+    });
+
+    this.register({
+      id: 6008,
+      name: 'Set YouTube Broadcast Title',
+      category: 'YouTube/Broadcast',
+      description: 'Set the YouTube broadcast title (1-100 characters)',
+      fields: [
+        { name: 'title', type: 'text', label: 'Title', required: true }
+      ],
+      handler: 'handleYouTubeSetBroadcastTitle'
+    });
+
+    this.register({
+      id: 6009,
+      name: 'Set YouTube Broadcast Description',
+      category: 'YouTube/Broadcast',
+      description: 'Set the YouTube broadcast description (empty clears it, at most 5000 characters)',
+      fields: [
+        { name: 'description', type: 'text', label: 'Description', required: true }
+      ],
+      handler: 'handleYouTubeSetBroadcastDescription'
+    });
+
+    this.register({
+      id: 6010,
+      name: 'Get YouTube Viewer Count',
+      category: 'YouTube/Broadcast',
+      description: 'Get the YouTube viewer count into a variable',
+      fields: [
+        { name: 'variableName', type: 'text', label: 'Variable Name', required: false, default: 'youtubeViewerCount' }
+      ],
+      handler: 'handleYouTubeGetViewerCount'
+    });
+
+    this.register({
+      id: 6011,
+      name: 'Get YouTube Stream Info',
+      category: 'YouTube/Broadcast',
+      description: 'Get YouTube stream id, title, description, status, and viewer count into variables',
+      fields: [],
+      handler: 'handleYouTubeGetStreamInfo'
+    });
+
     // ====================
     // NEW: Voice Commands
     // ====================

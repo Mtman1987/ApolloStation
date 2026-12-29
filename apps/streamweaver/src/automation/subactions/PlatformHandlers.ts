@@ -300,6 +300,9 @@ export class YouTubeHandlers {
       if (!userId) {
         return { success: false, error: 'YouTube userId is required for timeout user.' };
       }
+      if (!Number.isFinite(duration) || duration <= 0) {
+        return { success: false, error: 'YouTube timeout duration must be a positive number of seconds.' };
+      }
 
       if (this.youtubeService?.timeoutUser) {
         await this.youtubeService.timeoutUser(userId, duration);
@@ -452,7 +455,7 @@ export class YouTubeHandlers {
   }
 
   static async handleYouTubeGetViewerCount(subAction: SubAction, context: ExecutionContext): Promise<SubActionHandlerResult> {
-    const variableName = subAction.variableName || 'youtubeViewerCount';
+    const variableName = replaceVariables(subAction.variableName || 'youtubeViewerCount', context);
     
     try {
       console.log(`[YouTube] Get viewer count`);
