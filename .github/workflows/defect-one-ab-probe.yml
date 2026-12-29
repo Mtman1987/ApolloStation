@@ -1,0 +1,21 @@
+name: Defect One fix A/B probe (temporary)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  touched-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run build
+      - name: Touched tests
+        run: node --test tests/provider-grant-api.test.mjs tests/auth.test.mjs tests/streamweaver-twitch-grants.test.mjs tests/streamweaver-provider-runtime.test.mjs tests/kill-switch.test.mjs
