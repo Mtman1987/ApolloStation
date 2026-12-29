@@ -607,6 +607,17 @@ export function createTursoSyncDriver(options: {
     start() {
       if (pollTimer) return;
       stopped = false;
+      // Bootstrap (Slice 21 step-5 fix): the gate below counts the dirty
+      // table, but that table, its triggers, and the first dirty-marking
+      // are installed by prepareTursoSyncTracking — which otherwise runs
+      // only inside a drain. On a fresh store the two waited on each other
+      // forever (no table -> no pending -> no drain -> no table). Prepare
+      // here, before the first gate check: it is idempotent and local-only
+      // (SQLite on this machine, no remote connection), so the driver's
+      // idle property — zero remote calls while nothing changed — is
+      // untouched, and rows that already exist locally are marked and
+      // drained by the first poll.
+      prepareTursoSyncTracking({ databasePath: options.databasePath });
       check();
       pollTimer = setInterval(check, pollMs); pollTimer.unref();
       sweepTimer = setInterval(check, sweepMs); sweepTimer.unref();
