@@ -172,9 +172,10 @@ export class TwitchBotApi {
   // bot flow. Account linking and onboarding keep their existing handlers.
   const sharedCallback=url.pathname===SHARED_CALLBACK&&!!url.searchParams.get('state')&&!!this.db.prepare('SELECT id FROM twitch_bot_pending WHERE id=?').get(hash(url.searchParams.get('state')!));
   if(!sharedCallback&&!url.pathname.startsWith(ROOT+'/')&&url.pathname!==ROOT&&url.pathname!=='/v1/chat/twitch-bot-connections')return false;
+  let pending:Pending|undefined;
   try{const token=this.options.accessToken(req);if(!token)return json(res,401,{message:'Sign in to manage Twitch bots'});
    if(url.pathname==='/v1/chat/twitch-bot-connections')return await this.discovery(req,res,token);
-   const callback=sharedCallback||url.pathname===ROOT+'/callback',state=url.searchParams.get('state')??'';let pending:Pending|undefined;
+   const callback=sharedCallback||url.pathname===ROOT+'/callback',state=url.searchParams.get('state')??'';
    if(callback){if(!state||cookie(req)!==state)throw Error('Bot authorization expired. Start again.');const r=this.db.prepare('SELECT body FROM twitch_bot_pending WHERE id=? AND expires>?').get(hash(state),Date.now());if(!r)throw Error('Bot authorization expired. Start again.');pending=JSON.parse(String(r.body));}
    const tenant=pending?.tenant??String(req.headers['x-spmt-tenant']??url.searchParams.get('tenantId')??'');if(!tenant)throw Error('Choose a workspace');
    const p=this.options.auth.authorize(token,req.method==='GET'&&url.pathname===ROOT?'identity:read':'identity:write',tenant);if(p.actorType!=='user')throw new AuthDeniedError('Use your signed-in account');
