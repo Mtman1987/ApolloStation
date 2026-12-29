@@ -1,37 +1,55 @@
-// Slice 21 foundation leg — open MT's NEW Turso account (MT's order, main
-// chat 2026-12-28 ~22:02 CST: "TURSO_TOKEN is made whats not made was the
-// database i wanted you to use that token to open the account I made and
-// set it up"). Run ONLY by .github/workflows/turso-new-account-setup.yml.
+// Slice 21 foundation leg — open MT's NEW Turso account and create the
+// Apollo database in it, EMPTY. Run ONLY by
+// .github/workflows/turso-new-db-setup.yml.
+//
+// MT's orders, in his words and in order:
+//   - 2026-12-28 ~22:02 CST (main chat): "TURSO_TOKEN is made whats not
+//     made was the database i wanted you to use that token to open the
+//     account I made and set it up I dont know what sql even means."
+//   - 2026-12-28 22:47 CST (correction, asked 3 times in 3 channels):
+//     the old Turso account is locked and abandoned; create a NEW
+//     database in the new account and DO NOT SEED IT — start from
+//     scratch. The old ledger does NOT migrate. Finished = the new
+//     empty database created, wired, and answering from the live nodes.
+//
+// The 22:47 correction SUPERSEDES this script's earlier reading that one
+// staging table (apollo_recovered_json_stage_v1, 5,748 documents) had to
+// be copied from the old database because the deploy preflight demands
+// it. That copy was old-account data landing in the new database under
+// the name of setup; it is removed, not renamed. The preflight's staging
+// check is a gate this crew wrote; it cannot be satisfied against an
+// empty database, and it is reported as the named blocker in
+// SLICE-21-WALKED-ROADS.md for the main seat's ruling — it is not
+// satisfied by seeding. This script therefore never reads the old
+// database at all: it takes no old-database input, in any step.
 //
 // What this does, in order:
 //   1. Lists the new account's organizations and groups via the Turso
 //      Platform API, using the sealed platform token MT made
 //      (Actions secret TURSO_TOKEN — the account key; it is never
 //      overwritten and never printed).
-//   2. Creates the Apollo database ("apollo") in the group whose primary
-//      location is iad, unless the account's own groups say otherwise —
-//      then it follows the account and the report says so.
+//   2. Creates the Apollo database ("apollo") in the account's group,
+//      at the location reconciled from the account's own location list
+//      (iad ordered; the platform's keys are cloud-region codes — the
+//      account's list governs and the choice is printed).
 //   3. Mints a database auth token for the new database (never printed).
-//   4. Copies exactly one table from the OLD database —
-//      apollo_recovered_json_stage_v1 — because the existing deploy
-//      preflight refuses to deploy unless the shared database holds
-//      exactly 5,748 staged documents (16 nebula-legacy-global + 5,732
-//      streamweaver). That copy is setup the existing gate itself
-//      imposes; it is NOT the live-data migration, which remains behind
-//      MT's word on the rebuilt sync's behavior description (standing
-//      rule, 2026-12-28 ~21:28 CST). The copy is verified by count on
-//      the new database before anything is sealed.
+//   4. Verifies the new database is EMPTY — a data-plane read of its
+//      table list against the new database itself. Any table present
+//      stops the run before anything is sealed: under MT's order an
+//      unexpected table is a stop, not a cleanup job.
 //   5. Seals the pair under the names the existing deploy workflow
 //      already maps — TURSO_DATABASE_URL, NODE1_TURSO_AUTH_TOKEN,
 //      NODE2_TURSO_AUTH_TOKEN — via the repo-admin road. No new secret
 //      names are invented. Values move only inside this run; the log
-//      prints names, org, group, location, and counts only.
+//      prints names, org, group, location, and the table list only.
 //
 // Sealing the pair does NOT wire any node to the new account by itself:
-// no node deploy may dispatch until the rebuilt sync is merged (the
-// standing rule forbids the current sync touching the new account).
-// This workflow is dispatch-only and idempotent: re-running it reuses
-// the existing database and skips a staging copy that already verifies.
+// no node deploy may dispatch until the rebuilt sync is merged (MT's
+// standing rule, 2026-12-28 ~21:28 CST — the current sync never touches
+// the new account), and the first deploy after that also faces the
+// preflight blocker named above. This workflow is dispatch-only and
+// one-shot: a re-run reuses the existing database and re-verifies its
+// emptiness before sealing anything.
 
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -42,9 +60,6 @@ const execFileAsync = promisify(execFile);
 const PLATFORM_API = "https://api.turso.tech/v1";
 const DATABASE_NAME = "apollo";
 const PREFERRED_LOCATION = "iad";
-const STAGE_TABLE = "apollo_recovered_json_stage_v1";
-const EXPECTED_BY_SOURCE = { "nebula-legacy-global": 16, streamweaver: 5732 };
-const EXPECTED_TOTAL = 5748;
 const REPO = "Mtman1987/ApolloStation";
 
 function required(name) {
@@ -76,8 +91,6 @@ async function sealSecret(name, value) {
 
 async function main() {
   const platformToken = required("TURSO_PLATFORM_TOKEN");
-  const oldUrl = required("EXISTING_TURSO_DATABASE_URL");
-  const oldToken = required("EXISTING_NODE1_TURSO_AUTH_TOKEN");
 
   // 1. Organizations and groups.
   const orgs = await platform("/organizations", platformToken);
@@ -90,28 +103,29 @@ async function main() {
   // (the old database's hostname carries aws-us-east-1, and a literal
   // "iad" is refused as an invalid location — run 52451129109). Ask the
   // account for its location list and reconcile: a literal iad if the
-  // account offers one, else the old database's own region code, else
-  // the account's first location — the choice is printed either way.
+  // account offers one, else an aws-us-east-1 code (the old database's
+  // region, named in MT's order as the match target), else the account's
+  // first location — the choice is printed either way. This reads only
+  // the NEW account's own metadata; nothing is read from the old account.
   const locationsRaw = await platform("/locations", platformToken);
   const locationCodes = (Array.isArray(locationsRaw) ? locationsRaw : locationsRaw.locations ?? []).map((entry) =>
     typeof entry === "string" ? entry : entry.code ?? entry.name ?? "",
   ).filter(Boolean);
   console.log(`account locations: ${locationCodes.join(", ")}`);
-  const oldRegion = /libsql:\/\/[^/]*?\.([a-z]{3}-[a-z]+-\d)\.turso\.io/.exec(oldUrl)?.[1] ?? null;
   const chosenLocation =
     locationCodes.find((code) => code === PREFERRED_LOCATION) ??
-    locationCodes.find((code) => code === oldRegion) ??
     locationCodes.find((code) => code.endsWith("us-east-1")) ??
     locationCodes[0];
   if (!chosenLocation) throw new Error("The account lists no locations to create a group in");
-  console.log(`chosen location: ${chosenLocation} (ordered: ${PREFERRED_LOCATION}; old database region: ${oldRegion ?? "unknown"})`);
+  console.log(`chosen location: ${chosenLocation} (ordered: ${PREFERRED_LOCATION})`);
 
   const groupsRaw = await platform(`/organizations/${org}/groups`, platformToken);
   const groups = Array.isArray(groupsRaw) ? groupsRaw : groupsRaw.groups ?? [];
   if (groups.length === 0) {
-    // A fresh account can have no groups at all (first run of this setup,
-    // 2026-12-29: org listed, zero groups). The account has no default to
-    // follow, so create the default group at the reconciled location.
+    // A fresh account can have no groups at all (first runs of this
+    // setup, 2026-12-29: org listed, zero groups). The account has no
+    // default to follow, so create the default group at the reconciled
+    // location.
     const createdGroup = await platform(`/organizations/${org}/groups`, platformToken, {
       method: "POST",
       body: JSON.stringify({ name: "default", location: chosenLocation }),
@@ -130,6 +144,8 @@ async function main() {
   console.log(`chosen group: ${group.name} (primary location ${group.primary ?? "unknown"})`);
 
   // 2. The database: reuse if present, else create in the chosen group.
+  // Creation makes an EMPTY database — no seed, no schema, no data is
+  // applied here or anywhere else in this run (MT, 2026-12-28 22:47 CST).
   const databases = await platform(`/organizations/${org}/databases`, platformToken);
   const listed = Array.isArray(databases) ? databases : databases.databases ?? [];
   let database = listed.find((candidate) => candidate.Name === DATABASE_NAME || candidate.name === DATABASE_NAME);
@@ -156,76 +172,32 @@ async function main() {
   if (!newToken) throw new Error("The platform API did not return a database token");
   console.log("database token minted (value not printed)");
 
-  // 4. The staging-table copy the existing deploy gate imposes.
-  const oldDb = new TursoHttpAdapter({ url: oldUrl, authToken: oldToken });
+  // 4. Verify the new database is EMPTY, from the new database itself.
+  // Under MT's no-seed order the expected user-table list is empty
+  // (SQLite internal tables, sqlite_%, are not user data and are listed
+  // apart). Anything else stops the run before sealing — the state is
+  // reported, never cleaned up silently.
   const newDb = new TursoHttpAdapter({ url: newUrl, authToken: newToken });
-  const ddlRows = await oldDb.execute(
-    "SELECT sql FROM sqlite_master WHERE type='table' AND name=?",
-    [STAGE_TABLE],
+  const tablesResult = await newDb.execute(
+    "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name",
+    [],
     true,
   );
-  if (!ddlRows.rows.length) throw new Error(`The old database has no ${STAGE_TABLE} table; the gate's premise is wrong, stopping`);
-  const ddl = String(ddlRows.rows[0][0]);
-  const columnsResult = await oldDb.execute(`PRAGMA table_info(${STAGE_TABLE})`, [], true);
-  const columns = columnsResult.rows.map((row) => String(row[1]));
-  if (!columns.includes("source")) throw new Error(`The staging table has no source column; columns seen: ${columns.join(",")}`);
-  console.log(`staging table columns: ${columns.join(", ")}`);
-
-  const existingTable = await newDb.execute(
-    "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
-    [STAGE_TABLE],
-    true,
-  );
-  if (!existingTable.rows.length) {
-    await newDb.execute(ddl);
-    console.log("staging table created on the new database");
+  const allTables = tablesResult.rows.map((row) => String(row[0]));
+  const userTables = allTables.filter((name) => !name.startsWith("sqlite_"));
+  console.log(`new database tables: ${allTables.length ? allTables.join(", ") : "(none)"}`);
+  if (userTables.length) {
+    throw new Error(
+      `The new database is NOT empty — it holds table(s): ${userTables.join(", ")}. MT ordered an empty start (2026-12-28 22:47 CST); refusing to seal. Nothing was written by this run.`,
+    );
   }
-  const countBefore = await newDb.execute(`SELECT COUNT(*) FROM ${STAGE_TABLE}`, [], true);
-  const alreadyThere = Number(countBefore.rows[0]?.[0] ?? 0);
-  if (alreadyThere === 0) {
-    const pageSize = 250;
-    const insertSql = `INSERT INTO ${STAGE_TABLE} (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`;
-    let copied = 0;
-    for (let offset = 0; ; offset += pageSize) {
-      const page = await oldDb.execute(
-        `SELECT ${columns.join(", ")} FROM ${STAGE_TABLE} ORDER BY rowid LIMIT ${pageSize} OFFSET ${offset}`,
-        [],
-        true,
-      );
-      if (!page.rows.length) break;
-      for (let i = 0; i < page.rows.length; i += 100) {
-        const batch = page.rows.slice(i, i + 100);
-        await newDb.pipeline(batch.map((row) => ({ sql: insertSql, args: row, wantRows: false })));
-      }
-      copied += page.rows.length;
-      console.log(`staging copy progress: ${copied}`);
-      if (page.rows.length < pageSize) break;
-    }
-    console.log(`staging copy complete: ${copied} rows`);
-  } else {
-    console.log(`staging table already holds ${alreadyThere} rows on the new database; copy skipped`);
-  }
-
-  // Verify on the NEW database, from the new database itself.
-  const verifyCount = await newDb.execute(`SELECT COUNT(*) FROM ${STAGE_TABLE}`, [], true);
-  const verifyBySource = await newDb.execute(`SELECT source, COUNT(*) FROM ${STAGE_TABLE} GROUP BY source`, [], true);
-  const total = Number(verifyCount.rows[0]?.[0] ?? 0);
-  const bySource = Object.fromEntries(verifyBySource.rows.map((row) => [String(row[0]), Number(row[1])]));
-  console.log(`new database staging verification: total=${total} bySource=${JSON.stringify(bySource)}`);
-  if (
-    total !== EXPECTED_TOTAL ||
-    bySource["nebula-legacy-global"] !== EXPECTED_BY_SOURCE["nebula-legacy-global"] ||
-    bySource.streamweaver !== EXPECTED_BY_SOURCE.streamweaver ||
-    Object.keys(bySource).length !== 2
-  ) {
-    throw new Error("The new database's staging state does not match the gate's expected 5,748 (16 + 5,732); refusing to seal");
-  }
+  console.log("new database verified EMPTY (no user tables)");
 
   // 5. Seal the pair under the names the deploy workflow already maps.
   await sealSecret("TURSO_DATABASE_URL", newUrl);
   await sealSecret("NODE1_TURSO_AUTH_TOKEN", newToken);
   await sealSecret("NODE2_TURSO_AUTH_TOKEN", newToken);
-  console.log(`setup complete: database=${DATABASE_NAME} group=${group.name} location=${group.primary ?? chosenLocation}`);
+  console.log(`setup complete: database=${DATABASE_NAME} group=${group.name} location=${group.primary ?? chosenLocation} tables=0 (empty, as ordered)`);
 }
 
 await main();
