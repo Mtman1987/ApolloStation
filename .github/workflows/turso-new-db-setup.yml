@@ -42,9 +42,24 @@ jobs:
         with:
           node-version: 22
       - name: Create the database EMPTY and seal the pair
+        id: setup
         env:
           # The account key MT made (name kept exactly as he made it).
           TURSO_PLATFORM_TOKEN: ${{ secrets.TURSO_TOKEN }}
           # The repo-admin road seals the pair into the existing slots.
           GH_TOKEN: ${{ secrets.SPMT_GITHUB_ADMIN_TOKEN }}
-        run: node scripts/turso-new-account-setup.mjs
+        run: |
+          set -o pipefail
+          node scripts/turso-new-account-setup.mjs 2>&1 | tee setup-output.log
+      # The crew's API road cannot download job logs (the signed-URL
+      # redirect is refused), so the run posts its own output to the
+      # fleet diagnostics issue, on success and on failure alike. The
+      # script prints names, org, group, location, and counts only —
+      # never a value — so its output is safe to post by design.
+      - name: Post the setup output to the diagnostics issue
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ secrets.SPMT_GITHUB_ADMIN_TOKEN }}
+        run: |
+          { echo "Turso new-database setup run ${{ github.run_id }} — script step outcome: ${{ steps.setup.outcome }}. Script output (names/counts only, by the script's design):"; echo '```'; tail -60 setup-output.log; echo '```'; } > comment.md
+          gh issue comment 775 --repo Mtman1987/ApolloStation --body-file comment.md
