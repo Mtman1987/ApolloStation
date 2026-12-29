@@ -107,7 +107,7 @@ export interface KillSwitchCoverDurable {
 
 export class KillSwitchCoverStore {
   private readonly db: DatabaseSync;
-  private readonly durable?: KillSwitchCoverDurable;
+  private readonly durable: KillSwitchCoverDurable | undefined;
   constructor(path: string, durable?: KillSwitchCoverDurable) {
     if (!path) throw new Error("Kill switch cover database path is required");
     this.durable = durable;
