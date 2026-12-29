@@ -71,8 +71,46 @@ async function platform(path, platformToken, init = {}) {
   return text ? JSON.parse(text) : {};
 }
 
+// Direct GitHub API call (bounded, failures name their path). Used for
+// the pre-seal probe: run 52460054406 (2026-12-29T06:43Z) proved every
+// direct-API call in this road answers in seconds, while the one
+// opaque external process — the gh CLI performing the first seal —
+// stalled silently past its 60-second bound and was killed with no
+// stderr to name its reason. The probe proves (or names) the API road
+// with the admin token before any seal depends on it.
+async function githubApi(path, token) {
+  let response;
+  try {
+    response = await fetch(`https://api.github.com${path}`, {
+      signal: AbortSignal.timeout(30_000),
+      headers: {
+        authorization: `Bearer ${token}`,
+        accept: "application/vnd.github+json",
+        "x-github-api-version": "2022-11-28",
+      },
+    });
+  } catch (error) {
+    throw new Error(`GitHub API GET ${path} did not answer: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const text = await response.text();
+  if (!response.ok) {
+    throw new Error(`GitHub API GET ${path} failed: HTTP ${response.status}: ${text.slice(0, 300)}`);
+  }
+  return text ? JSON.parse(text) : {};
+}
+
 async function sealSecret(name, value) {
-  await execFileAsync("gh", ["secret", "set", name, "--repo", REPO], { input: value, timeout: 60_000 });
+  try {
+    await execFileAsync("gh", ["secret", "set", name, "--repo", REPO], {
+      input: value,
+      timeout: 120_000,
+      env: { ...process.env, GH_PROMPT_DISABLED: "1" },
+    });
+  } catch (error) {
+    const stdout = typeof error?.stdout === "string" ? error.stdout.slice(0, 500) : "";
+    const stderr = typeof error?.stderr === "string" ? error.stderr.slice(0, 500) : "";
+    throw new Error(`gh secret set ${name} failed (code=${error?.code ?? "null"} signal=${error?.signal ?? "null"} killed=${error?.killed ?? "false"}): stdout=${stdout || "(empty)"} stderr=${stderr || "(empty)"}`);
+  }
   console.log(`sealed: ${name}`);
 }
 
@@ -126,6 +164,15 @@ async function main() {
     throw new Error(`The new database is NOT empty — it holds: ${userObjects.map((e) => `${e.type}:${e.name}`).join(", ")}. MT ordered an empty start; refusing to seal. Nothing was written by this run.`);
   }
   console.log("new database verified EMPTY (zero user tables, zero user indexes)");
+
+  // 3.5 Probe the GitHub secrets API road directly (bounded, with the
+  // admin token the seals will spend) before any seal depends on it:
+  // if this road is broken it names itself here, in seconds, instead
+  // of inside an opaque subprocess.
+  const adminToken = required("GH_TOKEN");
+  const publicKey = await githubApi(`/repos/${REPO}/actions/secrets/public-key`, adminToken);
+  if (!publicKey.key_id) throw new Error("The GitHub secrets public-key probe returned no key_id; refusing to seal against an unproven road.");
+  console.log(`github secrets road probed: public-key endpoint answered (key_id ${publicKey.key_id})`);
 
   // 4. Seal the pair under the names the deploy workflow already maps.
   await sealSecret("TURSO_DATABASE_URL", url);
