@@ -34,7 +34,7 @@ test("presence forwards to the gateway socket, gated like the family", () => {
   assert.match(runtime, /\.\.\.\(discordPresence \? \{ discordPresence \} : \{\}\)/);
   assert.match(runtime, /connectionId: connection\.connectionId/);
   // Wired only in provider egress mode, never in shadow/simulation.
-  assert.match(service, /egressMode==="provider"\?\{discordPresence:/);
+  assert.match(service, /egressMode==="provider"\?\{killSwitchListener:\{channels:killSwitchListenerChannels\},discordPresence:/);
   assert.match(service, /adapters\.discord\.updateDiscordPresence\(input\)/);
   // Opcode 3 on the live socket, remembered and re-sent on reconnect.
   assert.match(drivers, /JSON\.stringify\(\{ op: 3, d: \{ since:/);
