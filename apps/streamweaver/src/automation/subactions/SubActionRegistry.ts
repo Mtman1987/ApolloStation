@@ -1158,6 +1158,50 @@ export class SubActionRegistry {
       handler: 'handleWelcomeWagonToggle'
     });
 
+    // Typed and executor-routed, but never registered, so no automation
+    // could be built with them: GET_COMMANDS (1013), OBS_SET_MEDIA_SOURCE
+    // (322), and VOICE_REPLY_PROMPT (9101). Fields match what their
+    // handlers read; defaults match the handlers' own fallbacks.
+    this.register({
+      id: 1013,
+      name: 'Get Commands',
+      category: 'Actions/Control',
+      description: 'List this tenant\'s commands into a variable',
+      fields: [
+        { name: 'variableName', type: 'variable', label: 'Variable Name', required: false, default: 'commands' }
+      ],
+      handler: 'handleGetCommands'
+    });
+
+    this.register({
+      id: 322,
+      name: 'Set Media Source File',
+      category: 'OBS/Sources',
+      description: 'Point an OBS media source at a local file',
+      fields: [
+        { name: 'sourceName', type: 'text', label: 'Source Name', required: true },
+        { name: 'fileName', type: 'text', label: 'File Path', required: true },
+        { name: 'connectionId', type: 'select', label: 'OBS Connection', required: false }
+      ],
+      handler: 'handleOBSSetMediaSource'
+    });
+
+    this.register({
+      id: 9101,
+      name: 'Voice Reply Prompt',
+      category: 'Voice/Control',
+      description: 'Read the chat message aloud and prompt for a voice reply',
+      fields: [
+        { name: 'readbackTemplate', type: 'text', label: 'Readback Template', required: false, default: '%userName% said %message%' },
+        { name: 'voice', type: 'text', label: 'Voice', required: false },
+        { name: 'waitMs', type: 'number', label: 'Wait Before Recording (ms)', required: false, default: 5000, min: 0 },
+        { name: 'recordMs', type: 'number', label: 'Recording Length (ms)', required: false, default: 10000, min: 1 },
+        { name: 'autoSend', type: 'boolean', label: 'Send Reply Automatically', default: true },
+        { name: 'useBot', type: 'boolean', label: 'Send as Bot Account', default: true }
+      ],
+      handler: 'handleVoiceReplyPrompt'
+    });
+
     console.log(`SubActionRegistry initialized with ${this.definitions.size} sub-actions`);
   }
 
