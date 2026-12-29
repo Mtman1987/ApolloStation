@@ -533,6 +533,18 @@ export async function hydrateSpmtFromTurso(options: { authority: AuthorityLike; 
       await fillLocalTable(db, local, report, "spmt_account_setup_tickets", "account_setup_tickets", ["token_hash"], "CREATE TABLE IF NOT EXISTS account_setup_tickets(token_hash TEXT PRIMARY KEY,purpose TEXT NOT NULL,user_id TEXT NOT NULL,tenant_id TEXT NOT NULL,expires_at TEXT NOT NULL,used_at TEXT,body TEXT NOT NULL) STRICT");
       await fillLocalTable(db, local, report, "spmt_twitch_bot_connections", "twitch_bot_connections", ["tenant", "broadcaster"], "CREATE TABLE IF NOT EXISTS twitch_bot_connections(tenant TEXT NOT NULL,broadcaster TEXT NOT NULL,owner TEXT NOT NULL,channel TEXT NOT NULL,account TEXT NOT NULL,login TEXT NOT NULL,role TEXT NOT NULL,desired INTEGER NOT NULL,PRIMARY KEY(tenant,broadcaster))");
       await fillLocalTable(db, local, report, "spmt_provider_credentials", "provider_credentials", ["id"], "CREATE TABLE IF NOT EXISTS provider_credentials(id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, provider TEXT NOT NULL, provider_user_id TEXT NOT NULL, state TEXT NOT NULL, revision INTEGER NOT NULL, expires_at TEXT NOT NULL, refresh_owner TEXT, refresh_expires_at TEXT, sealed_credentials TEXT NOT NULL, updated_at TEXT NOT NULL, body TEXT NOT NULL, UNIQUE(tenant_id,provider,provider_user_id)) STRICT");
+      // Foundation Batch 2 (Slice 21): Commlink's records restore by
+      // the same direct fill. Conversations and messages are the
+      // donor's layer-one durable mail — a restart that brought back
+      // the owner's identity but not their Commlink mail was the same
+      // loss shape as the bot authorization above. commlink_live_chat
+      // restores as live-lane continuity only (the window, not the
+      // archive — see the mirror entry in turso-sync.ts). The local
+      // DDLs are the owning packages' own CREATE statements
+      // (platform-data-sqlite, commlink-core), verbatim.
+      await fillLocalTable(db, local, report, "spmt_commlink_conversations", "commlink_conversations", ["id"], "CREATE TABLE IF NOT EXISTS commlink_conversations(id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL,participants TEXT NOT NULL,updated_at TEXT NOT NULL,body TEXT NOT NULL) STRICT");
+      await fillLocalTable(db, local, report, "spmt_commlink_messages", "commlink_messages", ["id"], "CREATE TABLE IF NOT EXISTS commlink_messages(id TEXT PRIMARY KEY,tenant_id TEXT NOT NULL,conversation_id TEXT NOT NULL,recipients TEXT NOT NULL,text_search TEXT NOT NULL,created_at TEXT NOT NULL,body TEXT NOT NULL) STRICT");
+      await fillLocalTable(db, local, report, "spmt_commlink_live_chat", "commlink_live_chat", ["id"], "CREATE TABLE IF NOT EXISTS commlink_live_chat(id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, provider TEXT NOT NULL, connection_id TEXT NOT NULL, channel_id TEXT NOT NULL, message_id TEXT NOT NULL, occurred_at TEXT NOT NULL, text TEXT NOT NULL, provider_user_id TEXT NOT NULL, canonical_user_id TEXT, username TEXT NOT NULL, body TEXT NOT NULL) STRICT");
     } finally {
       local.close();
     }
