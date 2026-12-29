@@ -1,8 +1,8 @@
 typecheck errors:
 (no error lines above means the typecheck is clean)
-# tests 78
+# tests 81
 # suites 0
-# pass 78
+# pass 81
 # fail 0
 # cancelled 0
 # skipped 0
