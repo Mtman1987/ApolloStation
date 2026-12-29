@@ -4,7 +4,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { mergeNebulaRuntimeConfig, resolveNebulaServerTarget } from "./nebula-runtime-config.mjs";
+import { mergeNebulaRuntimeConfig, resolveNebulaServerTarget, NEBULA_ARCADE_OWNER_TENANT_ID } from "./nebula-runtime-config.mjs";
 import { optionalWorkerEnabled } from "./worker-flags.mjs";
 import { superviseServices } from "./service-supervisor.mjs";
 import { restoreLoungeState } from "./lounge-persistence.mjs";
@@ -224,10 +224,14 @@ if (nebulaConfigRequested) {
       (nebulaDashboardChannelId ? " with dashboard channel." : "; dashboard deferred until NEBULA_ARCADE_CHANNEL_ID is set."));
   }
   const supportedProviders = new Set(["twitch", "discord", "kick", "youtube"]);
+  // Owner-central fence (MT ruling, 2026-12-29): Nebula's generated
+  // configuration takes channels from the owner tenant's connections
+  // only. Other tenants' connections still serve their own apps through
+  // the Chat Gateway; they never become Nebula tenants or channels.
   const tenantsById = new Map();
   for (const connection of nebulaConnections) {
     if (!connection || connection.schemaVersion !== 1 || connection.desired !== true ||
-        !supportedProviders.has(connection.provider) ||
+        !supportedProviders.has(connection.provider) || connection.tenantId !== NEBULA_ARCADE_OWNER_TENANT_ID ||
         typeof connection.tenantId !== "string" || !connection.tenantId.trim() ||
         typeof connection.connectionId !== "string" || !connection.connectionId.trim() ||
         typeof connection.channelId !== "string" || !connection.channelId.trim()) continue;
@@ -258,10 +262,10 @@ if (nebulaConfigRequested) {
     try { suppliedConfig = JSON.parse(process.env.NEBULA_ARCADE_RUNTIME_CONFIG_JSON); }
     catch { throw new Error("NEBULA_ARCADE_RUNTIME_CONFIG_JSON must contain valid JSON."); }
   }
-  // A saved runtime config may carry tenant-level settings but be stale or
-  // channel-empty. Always merge the live Chat Gateway registry into it so the
-  // Nebula ingress consumer is attached to the exact active provider channels.
-  // Preserve saved tenant settings while always adding the active Chat Gateway channel registry.
+  // A saved runtime config may carry owner-tenant settings but be stale or
+  // channel-empty. Always merge the owner tenant's live Chat Gateway
+  // channels into it so the Nebula ingress consumer is attached to the
+  // exact active owner channels; the merge fences out every other tenant.
   const mergedConfig = mergeNebulaRuntimeConfig(suppliedConfig, autoConfig);
   const nebulaConfig = writeVersionedRuntimeConfig({
     json: JSON.stringify(mergedConfig),

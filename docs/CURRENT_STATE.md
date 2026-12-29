@@ -73,7 +73,7 @@ Code presence and offline tests do not equal live-provider acceptance. Treat the
 | SPMT Service | Identity/session, authority, app registry, grants, shared facts and provider authorization | Live owner acceptance, durable recovery/restore and cross-node service identity proof |
 | Chat Gateway | Provider-neutral connections, normalization, dedupe, cursor/reconnect and consumer delivery | Real provider OAuth/connections, reconnect and tenant-isolation acceptance |
 | StreamWeaver | Commands, personas, rewards, provider consumer and worker composition | Live Twitch/Discord workflows, Kokoro/TTS audibility, persistence/restart and owner acceptance |
-| Nebula Arcade | Game hub, Tag, Quackverse, game actions/widgets and provider integration foundation | Live provider/channel discovery, game/reward behavior, restart/restore and tenant acceptance |
+| Nebula Arcade | Game hub, Tag, Quackverse, game actions/widgets and provider integration foundation | Live owner-channel behavior, game/reward behavior, restart/restore and owner acceptance |
 | Discord Stream Hub | Web surface, worker, publishing/outbox and community workflow foundation | Effective runtime configuration, guest/media lifecycle, Discord/Twitch delivery and restart/restore |
 | HearMeOut | Rooms, membership, playback/queue, media jobs and voice/RTC contracts | Real media decoding/playback, synchronized controls, late join/reconnect, Discord audio and durable restore |
 | Stellar Core | Shared persona-neutral AI execution and speech integration foundations | Hosted provider configuration, real response/TTS acceptance, usage and failure/fallback behavior |

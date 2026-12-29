@@ -1,3 +1,10 @@
+/** Nebula Arcade is owner-central (MT ruling, 2026-12-29): exactly one
+ * tenant — the spacemountainlive account's — may ever appear in Nebula's
+ * runtime configuration. Startup generation and this merge both fence to
+ * it; any other tenant found in a saved config or in the discovered Chat
+ * Gateway registry is dropped, never retained. */
+export const NEBULA_ARCADE_OWNER_TENANT_ID = "spacemountainlive";
+
 export function mergeNebulaRuntimeConfig(saved, discovered) {
   if (!saved || saved.schemaVersion !== 1 || !Array.isArray(saved.tenants)) {
     throw new Error("NEBULA_ARCADE_RUNTIME_CONFIG_JSON must be a version 1 tenant configuration.");
@@ -5,12 +12,12 @@ export function mergeNebulaRuntimeConfig(saved, discovered) {
   if (!discovered || discovered.schemaVersion !== 1 || !Array.isArray(discovered.tenants)) {
     throw new Error("Discovered Chat Gateway connections are not a version 1 tenant configuration.");
   }
-  const tenants = new Map(saved.tenants.map((tenant) => [tenant.tenantId, {
+  const tenants = new Map(saved.tenants.filter((tenant) => tenant && tenant.tenantId === NEBULA_ARCADE_OWNER_TENANT_ID).map((tenant) => [tenant.tenantId, {
     ...tenant,
     channels: Array.isArray(tenant.channels) ? [...tenant.channels] : [],
   }]));
   for (const incoming of discovered.tenants) {
-    if (!incoming || typeof incoming.tenantId !== "string" || !Array.isArray(incoming.channels)) continue;
+    if (!incoming || incoming.tenantId !== NEBULA_ARCADE_OWNER_TENANT_ID || !Array.isArray(incoming.channels)) continue;
     let tenant = tenants.get(incoming.tenantId);
     if (!tenant) {
       tenant = { ...incoming, channels: [] };
@@ -40,10 +47,10 @@ export function mergeNebulaRuntimeConfig(saved, discovered) {
 
 
 /**
- * Resolve the public Nebula front door before provider OAuth discovery finishes.
- * A live provider connection may be registered dynamically after Chat Gateway
- * starts; the web server still needs the existing system tenant/channel so the
- * UI and health route can come up immediately.
+ * Resolve the public Nebula front door before the Chat Gateway finishes
+ * starting. Nebula's configuration is fenced to the one owner tenant, so
+ * the web server resolves the existing owner tenant/channel from the
+ * versioned configuration and the UI and health route come up immediately.
  */
 export function resolveNebulaServerTarget(config, fallbackTenantId, fallbackChannelId) {
   if (!config || config.schemaVersion !== 1 || !Array.isArray(config.tenants)) {

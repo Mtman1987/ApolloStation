@@ -121,18 +121,17 @@ test("Nebula Tag keeps recovered Twitch provider IDs even when chat identity is 
   }, { config: ownerlessConfig });
 });
 
-test("Nebula registers OAuth-discovered provider connections after empty-registry startup", async () => {
+test("Nebula does not adopt OAuth-discovered provider connections after empty-registry startup", async () => {
   const emptyConfig = { schemaVersion: 1, revision: "empty", tenants: [] };
   await withRuntime(async ({ runtime, sent }) => {
     const consumer = runtime.consumers[0];
     assert.equal(consumer.accepts(message("before-oauth", "spmt join")), false);
-    runtime.registerProviderConnection({ tenantId: "tenant-a", provider: "twitch", connectionId: "tw-main", channelId: "provider-channel", desired: true });
-    assert.equal(consumer.accepts(message("after-oauth", "spmt join")), true);
-    await consumer.deliver(delivery("after-oauth", "spmt join"));
-    assert.equal(sent.length, 1);
-    assert.match(sent[0].text, /joined/i);
-    runtime.registerProviderConnection({ tenantId: "tenant-a", provider: "twitch", connectionId: "tw-main", channelId: "provider-channel", desired: false });
-    assert.equal(consumer.accepts(message("after-disconnect", "spmt join")), false);
+    // Owner-central (MT ruling, 2026-12-29): Nebula serves only the tenants
+    // in its versioned configuration. The dynamic registration road is
+    // removed — observed provider connections are never adopted at runtime.
+    assert.equal("registerProviderConnection" in runtime, false);
+    assert.equal(consumer.accepts(message("after-oauth", "spmt join")), false);
+    assert.equal(sent.length, 0);
   }, { config: emptyConfig });
 });
 

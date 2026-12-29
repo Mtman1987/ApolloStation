@@ -27,13 +27,13 @@ test('SPMT-funded rides retain the approved supply-based price across uncertain 
 test('Space Mountain front-seat Nebula bonus retries durably and updates the ride receipt',async()=>{
  const store=new StreamWeaverCommunityStore(':memory:'),economy=new SqliteStreamWeaverEconomyStore(':memory:'),shoutouts=new SqliteStreamWeaverShoutoutStore(':memory:');let initialCalls=0;
  try{
-  setup(store);economy.setBalance('tenant','payer',500);
+  store.saveRedeem('spacemountainlive',reward);store.rides.configure('spacemountainlive',{enabled:true,rewardId:'ride'});economy.setBalance('spacemountainlive','payer',500);
   const runtime=new StreamWeaverCommunityRuntime(store,economy,{},true,true,async()=>riders,async input=>{initialCalls++;assert.equal(input.awardId.startsWith('streamweaver-ride:'),true);assert.equal(input.channel,'123456789');assert.ok(riders.some(rider=>rider.userId===input.userId));assert.ok(input.displayName);if(initialCalls===1)throw Error('Nebula Arcade temporarily unavailable');return{amount:100,balance:100,duplicate:false};});
-  const input={...request,requestId:'nebula-front-seat-retry',channel:'123456789'},first=await runtime.ride(input);
+  const input={...request,tenantId:'spacemountainlive',requestId:'nebula-front-seat-retry',channel:'123456789'},first=await runtime.ride(input);
   assert.equal(first.state,'complete');assert.equal(first.nebulaBonusStatus,'pending');assert.ok(first.frontSeatUserId);assert.equal(store.pendingTasks()[0].body.action,'nebula-checkin-bonus');
   const presentation=new StreamWeaverPresentationRuntime({store,shoutoutStore:shoutouts,twitch:{},client:{},personas:{get:()=>undefined},connections:[],egress:{send:async()=>({})},awardNebulaCheckinBonus:async task=>{assert.equal(task.awardId.startsWith('streamweaver-ride:'),true);return{amount:100,balance:100,duplicate:false};}});
   await presentation.runOnce();
-  const saved=store.rides.attempt('tenant',first.rideId).result;
+  const saved=store.rides.attempt('spacemountainlive',first.rideId).result;
   assert.equal(saved.nebulaBonusStatus,'awarded');assert.equal(saved.nebulaBonusPoints,100);assert.match(saved.text,/100 Nebula Arcade points/);
   assert.equal(store.pendingTasks().length,0);
   assert.equal((await runtime.ride(input)).nebulaBonusStatus,'awarded');
