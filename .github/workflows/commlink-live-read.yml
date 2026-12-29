@@ -1,0 +1,70 @@
+name: Commlink live read (temporary diagnostic)
+
+# One-off evidence read, Slice 21 / Break Two: what did the gateway hear in
+# #mtman1987 between 19:00Z and 19:18Z on 2026-12-29? Every message the chat
+# gateway ingests is delivered to Node 1's commlink live-chat store
+# (POST /v1/commlink/live). This probe exchanges the sealed discord-stream-hub
+# worker credential (the fleet identity holding commlink:read) at
+# /v1/auth/service-token, then reads GET /v1/commlink/live for the tenant and
+# posts the #mtman1987 records around the window to issue #775.
+# The access token never leaves the runner and is never printed.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  read:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      CRED_DSH: ${{ secrets.DSH_WORKER_CREDENTIAL }}
+    steps:
+      - name: Read commlink live-chat record from live Node 1
+        run: |
+          set +e
+          ORIGIN="https://apollo-node-1.hostless.app"
+          OUT=/tmp/commlink-read.md
+          body=$(jq -n --arg s "discord-stream-hub" --arg c "$CRED_DSH" '{serviceId: $s, credential: $c}')
+          code=$(curl -s -o /tmp/ex.json -w '%{http_code}' -X POST "$ORIGIN/v1/auth/service-token" -H 'content-type: application/json' -d "$body")
+          token=$(jq -r '.accessToken // .access_token // empty' /tmp/ex.json 2>/dev/null)
+          echo "exchange status: $code (token issued: $([ -n "$token" ] && echo yes || echo no))" > "$OUT"
+          if [ -n "$token" ]; then
+            gcode=$(curl -s -o /tmp/live.json -w '%{http_code}' "$ORIGIN/v1/commlink/live?provider=twitch&limit=500" -H "Authorization: Bearer $token" -H 'x-spmt-tenant: spacemountainlive')
+            echo "commlink live GET status: $gcode" >> "$OUT"
+            python3 - >> "$OUT" <<'PY'
+          import json
+          try:
+              data = json.load(open('/tmp/live.json'))
+          except Exception as e:
+              print(f"response unparseable: {e}")
+              raise SystemExit
+          if isinstance(data, dict):
+              print(f"response is an object, keys: {sorted(data.keys())[:10]}")
+              data = data.get('records') or data.get('messages') or data.get('items') or []
+          print(f"total twitch records returned: {len(data)}")
+          chans = {}
+          for r in data:
+              chans[r.get('channelId')] = chans.get(r.get('channelId'), 0) + 1
+          print(f"channelIds present: {chans}")
+          times = sorted(r.get('occurredAt','') for r in data)
+          if times:
+              print(f"coverage: oldest {times[0]} — newest {times[-1]}")
+          rows = [r for r in data if str(r.get('channelId','')).lower() == 'mtman1987' and '2026-12-29T18:50:00' <= str(r.get('occurredAt','')) <= '2026-12-29T19:20:00']
+          rows.sort(key=lambda r: r.get('occurredAt',''))
+          print(f"## #mtman1987 records 18:50Z-19:20Z ({len(rows)})")
+          for r in rows:
+              print(f"- {r.get('occurredAt')} | {r.get('username')} | {r.get('text')}")
+          PY
+          fi
+          cat "$OUT"
+      - name: Post results to the diagnostics inbox
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          { echo "## commlink live read — $(date -u +%FT%TZ)"; cat /tmp/commlink-read.md; } > /tmp/post.md
+          gh issue comment 775 --repo "${{ github.repository }}" --body-file /tmp/post.md || true
