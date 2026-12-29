@@ -4,8 +4,11 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { scryptSync } from "node:crypto";
 import { SqliteAuthorityStore } from "../packages/authority-sqlite/dist/index.js";
 import { SqlitePlatformDataStore } from "../packages/platform-data-sqlite/dist/index.js";
+import { SqliteAccountSetupStore } from "../packages/account-recovery-core/dist/index.js";
+import { PlatformDataService } from "../packages/platform-data-core/dist/index.js";
 import { AuthService } from "../packages/auth-core/dist/index.js";
 import { hydrateSpmtFromTurso } from "../apps/spmt-service/dist/turso-hydrate.js";
 import { prepareTursoSyncTracking, resolveSpmtTursoAuthToken, syncSpmtToTurso } from "../apps/spmt-service/dist/turso-sync.js";
@@ -713,6 +716,86 @@ test("turso write-back logs per-table failures without leaking the auth token", 
     authority?.close(); platform?.close();
     if (previousUrl === undefined) delete process.env.TURSO_DATABASE_URL; else process.env.TURSO_DATABASE_URL = previousUrl;
     if (previousToken === undefined) delete process.env.TURSO_AUTH_TOKEN; else process.env.TURSO_AUTH_TOKEN = previousToken;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+test("account setup / recovery tickets survive a local wipe through the Turso write-back and hydrate", async () => {
+  const root = mkdtempSync(join(tmpdir(), "spmt-turso-ticket-roundtrip-"));
+  const databasePath = join(root, "apollo.sqlite");
+  const fake = createFakeTurso();
+  const previousUrl = process.env.TURSO_DATABASE_URL, previousToken = process.env.TURSO_AUTH_TOKEN;
+  process.env.TURSO_DATABASE_URL = "https://fake-turso.invalid/db";
+  process.env.TURSO_AUTH_TOKEN = "fake-token";
+  let authority, platform, setup, authority2, platform2, setup2;
+  try {
+    authority = new SqliteAuthorityStore(databasePath);
+    platform = new SqlitePlatformDataStore(databasePath);
+    setup = new SqliteAccountSetupStore(databasePath);
+    prepareTursoSyncTracking({ databasePath });
+    const ticket = {
+      tokenHash: "a".repeat(64), purpose: "linked-provider-password-reset",
+      userId: "user_probe", tenantId: "tenant_probe", sourceAppId: "spmt",
+      twitchUserId: "twitch-1", twitchVerifiedAt: NOW, oauthStateHash: "b".repeat(64),
+      createdAt: NOW, expiresAt: "2999-01-01T00:00:00.000Z",
+    };
+    setup.putTicket(ticket);
+    let syncReport = await syncSpmtToTurso({ databasePath, fetchImpl: fake.fetchImpl });
+    assert.equal(syncReport.tables.spmt_account_setup_tickets.error, undefined);
+    assert.equal(syncReport.tables.spmt_account_setup_tickets.written, 1, "the ticket drains to Turso");
+
+    // Consume it locally: the used state is account state too and must drain,
+    // or a restart could resurrect a spent recovery ticket.
+    const consumed = setup.consumeTicket(ticket.tokenHash, "linked-provider-password-reset", "2026-11-25T12:05:00.000Z");
+    assert.ok(consumed?.usedAt);
+    syncReport = await syncSpmtToTurso({ databasePath, fetchImpl: fake.fetchImpl });
+    assert.equal(syncReport.tables.spmt_account_setup_tickets.written, 1, "the consumption drains to Turso");
+
+    // Simulate the Hostless redeploy: the local database file is wiped.
+    authority.close(); platform.close(); setup.close(); authority = platform = setup = undefined;
+    rmSync(databasePath, { force: true });
+    rmSync(`${databasePath}-wal`, { force: true });
+    rmSync(`${databasePath}-shm`, { force: true });
+
+    authority2 = new SqliteAuthorityStore(databasePath);
+    platform2 = new SqlitePlatformDataStore(databasePath);
+    setup2 = new SqliteAccountSetupStore(databasePath);
+    const hydrateReport = await hydrateSpmtFromTurso({ authority: authority2, platform: platform2, databasePath, fetchImpl: fake.fetchImpl });
+    await hydrateReport.xpFill;
+    assert.equal(hydrateReport.tables.spmt_account_setup_tickets.error, undefined, hydrateReport.tables.spmt_account_setup_tickets.error);
+    assert.equal(hydrateReport.tables.spmt_account_setup_tickets.inserted, 1, "the ticket restores from Turso");
+    const restored = setup2.getTicket(ticket.tokenHash);
+    assert.equal(restored?.usedAt, "2026-11-25T12:05:00.000Z", "the consumed state survives the restart");
+    assert.equal(setup2.consumeTicket(ticket.tokenHash, "linked-provider-password-reset", "2026-11-25T12:06:00.000Z"), undefined, "a restored consumed ticket cannot be spent twice");
+  } finally {
+    authority?.close(); platform?.close(); setup?.close(); authority2?.close(); platform2?.close(); setup2?.close();
+    if (previousUrl === undefined) delete process.env.TURSO_DATABASE_URL; else process.env.TURSO_DATABASE_URL = previousUrl;
+    if (previousToken === undefined) delete process.env.TURSO_AUTH_TOKEN; else process.env.TURSO_AUTH_TOKEN = previousToken;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("registerProfileOnly creates a profile with no credential; the holder-set password is the first credential", async () => {
+  const root = mkdtempSync(join(tmpdir(), "spmt-profile-only-"));
+  const databasePath = join(root, "apollo.sqlite");
+  const platform = new SqlitePlatformDataStore(databasePath);
+  const authority = new SqliteAuthorityStore(databasePath);
+  try {
+    const auth = new AuthService({ store: authority });
+    const data = new PlatformDataService({ store: platform, auth, webhookKey: new Uint8Array(32).fill(7) });
+    const profile = data.registerProfileOnly({ userId: "usr_owner_probe", username: "ownerprobe", displayName: "Owner Probe", tenantIds: ["tenant_probe"] });
+    assert.equal(profile.username, "ownerprobe");
+    assert.equal(platform.getUserCredential("usr_owner_probe"), undefined, "no placeholder credential is fabricated");
+    assert.throws(() => data.login("ownerprobe", "any-password-12345", ["profile:read"]), /Invalid credentials/, "password login stays closed while no credential exists");
+    // The linked-provider recovery road is what writes the first credential:
+    // a salt+hash of a password the account holder chose, stored through the
+    // same put the recovery service uses (scrypt, 32-byte hex).
+    const salt = "probe-salt";
+    platform.putUserCredential("usr_owner_probe", salt, scryptSync("the-holder-chosen-password", salt, 32).toString("hex"));
+    const session = data.login("ownerprobe", "the-holder-chosen-password", ["profile:read"]);
+    assert.equal(session.profile.userId, "usr_owner_probe", "the holder-set password signs in");
+    assert.ok(session.tokens.accessToken);
+  } finally {
+    authority.close(); platform.close();
     rmSync(root, { recursive: true, force: true });
   }
 });

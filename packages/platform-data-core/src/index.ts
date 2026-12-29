@@ -44,6 +44,18 @@ export class PlatformDataService {
   constructor(options: PlatformDataServiceOptions) { if (options.webhookKey.byteLength !== 32) throw new PlatformDataError("Webhook encryption key must be 32 bytes"); this.store=options.store; this.auth=options.auth; this.webhookKey=Buffer.from(options.webhookKey); this.now=options.now??(()=>new Date().toISOString()); this.idFactory=options.idFactory??((prefix)=>`${prefix}_${randomBytes(12).toString("hex")}`); this.tokenFactory=options.tokenFactory??(()=>randomBytes(32).toString("base64url")); }
 
   registerUser(input: { userId: string; username: string; displayName: string; password: string; tenantIds: string[] }) { return this.store.transaction(() => { id(input.userId,"userId"); const username=normalizeUsername(input.username); if (this.store.getUserProfileByUsername(username)) throw new PlatformDataError("Username already exists"); const now=this.now(); const profile:UserProfileV1={ userId:input.userId, username, displayName:text(input.displayName,"displayName",120), tenantIds:uniqueIds(input.tenantIds), createdAt:now, updatedAt:now }; const salt=randomBytes(16).toString("base64url"); this.store.putUserProfile(profile); this.store.putUserCredential(input.userId,salt,passwordHash(input.password,salt)); return profile; }); }
+  // Profile-only creation for boot-ensure paths (owner sandbox tenant, SPMT
+  // bridge bootstrap): the identity is verified elsewhere, and NO credential
+  // is written. A credential is only ever created from a password the
+  // account holder chose — registration or linked-provider recovery. The
+  // earlier shape registered these profiles with a random password nobody
+  // holds; that placeholder was mirrored to the durable store and hydrated
+  // back as if it were the owner's real credential, so the owner's actual
+  // password was rejected forever (Slice 21 owner lockout, 2026-12-29).
+  // With no credential row, sign-in inspection honestly reports
+  // setup-required and routes the holder to recovery, which is the road
+  // that writes the durable credential.
+  registerProfileOnly(input: { userId: string; username: string; displayName: string; tenantIds: string[] }) { return this.store.transaction(() => { id(input.userId,"userId"); const username=normalizeUsername(input.username); if (this.store.getUserProfileByUsername(username)) throw new PlatformDataError("Username already exists"); const now=this.now(); const profile:UserProfileV1={ userId:input.userId, username, displayName:text(input.displayName,"displayName",120), tenantIds:uniqueIds(input.tenantIds), createdAt:now, updatedAt:now }; this.store.putUserProfile(profile); return profile; }); }
   login(username: string, password: string, scopes: string[], resolveTenantIds?: (profile: UserProfileV1) => string[]) { const profile=this.store.getUserProfileByUsername(normalizeUsername(username)); if (!profile) throw new AuthDeniedError("Invalid credentials"); const credential=this.store.getUserCredential(profile.userId); if (!credential || !verifyPassword(password,credential.salt,credential.hash)) throw new AuthDeniedError("Invalid credentials"); return { profile, tokens:this.auth.issueHumanSession({ userId:profile.userId, scopes, tenantIds:resolveTenantIds ? resolveTenantIds(profile) : profile.tenantIds }) }; }
   getProfile(userId: string) { const profile=this.store.getUserProfile(userId); if (!profile) throw new PlatformDataError(`User profile ${userId} not found`); return profile; }
   getProfileByUsername(username: string) { return this.store.getUserProfileByUsername(normalizeUsername(username)); }
