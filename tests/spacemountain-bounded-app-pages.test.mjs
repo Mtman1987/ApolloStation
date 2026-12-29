@@ -8,7 +8,6 @@ const EXPECTED = [
   ["/apps/hearmeout", "HearMeOut", "hearmeout-background.webp"],
   ["/apps/mountainview", "MountainView", "mountainview-background.webp"],
   ["/apps/companion", "SpaceMountain Companion", "companion-background.webp"],
-  ["/apps/streamweaver", "StreamWeaver", "streamweaver-background.webp"],
 ];
 
 test("bounded app pages are explicit, themed, and carry app identity without internal release copy", () => {

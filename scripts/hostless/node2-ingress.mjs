@@ -121,6 +121,19 @@ export function createNode2Ingress({ streamweaverPort = 3202, nebulaPort = 3100,
       res.end();
       return;
     }
+    // The Node 2 root is StreamWeaver's standalone face (the app server
+    // answers / with its product page): a bare browser navigation there
+    // is the same second landing page as /apps/streamweaver, so it takes
+    // the same road into the shell. Surface loads, APIs, health checks
+    // and non-browser tooling fall through untouched.
+    if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname === '/' && !url.searchParams.has('surface') && String(req.headers.accept || '').includes('text/html') && shellOrigin) {
+      const target = new URL('/', shellOrigin);
+      for (const [key, value] of url.searchParams) if (key !== 'app') target.searchParams.append(key, value);
+      target.searchParams.set('app', 'streamweaver');
+      res.writeHead(302, { location: target.toString(), 'cache-control': 'no-store' });
+      res.end();
+      return;
+    }
     if (isCoreSpmtPath(url.pathname) && spmtOrigin) {
       let target;
       try { target = new URL(req.url || '/', spmtOrigin); } catch { target = null; }

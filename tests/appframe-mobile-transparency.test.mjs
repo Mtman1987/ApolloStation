@@ -6,7 +6,7 @@ const wrapper = readFileSync(new URL("../apps/spacemountain/src/shell-ui.ts", im
 
 test("embedded AppFrame wrappers are transparent before mobile Chromium creates the iframe canvas", () => {
   assert.match(wrapper, /APPFRAME_PRESENTATION_CSS/);
-  assert.match(wrapper, /iframe\[data-shell-app-frame\].*background:transparent!important.*color-scheme:normal!important/);
+  assert.match(wrapper, /iframe\[data-shell-app-frame\].*background:transparent!important.*color-scheme:dark!important/);
   const mount = wrapper.match(/mount\(\) \{([^\n]+)\}/)?.[1] ?? "";
   const presentationIndex = mount.indexOf("this.installAppFramePresentationContract()");
   const baseMountIndex = mount.indexOf("this.base.mount()");
@@ -17,7 +17,7 @@ test("embedded AppFrame wrappers are transparent before mobile Chromium creates 
   assert.match(wrapper, /shell\.style\.borderRadius = "0"/);
   assert.match(wrapper, /shell\.style\.background = "transparent"/);
   assert.match(wrapper, /frame\.style\.background = "transparent"/);
-  assert.match(wrapper, /frame\.style\.setProperty\("color-scheme", "normal"\)/);
+  assert.match(wrapper, /frame\.style\.setProperty\("color-scheme", "dark"\)/);
   assert.match(wrapper, /frame\.setAttribute\("allowtransparency", "true"\)/);
 });
 

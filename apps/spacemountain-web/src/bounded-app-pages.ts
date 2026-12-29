@@ -79,22 +79,6 @@ const PAGES: readonly BoundedAppPage[] = [
       { title: "Local AI", detail: "Approved local CPU/GPU capabilities can satisfy Stellar Core jobs before hosted fallbacks." },
     ],
   },
-  {
-    id: "streamweaver",
-    path: "/apps/streamweaver",
-    scene: "/assets/product/streamweaver-background.webp",
-    name: "StreamWeaver",
-    eyebrow: "Creator Automation",
-    description: "Tenant-configured personas, commands, redeems, overlays, research, TTS, chat consumption, cards, queues, and creator automation.",
-    status: "Green donor surface",
-    note: "Stella is the public community bot and coder; Athena remains the owner's personal bot, and StreamWeaver consumes the shared Chat Gateway and Stellar Core contracts.",
-    features: [
-      { title: "Personas", detail: "Each tenant owns its configured bot identity, voice, memory policy, aliases, and summon behavior." },
-      { title: "Commands", detail: "Preserve commands, actions, redeems, queues, featured messages, and donor behavior route by route." },
-      { title: "Overlays", detail: "Publish focused widgets and browser-source renderers through canonical overlay grants." },
-      { title: "Research / TTS", detail: "Use public Stellar Core jobs for research and speech instead of private provider execution." },
-    ],
-  },
 ];
 
 export const BOUNDED_APP_PATHS = new Set(PAGES.map((page) => page.path));
