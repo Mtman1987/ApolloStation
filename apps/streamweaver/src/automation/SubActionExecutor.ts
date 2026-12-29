@@ -6,7 +6,7 @@ import { DiscordHandlers, YouTubeHandlers, KickHandlers } from './subactions/Pla
 import { getPokemonCollectionForUser, initiatePokemonTrade, openPokemonPackForUser } from './automation-host.js';
 import { getActionById } from './automation-host.js';
 import { generateTTS } from './automation-host.js';
-import { sendChatMessage } from './automation-host.js';
+import { getAllAutomationCommands, sendChatMessage } from './automation-host.js';
 import { addPoints, getPoints, setPoints } from './automation-host.js';
 import { normalizeCardPackEvent } from './card-pack-event.js';
 import { cardPackOverlayAliases } from './card-pack-overlay-state.js';
@@ -178,6 +178,9 @@ export class SubActionExecutor {
       }
       else if (subAction.type === SubActionType.EXECUTE_CODE) {
         result = await this.handleExecuteCode(subAction, context);
+      }
+      else if (subAction.type === SubActionType.VOICE_COMMAND) {
+        result = await this.handleVoiceCommand(subAction, context);
       }
       
       // DateTime Handlers
@@ -614,6 +617,110 @@ export class SubActionExecutor {
     });
     
     return result;
+  }
+
+  /**
+   * Process Voice Command (registry id 7001): match a voice
+   * transcription against the tenant's real enabled automation
+   * commands (the same CommandManager list GET_COMMANDS reads) and
+   * expose the match as variables for the steps after it. The spoken
+   * form drops the command's leading "!" or "/" and matches
+   * case-insensitively at the start of the transcription; the longest
+   * command name wins, and the rest of the transcription is the raw
+   * input. An active chatter named in that remainder (from the
+   * activeChatters field, the execution variables, or the tenant
+   * `activeChatters` global variable Add Active Chatter maintains)
+   * becomes voiceTargetUser. Empty transcription, an unbound command
+   * list, or no enabled command matching fails plainly and invents
+   * no command. This step matches and names the command; it does not
+   * itself dispatch the command's action, because the host road
+   * carries command text and enabled state only, with no
+   * command-to-action link to run.
+   */
+  private async handleVoiceCommand(subAction: SubAction, context: ExecutionContext): Promise<{ success: boolean; variables?: Record<string, any>; error?: string }> {
+    let transcription = this.replaceVariables(
+      String((subAction as any).transcription ?? subAction.text ?? ''),
+      context,
+    ).trim();
+    if (!transcription || transcription === '%transcription%') {
+      const supplied = context.variables?.transcription ?? context.args?.transcription;
+      transcription = typeof supplied === 'string' ? supplied.trim() : '';
+    }
+    if (!transcription) {
+      return { success: false, error: 'Process Voice Command needs a voice transcription.' };
+    }
+
+    let commands: Array<{ command: string; enabled: boolean }>;
+    try {
+      commands = await getAllAutomationCommands(context.tenantId);
+    } catch (error: any) {
+      return { success: false, error: error?.message || 'Voice command list is not connected to the Apollo automation host.' };
+    }
+
+    const spoken = transcription.toLowerCase().replace(/\s+/g, ' ').replace(/[.!?]+$/, '');
+    let matched: { command: string; name: string; remainder: string } | undefined;
+    for (const entry of commands) {
+      if (!entry?.enabled) continue;
+      const command = String(entry.command ?? '').trim();
+      const name = command.replace(/^[!\/]+/, '').toLowerCase();
+      if (!name) continue;
+      if (spoken === name || spoken.startsWith(`${name} `)) {
+        if (!matched || name.length > matched.name.length) {
+          matched = { command, name, remainder: spoken.slice(name.length).trim() };
+        }
+      }
+    }
+    if (!matched) {
+      return {
+        success: false,
+        error: `Process Voice Command: no enabled command matches "${transcription}".`,
+        variables: { voiceTranscription: transcription, voiceMatched: false },
+      };
+    }
+
+    const parseChatters = (value: unknown): string[] => {
+      if (Array.isArray(value)) return value.map((v) => String(v).trim()).filter(Boolean);
+      if (typeof value === 'string') return value.split(',').map((v) => v.trim()).filter(Boolean);
+      return [];
+    };
+    const field = (subAction as any).activeChatters;
+    let activeChatters = parseChatters(field);
+    if (activeChatters.length === 1) {
+      const onlyChatter = activeChatters[0];
+      if (onlyChatter !== undefined) {
+        const named = context.variables?.[onlyChatter] ?? context.args?.[onlyChatter];
+        if (named !== undefined) activeChatters = parseChatters(named);
+      }
+    }
+    if (activeChatters.length === 0) {
+      activeChatters = parseChatters(context.variables?.activeChatters ?? context.args?.activeChatters);
+    }
+    if (activeChatters.length === 0) {
+      try {
+        const stored = await listGlobalVariables(context.tenantId);
+        activeChatters = parseChatters(stored?.activeChatters);
+      } catch {
+        activeChatters = [];
+      }
+    }
+
+    const remainderWords = matched.remainder.split(/\s+/).map((w) => w.replace(/^@/, '').replace(/[.!?,]+$/, ''));
+    const voiceTargetUser = activeChatters.find((chatter) =>
+      remainderWords.includes(chatter.replace(/^@/, '').toLowerCase()),
+    ) ?? '';
+
+    return {
+      success: true,
+      variables: {
+        voiceTranscription: transcription,
+        voiceMatched: true,
+        voiceCommand: matched.command,
+        voiceCommandName: matched.name,
+        voiceRawInput: matched.remainder,
+        voiceTargetUser,
+        activeChatters,
+      },
+    };
   }
 
   private async handleExecuteCode(subAction: SubAction, context: ExecutionContext): Promise<{ success: boolean; variables?: Record<string, any>; error?: string }> {
