@@ -8,6 +8,7 @@ on:
         default: main
 permissions:
   contents: read
+  issues: write
 jobs:
   probe:
     runs-on: ubuntu-latest
@@ -27,4 +28,34 @@ jobs:
       - name: Build
         run: npm run build
       - name: Run touched tests
-        run: node --test tests/streamweaver-connections-guidance.test.mjs tests/streamweaver-voice-auto-send.test.mjs tests/app-owned-green-surfaces.test.mjs tests/node2-cross-origin-app-frame.test.mjs tests/shared-media-assets.test.mjs tests/streamweaver-condensation.test.mjs tests/hostless-hybrid-entrypoints.test.mjs tests/streamweaver-pokemon-completion.test.mjs tests/app-user-facing-controls.test.mjs
+        id: tests
+        continue-on-error: true
+        run: |
+          set +e
+          node --test tests/streamweaver-connections-guidance.test.mjs tests/streamweaver-voice-auto-send.test.mjs tests/app-owned-green-surfaces.test.mjs tests/node2-cross-origin-app-frame.test.mjs tests/shared-media-assets.test.mjs tests/streamweaver-condensation.test.mjs tests/hostless-hybrid-entrypoints.test.mjs tests/streamweaver-pokemon-completion.test.mjs tests/app-user-facing-controls.test.mjs > probe-output.txt 2>&1
+          echo "TEST_EXIT=$?" >> probe-output.txt
+      - name: Post probe result to the evidence issue
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CHECKOUT_REF: ${{ inputs.checkout_ref }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+          try:
+              text = open('probe-output.txt').read()
+          except Exception:
+              text = '(no probe output captured)'
+          lines = [l for l in text.splitlines() if l.startswith(('not ok', '# tests', '# suites', '# pass', '# fail', '# cancelled', '# skipped', '# todo', 'TEST_EXIT'))]
+          body = "Console add-box A/B probe — checkout_ref `" + os.environ.get('CHECKOUT_REF', '?') + "`\n\n```\n" + "\n".join(lines)[:55000] + "\n```"
+          req = urllib.request.Request(
+              'https://api.github.com/repos/Mtman1987/ApolloStation/issues/775/comments',
+              data=json.dumps({'body': body}).encode(),
+              headers={'Authorization': 'Bearer ' + os.environ['GH_TOKEN'], 'Accept': 'application/vnd.github+json', 'Content-Type': 'application/json'},
+              method='POST')
+          with urllib.request.urlopen(req) as r:
+              print('posted comment', r.status)
+          PY
+      - name: Enforce the test result
+        if: always()
+        run: grep -q "TEST_EXIT=0" probe-output.txt
