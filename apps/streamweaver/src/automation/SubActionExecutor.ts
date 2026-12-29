@@ -3,7 +3,7 @@ import { SubActionHandlers } from './subactions/SubActionHandlers.js';
 import { TwitchHandlers } from './subactions/TwitchHandlers.js';
 import { OBSHandlers } from './subactions/OBSHandlers.js';
 import { DiscordHandlers, YouTubeHandlers, KickHandlers } from './subactions/PlatformHandlers.js';
-import { getPokemonCollectionForUser, openPokemonPackForUser } from './automation-host.js';
+import { getPokemonCollectionForUser, initiatePokemonTrade, openPokemonPackForUser } from './automation-host.js';
 import { getActionById } from './automation-host.js';
 import { generateTTS } from './automation-host.js';
 import { sendChatMessage } from './automation-host.js';
@@ -237,6 +237,14 @@ export class SubActionExecutor {
         result = await TwitchHandlers.handleTwitchCreatePoll(subAction, context);
       } else if (subAction.type === SubActionType.TWITCH_END_POLL) {
         result = await TwitchHandlers.handleTwitchEndPoll(subAction, context);
+      }
+
+      // Pokemon show/trade (registry ids 8004-8005; both host roads
+      // already exist, only the executor route was missing)
+      else if (subAction.type === SubActionType.POKEMON_SHOW_CARD) {
+        result = await this.handlePokemonShowCard(subAction, context);
+      } else if (subAction.type === SubActionType.POKEMON_TRADE_INITIATE) {
+        result = await this.handlePokemonTradeInitiate(subAction, context);
       }
       
       // OBS Handlers
@@ -819,6 +827,84 @@ export class SubActionExecutor {
 
   clearExecutionArguments(): void {
     this.executionArgs.clear();
+  }
+
+  /**
+   * Show Pokemon Card (registry id 8004): find one card in the
+   * triggering user's real collection by the cardIdentifier field
+   * (card id, setCode-number, card number, or exact name, all
+   * case-insensitive) and expose it as variables. No match, no
+   * identifier, or no collection road bound fails plainly and
+   * invents no card.
+   */
+  private async handlePokemonShowCard(subAction: SubAction, context: ExecutionContext): Promise<{ success: boolean; variables?: Record<string, any> }> {
+    const username = context.user || context.userName || '';
+    const identifier = this.replaceVariables(
+      String(subAction.cardIdentifier || context.rawInput || ''),
+      context,
+    ).trim();
+    if (!username || !identifier || identifier === '%rawInput%') {
+      console.error('[Pokemon] Show card failed: missing username or card identifier');
+      return { success: false };
+    }
+    try {
+      const collection = await getPokemonCollectionForUser(username, context.tenantId);
+      if (!collection) return { success: false };
+      const wanted = identifier.toLowerCase();
+      const card = collection.cards.find((candidate) => {
+        const keys = [
+          candidate.id,
+          candidate.setCode && candidate.number ? `${candidate.setCode}-${candidate.number}` : '',
+          candidate.number,
+          candidate.name,
+        ];
+        return keys.some((key) => String(key || '').toLowerCase() === wanted);
+      });
+      if (!card) {
+        console.error(`[Pokemon] Show card failed: no card matching "${identifier}" in ${username}'s collection`);
+        return { success: false };
+      }
+      return {
+        success: true,
+        variables: {
+          pokemonCard: card,
+          pokemonCardName: card.name,
+          pokemonCardId: card.id || (card.setCode && card.number ? `${card.setCode}-${card.number}` : ''),
+          pokemonCardRarity: card.rarity || '',
+          pokemonCardImageUrl: card.imageUrl || '',
+        },
+      };
+    } catch (error) {
+      console.error('[Pokemon] Show card error:', error);
+      return { success: false };
+    }
+  }
+
+  /**
+   * Initiate Pokemon Trade (registry id 8005): start a trade from
+   * the triggering user to the targetUser field through the bound
+   * Pokemon store. Missing/self target or an unbound store fails
+   * plainly; no trade is faked.
+   */
+  private async handlePokemonTradeInitiate(subAction: SubAction, context: ExecutionContext): Promise<{ success: boolean; variables?: Record<string, any> }> {
+    const username = context.user || context.userName || '';
+    const targetUser = this.replaceVariables(
+      String(subAction.targetUser || context.rawInput || ''),
+      context,
+    ).trim().replace(/^@/, '').split(/\s+/)[0] || '';
+    if (!username || !targetUser || targetUser === '%rawInput%' ||
+        targetUser.toLowerCase() === username.toLowerCase()) {
+      console.error('[Pokemon] Trade failed: missing username or target, or target is self');
+      return { success: false };
+    }
+    try {
+      const started = await initiatePokemonTrade(username, targetUser, context.tenantId);
+      if (!started) return { success: false };
+      return { success: true, variables: { pokemonTradeTarget: targetUser } };
+    } catch (error) {
+      console.error('[Pokemon] Trade error:', error);
+      return { success: false };
+    }
   }
 
   private async handlePokemonPackOpen(subAction: SubAction, context: ExecutionContext): Promise<{ success: boolean; variables?: Record<string, any> }> {

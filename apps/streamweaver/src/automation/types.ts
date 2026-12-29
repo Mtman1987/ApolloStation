@@ -238,6 +238,10 @@ export enum SubActionType {
 
   // Additional platform ops
   DISCORD_SEND_MESSAGE = 5001,
+
+  // Pokemon show/trade (ids already advertised in SubActionRegistry)
+  POKEMON_SHOW_CARD = 8004,
+  POKEMON_TRADE_INITIATE = 8005,
   YOUTUBE_SEND_MESSAGE = 6001,
 
   // Array operations (registry ids 7030/7031)
