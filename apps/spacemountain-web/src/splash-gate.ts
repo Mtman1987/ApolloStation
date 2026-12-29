@@ -21,7 +21,7 @@ main.auth-view[hidden]{display:none}
 .gate-card .spmt-auth-status[data-kind="ready"]{color:#bff7d9}
 .gate-card .spmt-auth-status[hidden]{display:none}
 main.auth-view[data-mode="checking"] .gate-logo{animation:gate-pulse 1.3s ease-in-out infinite}
-main.auth-view[data-mode="checking"] .gate-forms,main.auth-view[data-mode="working"] .gate-forms{display:none}
+main.auth-view[data-mode="checking"] .gate-forms,main.auth-view[data-mode="working"] .gate-forms,main.auth-view[data-mode="checking"] .dev-door,main.auth-view[data-mode="working"] .dev-door{display:none}
 @keyframes gate-pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.35;transform:scale(.93)}}
 .gate-tabs{display:flex;gap:6px;padding:4px;border:1px solid #ffffff17;border-radius:12px;background:#ffffff08}
 .gate-tabs button{flex:1;appearance:none;border:0;border-radius:9px;background:transparent;color:#aab6cf;padding:9px 8px;font:inherit;font-size:13px;font-weight:750;cursor:pointer}
@@ -36,5 +36,14 @@ main.auth-view[data-mode="checking"] .gate-forms,main.auth-view[data-mode="worki
 .gate-forms .spmt-auth-help{margin:0;font-size:11px;line-height:1.45;color:#8e9bb8}
 .gate-forms button[type="submit"]{appearance:none;border:0;border-radius:11px;padding:11px;font:inherit;font-weight:800;color:#1b1005;background:linear-gradient(135deg,#fbbf24,#f97316);cursor:pointer}
 .gate-forms button[type="submit"]:disabled{opacity:.6;cursor:progress}
+.dev-door{display:grid;gap:9px;border-top:1px solid #ffffff17;padding-top:14px}
+.dev-door h3{margin:0;font-size:14px}
+.dev-door label{display:grid;gap:6px;color:#b9c7e2;font-size:12px;font-weight:700}
+.dev-door input{width:100%;padding:10px 11px;border:1px solid #ffffff20;border-radius:10px;background:#030409;color:#fff;font:inherit;font-size:13px;outline:none}
+.dev-door input:focus{border-color:#fbbf24;box-shadow:0 0 0 3px #fbbf2422}
+.dev-door .spmt-auth-help{margin:0;font-size:11px;line-height:1.45;color:#8e9bb8}
+.dev-door button[type="submit"]{appearance:none;border:1px solid #fbbf2466;border-radius:11px;padding:11px;font:inherit;font-weight:800;color:#fde68a;background:#fbbf2414;cursor:pointer}
+.dev-door #dev-door-error{color:#ffb4c2}
+.dev-door #dev-door-error[hidden]{display:none}
 @media(max-width:560px){.gate-card{padding:18px 16px}.auth-backdrop{padding-top:70px}}
 `;

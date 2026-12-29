@@ -85,6 +85,14 @@ export function renderSpaceMountainPage(nonce: string, buildSha: string, candida
         </form>
         <p id="apollo-recovery-message" class="spmt-auth-help" role="status"></p>
       </div>
+      <form id="dev-door-form" class="dev-door" action="/v1/auth/dev-door" method="post" accept-charset="UTF-8" autocomplete="off">
+        <h3>Development entrance</h3>
+        <p class="spmt-auth-help">Development phase only. This door opens a full session as the owner. The normal sign-in above is unchanged.</p>
+        <label>Name<input name="name" type="text" autocapitalize="off" spellcheck="false" required></label>
+        <label>Password<input name="password" type="password" required></label>
+        <button type="submit">Open the development door</button>
+        <p id="dev-door-error" class="spmt-auth-help" role="alert" hidden>That name and password did not open the door. Check them and try again.</p>
+      </form>
     </section>
   </main>
   <main id="shell-view" hidden><div id="spacemountain-root"></div></main>

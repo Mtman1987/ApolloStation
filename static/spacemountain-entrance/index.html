@@ -22,6 +22,9 @@
     button{width:100%;height:52px;margin-top:22px;border:0;border-radius:12px;background:linear-gradient(105deg,#ffbf28,#f46b12);color:#17120a;font-size:16px;font-weight:800;cursor:pointer}
     button:focus-visible,a:focus-visible{outline:3px solid #ffd36d;outline-offset:3px}
     .links{display:flex;justify-content:center;gap:8px;flex-wrap:wrap;margin-top:18px;font-size:13px}
+    .dev-door{margin-top:26px;padding-top:22px;border-top:1px solid #282b34}
+    .dev-door h2{font-size:17px;text-align:center;margin:0 0 6px}
+    .dev-door button{background:#1c1f27;color:#f6c15b;border:1px solid #f2a42555}
     a{color:#f6c15b;text-decoration:none}
     a:hover{text-decoration:underline}
     .foot{margin:24px 0 0;padding-top:18px;border-top:1px solid #282b34;text-align:center;color:#7f8798;font-size:11px;line-height:1.55}
@@ -41,6 +44,16 @@
       <input id="password" name="password" type="password" autocomplete="current-password" required>
       <button type="submit">Sign in</button>
     </form>
+    <form class="dev-door" action="https://apollo-node-1.hostless.app/v1/auth/dev-door" method="post" accept-charset="UTF-8">
+      <h2>Development entrance</h2>
+      <p class="sub">Development phase only. This door opens a full session as the owner. The normal sign-in above is unchanged.</p>
+      <p id="dev-door-error" class="error" role="alert">That name and password did not open the door. Check them and try again.</p>
+      <label for="dev-name">Name</label>
+      <input id="dev-name" name="name" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+      <label for="dev-password">Password</label>
+      <input id="dev-password" name="password" type="password" autocomplete="off" required>
+      <button type="submit">Open the development door</button>
+    </form>
     <div class="links">
       <a href="https://apollo-node-1.hostless.app/">Create an account or recover access</a>
     </div>
@@ -50,6 +63,10 @@
     if (new URLSearchParams(location.search).get("loginError") === "1") {
       document.getElementById("login-error").style.display = "block";
       document.getElementById("username").focus();
+    }
+    if (new URLSearchParams(location.search).get("devDoorError") === "1") {
+      document.getElementById("dev-door-error").style.display = "block";
+      document.getElementById("dev-name").focus();
     }
   </script>
 </body>
