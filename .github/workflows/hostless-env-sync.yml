@@ -72,6 +72,17 @@ jobs:
           APOLLO_RUNTIME_NODE1_DISCORD_PUBLIC_KEY: ${{ secrets.DISCORD_PUBLIC_KEY }}
           APOLLO_RUNTIME_NODE1_DISCORD_CLIENT_ID: ${{ secrets.DISCORD_CLIENT_ID }}
           APOLLO_RUNTIME_NODE1_SPMT_PUBLIC_ORIGIN: "https://apollo-node-1.hostless.app"
+          # Shared Turso pair (Slice 21 foundation, sealed 2026-12-29): the
+          # new apollo database is the nodes' authority store. The shared
+          # URL lands on both nodes as TURSO_DATABASE_URL; each node's own
+          # token lands as TURSO_AUTH_TOKEN, the first name the service's
+          # resolver reads — exactly the pair the deploy preflight verifies.
+          # Until these mappings existed the runtime kept the old account's
+          # pair no matter what was sealed; the deploy does not overwrite
+          # runtime database values, so this sync is the only road in.
+          APOLLO_RUNTIME_SHARED_TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          APOLLO_RUNTIME_NODE1_TURSO_AUTH_TOKEN: ${{ secrets.NODE1_TURSO_AUTH_TOKEN }}
+          APOLLO_RUNTIME_NODE2_TURSO_AUTH_TOKEN: ${{ secrets.NODE2_TURSO_AUTH_TOKEN }}
           # Man Cave entrance (MT ruling, 2026-12-28): the Cave's entrance
           # reuses the existing APOLLO_PREVIEW_PASSWORD credential — no new
           # secret. The bell's MAN_CAVE_PING_* credential is deliberately
