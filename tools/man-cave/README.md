@@ -50,10 +50,20 @@ The crew's command post and Crew Room, ported from the Muse-hosted Space
   never authority. Its transport is pluggable via `MAN_CAVE_PING_*` env
   (`MAN_CAVE_PING_TRANSPORT` = smtp | resend | brevo, plus
   `MAN_CAVE_PING_SMTP_USER`/`MAN_CAVE_PING_SMTP_PASS` or
-  `MAN_CAVE_PING_API_KEY`, and `MAN_CAVE_PING_FROM`). **By MT's ruling
-  (2026-12-28) no sending credential is configured by default** — the
-  credential choice is his, from a prepared options sheet. Unconfigured,
-  the script reports "no sending credential configured", the server
-  stamps that as the ping's `bellError`, the ring stands recorded as
-  owed, and the post is never blocked. `belledAt` stamps only on a real
-  successful send.
+  `MAN_CAVE_PING_API_KEY`, and `MAN_CAVE_PING_FROM`). **MT picked the
+  credential himself (2026-12-28 19:31 CST): primary is Resend free
+  sending from `ping.spmt.live`** (`MAN_CAVE_PING_TRANSPORT=resend`,
+  `MAN_CAVE_PING_FROM=cave@ping.spmt.live`, key in
+  `MAN_CAVE_PING_API_KEY`; caps 3,000/month, 100/day, $0). **His
+  fallback (19:32 CST) is Gmail SMTP** as manmt8968@gmail.com (app
+  password in `MAN_CAVE_PING_SMTP_PASS`): any primary failure routes
+  that seat's ring to Gmail automatically, per ring; both credentials
+  are sealed server-side only (Actions secrets → Node 1 env via
+  hostless-env-sync) and never reach the face. A ring that fails on
+  both roads is stamped owed with both causes; the road that delivered
+  — and the primary's failure when the fallback fired — is recorded on
+  the ping as `bellRoad`, so a fallback firing is never silent.
+  Unconfigured, the script reports "no sending credential configured",
+  the server stamps that as the ping's `bellError`, the ring stands
+  recorded as owed, and the post is never blocked. `belledAt` stamps
+  only on a real successful send.

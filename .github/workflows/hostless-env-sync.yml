@@ -78,6 +78,24 @@ jobs:
           # NOT mapped here: MT picks that road himself, and its mapping is
           # added only after his pick.
           APOLLO_RUNTIME_NODE1_APOLLO_PREVIEW_PASSWORD: ${{ secrets.APOLLO_PREVIEW_PASSWORD }}
+          # Man Cave bell (MT's pick, main chat 2026-12-28 19:31 CST, with
+          # his fallback order added 19:32): PRIMARY is Resend free sending
+          # from ping.spmt.live — MAN_CAVE_PING_API_KEY is the one new
+          # secret name MT approved on the options sheet he picked from.
+          # FALLBACK is Gmail SMTP as manmt8968@gmail.com (the proven
+          # sender): MAN_CAVE_PING_SMTP_PASS holds that account's app
+          # password, a second new secret name approved by the same order.
+          # Both values are sealed server-side only and never reach the
+          # face. Empty or missing secrets are skipped by ensure-node-app,
+          # never blanked: the fallback road activates on its own the
+          # moment its value is sealed, and ping.mjs routes per ring —
+          # any Resend failure sends that ring by Gmail instead; a ring
+          # that fails on both roads is stamped owed with both causes.
+          APOLLO_RUNTIME_NODE1_MAN_CAVE_PING_TRANSPORT: "resend"
+          APOLLO_RUNTIME_NODE1_MAN_CAVE_PING_FROM: "cave@ping.spmt.live"
+          APOLLO_RUNTIME_NODE1_MAN_CAVE_PING_API_KEY: ${{ secrets.MAN_CAVE_PING_API_KEY }}
+          APOLLO_RUNTIME_NODE1_MAN_CAVE_PING_SMTP_USER: "manmt8968@gmail.com"
+          APOLLO_RUNTIME_NODE1_MAN_CAVE_PING_SMTP_PASS: ${{ secrets.MAN_CAVE_PING_SMTP_PASS }}
           APOLLO_RUNTIME_NODE2_DEV_STORE_DISCORD_USER_ID: "767875979561009173"
           # MT DM channel id (not a secret; same default dev-store-client
           # carries). DM sweep + signed control endpoint need it explicit

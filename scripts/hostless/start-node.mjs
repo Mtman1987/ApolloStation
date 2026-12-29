@@ -64,9 +64,11 @@ const node1 = [
   // Room on MT's own node, following the apollo-bulletin pattern — a small
   // plain-JavaScript service on port 3211, proxied at /cave by
   // spacemountain-web. Its entrance reuses the existing
-  // APOLLO_PREVIEW_PASSWORD credential (env sync maps it to Node 1); the
-  // bell's sending credential (MAN_CAVE_PING_*) stays unset until MT picks
-  // it. Node 1 only.
+  // APOLLO_PREVIEW_PASSWORD credential (env sync maps it to Node 1). The
+  // bell's sending credential MT picked himself (2026-12-28): Resend from
+  // ping.spmt.live primary, Gmail SMTP fallback — env sync maps the
+  // MAN_CAVE_PING_* values to Node 1 and this process's env carries them
+  // to the ping script at spawn. Node 1 only.
   ["tools/man-cave/server.mjs", { MAN_CAVE_PORT: "3211", MAN_CAVE_STATE_PATH: process.env.MAN_CAVE_STATE_PATH ?? "/tmp/man-cave/state.json" }, { restartOnExit: true, nodeArgs: ["--max-old-space-size=128"] }],
 ];
 

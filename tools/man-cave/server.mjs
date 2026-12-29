@@ -327,7 +327,7 @@ function loadCallState() {
     .map(({ p, fromAuthor }) => ({
       messageId: p.messageId, targets: p.targets, fromAuthor,
       createdAt: messageById.get(p.messageId)?.createdAt ?? new Date(0).toISOString(),
-      belledAt: p.belledAt ?? null, bellError: p.bellError ?? null,
+      belledAt: p.belledAt ?? null, bellError: p.bellError ?? null, bellRoad: p.bellRoad ?? null,
     }));
   return {
     callOpen: onCall.length > 0,
@@ -348,9 +348,20 @@ function loadCallState() {
 function ringBell(ping, author, body) {
   return new Promise((resolve) => {
     let settled = false;
-    const finish = (failures) => {
+    const finish = (failures, detail) => {
       if (settled) return;
       settled = true;
+      // The road story (MT, 2026-12-28: a fallback firing is reported,
+      // never silent): ping.mjs's per-seat detail names the road that
+      // delivered and, when the Gmail fallback fired, the primary's
+      // failure that routed the ring there. Recorded on the ping itself.
+      if (Array.isArray(detail) && detail.length) {
+        const story = detail
+          .filter((d) => d && d.road)
+          .map((d) => `${d.seat ? d.seat[0].toUpperCase() + d.seat.slice(1) : "Bell"}: via ${d.road === "smtp" ? "Gmail SMTP" : d.road}${d.fellBack ? ` (fallback fired — primary failed: ${d.primaryError ?? "unknown"})` : ""}${d.id ? ` [${d.id}]` : ""}`)
+          .join("; ");
+        if (story) ping.bellRoad = story.slice(0, 500);
+      }
       if (!failures || failures.length === 0) {
         ping.belledAt = new Date().toISOString();
         ping.bellError = null;
@@ -376,7 +387,7 @@ function ringBell(ping, author, body) {
       if (!line) { finish([{ seat: null, error: "ping script produced no result" }]); return; }
       try {
         const result = JSON.parse(line);
-        finish(result.failures ?? [{ seat: null, error: "ping script returned no failure list" }]);
+        finish(result.failures ?? [{ seat: null, error: "ping script returned no failure list" }], result.detail);
       } catch { finish([{ seat: null, error: "ping script result was not readable" }]); }
     });
     child.stdin.end(JSON.stringify({ author, body, messageId: ping.messageId, targets: ping.targets }));
@@ -641,7 +652,7 @@ const Actions = {
     if (author === "mt") {
       const call = state.callState;
       const targets = call.stickyTarget ? [call.stickyTarget] : SEATS.filter((s) => call.roster[s]);
-      ping = { id: ++state.counters.ping, messageId: row.id, targets, stickyTarget: call.stickyTarget, belledAt: null, bellError: null };
+      ping = { id: ++state.counters.ping, messageId: row.id, targets, stickyTarget: call.stickyTarget, belledAt: null, bellError: null, bellRoad: null };
       state.pings.push(ping);
     } else {
       const mentioned = SEATS.filter((s) => s !== author && new RegExp(`@${s}\\b`, "i").test(body));
@@ -656,7 +667,7 @@ const Actions = {
         }
       }
       if (targets.length > 0) {
-        ping = { id: ++state.counters.ping, messageId: row.id, targets, stickyTarget: sticky, belledAt: null, bellError: null };
+        ping = { id: ++state.counters.ping, messageId: row.id, targets, stickyTarget: sticky, belledAt: null, bellError: null, bellRoad: null };
         state.pings.push(ping);
       }
     }
