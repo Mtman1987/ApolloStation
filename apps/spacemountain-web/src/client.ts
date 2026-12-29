@@ -153,6 +153,19 @@ if (recoveryQuery.get("devDoorError") === "1") {
   const devDoorError = document.getElementById("dev-door-error");
   if (devDoorError) devDoorError.hidden = false;
 }
+// The SPMT sign-in road returns here with ?spmtError=<reason> when it cannot
+// complete (for example session_required, when the authorize road needs a
+// signed-in browser first); surface the reason inside the SPMT bridge form.
+const spmtError = recoveryQuery.get("spmtError");
+if (spmtError) {
+  const spmtAuthError = document.getElementById("spmt-auth-error");
+  if (spmtAuthError) {
+    spmtAuthError.textContent = spmtError === "session_required"
+      ? "Sign in with your Apollo account first — then the SPMT road completes on its own."
+      : "The SPMT sign-in road could not complete. Sign in with your Apollo account instead.";
+    spmtAuthError.hidden = false;
+  }
+}
 let recoveryReady = recoveryQuery.get("recovery") === "verified";
 const recoveryError = recoveryQuery.get("recoveryError");
 const recoveryUsernameInput = apolloLoginForm.elements.namedItem("username") as HTMLInputElement | null;
@@ -179,7 +192,6 @@ if (recoveryError && recoveryMessage) {
 }
 
 document.querySelectorAll<HTMLButtonElement>(".gate-tabs [data-tab]").forEach((tab) => tab.addEventListener("click", () => selectTab(tab.dataset.tab === "apollo" ? "apollo" : "spmt")));
-document.getElementById("open-spmt")?.addEventListener("click", () => window.open("https://spmt.live/api/session/bridge", "_blank", "noopener"));
 selectTab("apollo");
 closeDeveloperButton.addEventListener("click", () => developerDialog.close());
 developerForm.addEventListener("input", (event) => { if (event.target !== acknowledgement) updateManifestPreview(); });

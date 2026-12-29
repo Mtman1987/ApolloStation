@@ -130,7 +130,7 @@ export function createSpmtService(options: SpmtServiceOptions) {
   const commlinkOperator = new CommlinkOperatorStore(options.databasePath);
   const authority = new AuthorityService({ store });
   const auth = new AuthService({ store, refreshRotationKey: options.webhookKey });
-  const publicBaseUrl = (options.publicBaseUrl ?? "https://spmt.live").replace(/\/$/, "");
+  const publicBaseUrl = (options.publicBaseUrl ?? "https://apollo-node-1.hostless.app").replace(/\/$/, "");
   const appLaunchBaseUrl = (options.appLaunchBaseUrl ?? process.env.SPMT_APP_LAUNCH_BASE_URL ?? "https://spacemountain.live").replace(/\/$/, "");
   const control = new ControlService({ store, outputBaseUrl: publicBaseUrl });
   // Keep the production Shipyard catalog populated from the first-party app manifests.
@@ -162,6 +162,19 @@ export function createSpmtService(options: SpmtServiceOptions) {
   });
   if (options.stellarChatEnabled && (!options.stellarWorkerCredential || options.stellarWorkerCredential.length < 32)) throw new Error("An enabled Stellar chat runtime requires a 32+ character worker credential");
   if (options.stellarWorkerCredential) ensureStellarWorkerIdentity(auth, options.stellarWorkerCredential);
+  // The SPMT sign-in road's OAuth client, registered on this authority: the
+  // /v1/auth/spmt/start → /v1/oauth/authorize → /v1/auth/spmt/callback
+  // exchange is served by the nodes themselves, and data.authorize only
+  // issues codes for a registered client whose redirect URIs match. The
+  // registration is an idempotent upsert of the system's own public PKCE
+  // client (no secret), ensured at construction like the worker identities.
+  if (runtimeMode === "production") {
+    try {
+      data.registerOAuthClient({ clientId: SPMT_APOLLO_CLIENT_ID, name: "Apollo sign-in (SPMT road)", redirectUris: [`${publicBaseUrl}/v1/auth/spmt/callback`], scopes: USER_SCOPES, requirePkce: true });
+    } catch (error) {
+      console.error("[spmt-service] SPMT sign-in client registration failed:", error instanceof Error ? error.message : "unknown error");
+    }
+  }
   if (options.chatGatewayEnabled && (!options.chatGatewayCredential || options.chatGatewayCredential.length < 32)) throw new Error("An enabled Chat Gateway requires a 32+ character service credential");
   if (options.chatGatewayCredential) ensureChatGatewayIdentity(auth, options.chatGatewayCredential);
   if (options.streamweaverProviderRuntimeEnabled && (!options.streamweaverWorkerCredential || options.streamweaverWorkerCredential.length < 32)) throw new Error("An enabled StreamWeaver provider runtime requires a 32+ character service credential");
@@ -324,24 +337,26 @@ export function createSpmtService(options: SpmtServiceOptions) {
     return { ok: true, profile: resolvedProfile, tenantIds };
   };
 
-  // Resume an Apollo browser session from the SPMT donor cookie when the browser has
-  // none (or an expired one). The donor token is re-validated against SPMT every time.
+  // Resume an Apollo browser session from the donor cookie when the browser has
+  // none (or an expired one). The cookie's token is an Apollo access token —
+  // every road that sets it (the SPMT callback, the bridge sign-in) now mints
+  // Apollo tokens — and it is re-validated against this authority in-process
+  // every time. (It used to be re-validated against spmt.live's
+  // /api/auth/me. That sign-in is real and works — MT has used it thousands
+  // of times — but the bridge from these node addresses into it was never
+  // connected on the spmt.live side (MT, main chat 2026-12-28 ~22:14 CST),
+  // and the token this cookie now holds is Apollo's own, so the validation
+  // happens here.)
   const resumeDonorSession = async (request: IncomingMessage, allowBootstrap = true): Promise<string | undefined> => {
     const donorToken = cookie(request, "spmt_donor_session");
     if (!donorToken) return undefined;
-    const donorMe = await fetchImpl("https://spmt.live/api/auth/me", {
-      headers: { accept: "application/json", authorization: `Bearer ${donorToken}` },
-      redirect: "manual", signal: AbortSignal.timeout(10000),
-    }).catch(() => undefined);
-    if (!donorMe?.ok) return undefined;
-    const donorPayload = await donorMe.json().catch(() => ({})) as Record<string, unknown>;
-    const donorUser = donorPayload.user && typeof donorPayload.user === "object" ? donorPayload.user as Record<string, unknown> : {};
-    const donorId = typeof donorUser.id === "string" ? donorUser.id : "";
-    const donorUsername = typeof donorUser.username === "string" ? donorUser.username.trim() : "";
-    if (!donorId || !donorUsername) return undefined;
-    const resolved = resolveDonorWorkspace({ id: donorId, username: donorUsername, discordId: donorUser.discordId, twitchId: donorUser.twitchId }, allowBootstrap);
-    if (!resolved.ok) return undefined;
-    const issued = auth.issueHumanSession({ userId: resolved.profile.userId, scopes: USER_SCOPES, tenantIds: resolved.tenantIds });
+    const principal = auth.authenticateAccessToken(donorToken);
+    if (!principal || principal.actorType !== "user") return undefined;
+    let profile: ReturnType<PlatformDataService["getProfile"]>;
+    try { profile = data.getProfile(principal.actorId); }
+    catch { return undefined; }
+    const tenantIds = healProfileTenantIds(profile);
+    const issued = auth.issueHumanSession({ userId: profile.userId, scopes: USER_SCOPES, tenantIds });
     return auth.issueBrowserSession(issued.accessToken).accessToken;
   };
 
@@ -724,44 +739,67 @@ export function createSpmtService(options: SpmtServiceOptions) {
           const bridgePayload = JSON.parse(raw) as Record<string, unknown>;
           const bridgeToken = typeof bridgePayload.token === "string" ? bridgePayload.token.trim() : "";
           if (!bridgeToken || bridgeToken.length > 8192) return json(response, 400, { error: "missing_bridge_token", message: "The pasted JSON does not contain a valid token field." });
-          const donorMe = await fetchImpl("https://spmt.live/api/auth/me", {
-            headers: { accept: "application/json", authorization: `Bearer ${bridgeToken}` },
-            redirect: "manual", signal: AbortSignal.timeout(10000),
-          });
-          if (!donorMe.ok) return json(response, donorMe.status === 401 || donorMe.status === 403 ? 401 : 503, {
+          // The token is validated by this authority, in-process: Apollo is
+          // the identity authority now. This road used to call spmt.live's
+          // /api/auth/me; that sign-in exists and works for its connected
+          // clients, but the node addresses were never connected to it as
+          // clients (MT, main chat 2026-12-28 ~22:13 CST), so the call went
+          // unanswered. A pasted Apollo session token resolves to the very profile
+          // it was issued to; the session is minted for that profile with
+          // its tenants healed, as the other sign-in roads do. No profile
+          // is created here.
+          const principal = auth.authenticateAccessToken(bridgeToken);
+          if (!principal || principal.actorType !== "user") return json(response, 401, {
             error: "spmt_token_rejected",
-            message: donorMe.status === 401 || donorMe.status === 403 ? "SPMT says this token is expired or invalid. Paste a current session bridge JSON." : `SPMT identity validation is temporarily unavailable (${donorMe.status}). Try again shortly.`,
+            message: "Apollo says this token is expired or invalid. Paste a current session bridge JSON.",
           });
-          const donorPayload = await donorMe.json().catch(() => ({})) as Record<string, unknown>;
-          const donorUser = donorPayload.user && typeof donorPayload.user === "object" ? donorPayload.user as Record<string, unknown> : {};
-          const donorId = typeof donorUser.id === "string" ? donorUser.id : "";
-          const donorUsername = typeof donorUser.username === "string" ? donorUser.username.trim() : "";
-          if (!donorId || !donorUsername) return json(response, 401, { error: "invalid_spmt_identity", message: "SPMT validated the token but did not return a usable user identity." });
-          // SPMT already validated this identity. Resolve the existing Apollo owner
-          // workspace through the shared helper; never create an empty one by default.
-          const resolved = resolveDonorWorkspace({ id: donorId, username: donorUsername, discordId: donorUser.discordId, twitchId: donorUser.twitchId });
-          if (!resolved.ok) return json(response, resolved.status, resolved.body);
-          const { profile, tenantIds } = resolved;
+          let profile: ReturnType<PlatformDataService["getProfile"]>;
+          try { profile = data.getProfile(principal.actorId); }
+          catch { return json(response, 401, { error: "invalid_spmt_identity", message: "Apollo validated the token but it does not map to a usable user identity." }); }
+          const tenantIds = healProfileTenantIds(profile);
           const issued = auth.issueHumanSession({ userId: profile.userId, scopes: USER_SCOPES, tenantIds });
           const browser = auth.issueBrowserSession(issued.accessToken);
           return json(response, 200, {
             authenticated: true,
-            spmtIdentity: { id: donorId, username: donorUsername },
+            spmtIdentity: { id: profile.userId, username: profile.username },
             profile,
             tenantIds,
             accessExpiresAt: issued.accessExpiresAt,
           }, { "set-cookie": [browserSessionCookie(browser.accessToken), donorSessionCookie(bridgeToken)] });
         } catch (error) {
           if (error instanceof SyntaxError) return json(response, 400, { error: "invalid_bridge_json", message: "The pasted value is not valid JSON. Paste the complete SPMT_SESSION_BRIDGE_JSON value." });
-          return json(response, 503, { error: "identity_unavailable", message: "Apollo could not complete SPMT identity validation. Try again." });
+          return json(response, 503, { error: "identity_unavailable", message: "Apollo could not complete identity validation. Try again." });
         }
       }
 
       if (request.method === "GET" && url.pathname === "/v1/auth/spmt/start") {
         if (runtimeMode !== "production") return json(response, 404, { error: "not_found" });
+        // The authorize road lives on this authority now — Apollo's own
+        // /v1/oauth/authorize on the node address. The spmt.live sign-in
+        // this start used to point at is real and works (MT has signed in
+        // there thousands of times); what was never built is the BRIDGE
+        // from these Hostless subdomains into it — the node addresses were
+        // never connected as clients on the spmt.live side, so this start's
+        // knock went unanswered (a 404 to an unconnected client; MT, main
+        // chat 2026-12-28 ~22:13-22:14 CST). Under MT's geography ruling
+        // the fixed system's roads live on the node addresses, so the
+        // exchange is served here rather than bridged there, and no
+        // sign-in road in the fixed system points off-system. The authority's authorize
+        // endpoint answers a signed-in browser; a browser without a
+        // session is sent to the shell's own sign-in surface with the
+        // reason named, where every sign-in road lives.
+        const sessionToken = cookie(request, "spmt_token");
+        const principal = sessionToken ? auth.authenticateAccessToken(sessionToken) : undefined;
+        if (!principal || principal.actorType !== "user") {
+          const home = new URL("/", publicBaseUrl);
+          home.searchParams.set("spmtError", "session_required");
+          response.writeHead(302, { location: home.toString(), "cache-control": "no-store" });
+          response.end();
+          return;
+        }
         const verifier = randomBytes(32).toString("base64url");
         const state = randomBytes(24).toString("base64url");
-        const authorize = new URL(`${SPMT_ORIGIN}/api/oauth/authorize`);
+        const authorize = new URL(`${publicBaseUrl}/v1/oauth/authorize`);
         authorize.searchParams.set("client_id", SPMT_APOLLO_CLIENT_ID);
         authorize.searchParams.set("redirect_uri", `${publicBaseUrl}/v1/auth/spmt/callback`);
         authorize.searchParams.set("state", state);
@@ -787,34 +825,22 @@ export function createSpmtService(options: SpmtServiceOptions) {
         if (!pending || !code || code.length > 512 || state.length !== pending.state.length || !timingSafeEqual(Buffer.from(state), Buffer.from(pending.state))) return failed("spmt_state_mismatch");
         try {
           // Public PKCE client: no client secret. The verifier proves this browser started the flow.
-          const tokenResponse = await fetchImpl(`${SPMT_ORIGIN}/api/oauth/token`, {
-            method: "POST",
-            headers: { accept: "application/json", "content-type": "application/json" },
-            body: JSON.stringify({ grant_type: "authorization_code", code, client_id: SPMT_APOLLO_CLIENT_ID, redirect_uri: `${publicBaseUrl}/v1/auth/spmt/callback`, code_verifier: pending.verifier }),
-            redirect: "manual", signal: AbortSignal.timeout(10000),
-          });
-          if (!tokenResponse.ok) return failed("spmt_token_rejected");
-          const tokenPayload = await tokenResponse.json().catch(() => ({})) as Record<string, unknown>;
-          const accessToken = typeof tokenPayload.access_token === "string" ? tokenPayload.access_token : "";
-          if (!accessToken) return failed("spmt_token_rejected");
-          const donorMe = await fetchImpl(`${SPMT_ORIGIN}/api/auth/me`, {
-            headers: { accept: "application/json", authorization: `Bearer ${accessToken}` },
-            redirect: "manual", signal: AbortSignal.timeout(10000),
-          });
-          if (!donorMe.ok) return failed("spmt_identity_unavailable");
-          const donorPayload = await donorMe.json().catch(() => ({})) as Record<string, unknown>;
-          const donorUser = donorPayload.user && typeof donorPayload.user === "object" ? donorPayload.user as Record<string, unknown> : {};
-          const donorId = typeof donorUser.id === "string" ? donorUser.id : "";
-          const donorUsername = typeof donorUser.username === "string" ? donorUser.username.trim() : "";
-          if (!donorId || !donorUsername) return failed("spmt_identity_unavailable");
-          const resolved = resolveDonorWorkspace({ id: donorId, username: donorUsername, discordId: donorUser.discordId, twitchId: donorUser.twitchId });
-          if (!resolved.ok) return failed(resolved.status === 403 ? "workspace_not_linked" : "identity_unavailable");
-          const issued = auth.issueHumanSession({ userId: resolved.profile.userId, scopes: USER_SCOPES, tenantIds: resolved.tenantIds });
+          // The exchange is served by this same authority — Apollo's own
+          // OAuth token machinery (data.exchangeCode, the same call the
+          // /v1/oauth/token endpoint makes), in-process. The profile comes
+          // back with the exchange; no road leaves the node addresses.
+          let exchanged: ReturnType<PlatformDataService["exchangeCode"]>;
+          try {
+            exchanged = data.exchangeCode({ code, clientId: SPMT_APOLLO_CLIENT_ID, redirectUri: `${publicBaseUrl}/v1/auth/spmt/callback`, codeVerifier: pending.verifier });
+          } catch { return failed("spmt_token_rejected"); }
+          const profile = exchanged.user;
+          const tenantIds = healProfileTenantIds(profile);
+          const issued = auth.issueHumanSession({ userId: profile.userId, scopes: USER_SCOPES, tenantIds });
           const browser = auth.issueBrowserSession(issued.accessToken);
           response.writeHead(302, {
             location: new URL("/", publicBaseUrl).toString(),
             "cache-control": "no-store",
-            "set-cookie": [browserSessionCookie(browser.accessToken), donorSessionCookie(accessToken), spmtPendingCookie("", 0)],
+            "set-cookie": [browserSessionCookie(browser.accessToken), donorSessionCookie(exchanged.accessToken), spmtPendingCookie("", 0)],
           });
           response.end();
           return;
@@ -1646,7 +1672,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const buildSha = process.env.BUILD_SHA;
   const runtimeMode = process.env.SPMT_RUNTIME_MODE === "sandbox" ? "sandbox" : "production";
   const checked = runtimeMode === "sandbox" ? validateSandboxServiceEnvironment(process.env) : undefined;
-  const publicBaseUrl = checked?.publicBaseUrl ?? process.env.SPMT_PUBLIC_URL ?? "https://spmt.live";
+  const publicBaseUrl = checked?.publicBaseUrl ?? process.env.SPMT_PUBLIC_URL ?? "https://apollo-node-1.hostless.app";
   const twitchClientId = process.env.TWITCH_CLIENT_ID;
   const twitchClientSecret = process.env.TWITCH_CLIENT_SECRET;
   const discordClientId = process.env.DISCORD_CLIENT_ID;
@@ -1721,7 +1747,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   await service.listen();
 }
 
-const SPMT_ORIGIN = "https://spmt.live";
 const SPMT_APOLLO_CLIENT_ID = "apollo-node-1";
 const SPMT_PENDING_COOKIE = "spmt_oauth_pending";
 function spmtPendingCookie(value: string, maxAge = 600) { return `${SPMT_PENDING_COOKIE}=${value}; Path=/v1/auth/spmt; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`; }
