@@ -3,9 +3,13 @@
 // The Companion APK builds in Mtman1987/fly-machine-rotator, whose repo
 // is private — so its release download URLs answer 404 to everyone who
 // is not signed in with access, including every user the download button
-// exists for. The public copy lives on the public streamweaver repo
-// (release tag "companion-android"), next to the Companion EXE releases,
-// and spacemountain-web's download button points there.
+// exists for. The public copy lives here in ApolloStation itself
+// (release tag "companion-android") — the living repo the app belongs
+// to, public, so the download works anonymously, and spacemountain-web's
+// download button points here. (First placed on the retired streamweaver
+// donor repo on 2026-12-28; MT corrected that the same night — a retired
+// repo marked to go away when parity completes is no home for a live
+// download — and the copy moved here.)
 //
 // This script is the whole redeploy road: run it (through the
 // apk-public-refresh workflow, which holds the token) and the public
@@ -26,7 +30,7 @@ const SOURCE = {
 };
 const TARGET = {
   owner: "Mtman1987",
-  repo: "streamweaver",
+  repo: "ApolloStation",
   tag: "companion-android",
   releaseName: "SpaceMountain Companion — Android APK",
   asset: "SpaceMountain-Companion.apk",

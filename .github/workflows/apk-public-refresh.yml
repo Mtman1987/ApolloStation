@@ -1,6 +1,6 @@
 name: APK public refresh
 
-# Brings the public Companion APK (streamweaver repo, release
+# Brings the public Companion APK (this repo, release
 # companion-android) current with the private build release
 # (fly-machine-rotator, mountainview-latest). The download button in
 # spacemountain-web points at the public copy because the build repo is
