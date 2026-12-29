@@ -1,0 +1,147 @@
+// Slice 21 foundation leg — WIRE THE EXISTING NEW DATABASE TO THE NODES:
+// seal a database token for "apollo" with its address under the names
+// the deploy workflow already maps (TURSO_DATABASE_URL,
+// NODE1_TURSO_AUTH_TOKEN, NODE2_TURSO_AUTH_TOKEN). Run ONLY by
+// .github/workflows/turso-seal-apollo-pair.yml.
+//
+// The database already exists — proven from the account itself by the
+// main seat (2026-12-28 23:52 CST): organization "mtman", database
+// "apollo", hostname apollo-mtman.aws-us-east-1.turso.io, region
+// aws-us-east-1, group "default", reads/writes unblocked, EMPTY (zero
+// tables, zero indexes, verified by live query). Creation is DONE and
+// is not this road's job: THIS SCRIPT CREATES NOTHING. It contains no
+// group-creation and no database-creation call; its only platform POST
+// is the database-token mint. If the database is absent, or is not the
+// account-proven one, or is not empty, the run stops and reports —
+// sealing is the last step and happens only after every check passes.
+//
+// The platform-token spend goes through the TURSO_TOKEN Actions secret
+// (MT's own sealing of his new account's key) inside this run — the one
+// place that value can be spent. TURSO_TOKEN itself is never
+// overwritten. No token value is printed, written, or logged anywhere:
+// the run prints organization, database name, hostname, region, the
+// table/index lists, and secret names with their list timestamps only.
+//
+// Sealing does not wire a node by itself and this leg dispatches no
+// deploy and no env-sync: the nodes answer against the new database at
+// the first deploy after the rebuilt sync merges and MT has seen its
+// behavior description (standing rule, 2026-12-28 ~21:28 CST — the
+// unrebuilt sync never touches the new account).
+
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { TursoHttpAdapter } from "../packages/turso-http/index.mjs";
+
+const execFileAsync = promisify(execFile);
+
+const PLATFORM_API = "https://api.turso.tech/v1";
+const DATABASE_NAME = "apollo";
+// The hostname the main seat proved from the account (2026-12-28
+// 23:52 CST). The run reads the hostname from the account itself and
+// stops if the account disagrees — an unverified address is never
+// sealed.
+const PROVEN_HOSTNAME = "apollo-mtman.aws-us-east-1.turso.io";
+const REPO = "Mtman1987/ApolloStation";
+
+function required(name) {
+  const value = process.env[name]?.trim();
+  if (!value) throw new Error(`Missing required environment value: ${name}`);
+  return value;
+}
+
+async function platform(path, platformToken, init = {}) {
+  let response;
+  try {
+    response = await fetch(`${PLATFORM_API}${path}`, {
+      ...init,
+      signal: AbortSignal.timeout(30_000),
+      headers: {
+        authorization: `Bearer ${platformToken}`,
+        "content-type": "application/json",
+        ...(init.headers ?? {}),
+      },
+    });
+  } catch (error) {
+    throw new Error(`Turso Platform API ${init.method ?? "GET"} ${path} did not answer: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const text = await response.text();
+  if (!response.ok) {
+    throw new Error(`Turso Platform API ${init.method ?? "GET"} ${path} failed: HTTP ${response.status}: ${text.slice(0, 300)}`);
+  }
+  return text ? JSON.parse(text) : {};
+}
+
+async function sealSecret(name, value) {
+  await execFileAsync("gh", ["secret", "set", name, "--repo", REPO], { input: value, timeout: 60_000 });
+  console.log(`sealed: ${name}`);
+}
+
+async function main() {
+  const platformToken = required("TURSO_PLATFORM_TOKEN");
+
+  // 1. The account and the EXISTING database. No creation of anything.
+  const orgs = await platform("/organizations", platformToken);
+  if (!Array.isArray(orgs) || orgs.length === 0) throw new Error("The new account lists no organizations");
+  const org = orgs[0].slug;
+  console.log(`organization: ${org} (${orgs.length} listed)`);
+
+  const databasesRaw = await platform(`/organizations/${org}/databases`, platformToken);
+  const databases = Array.isArray(databasesRaw) ? databasesRaw : databasesRaw.databases ?? [];
+  const database = databases.find((candidate) => candidate.Name === DATABASE_NAME || candidate.name === DATABASE_NAME);
+  if (!database) {
+    throw new Error(`Database "${DATABASE_NAME}" does not exist in organization ${org}. Creation is not this road's job (it is done, from the account's side); stopping before any sealing.`);
+  }
+  const hostname = database.Hostname ?? database.hostname;
+  const group = database.group ?? database.Group ?? "unknown";
+  console.log(`database found: ${DATABASE_NAME} hostname=${hostname} group=${group} block_reads=${database.block_reads ?? database.BlockReads ?? "unknown"} block_writes=${database.block_writes ?? database.BlockWrites ?? "unknown"}`);
+  if (hostname !== PROVEN_HOSTNAME) {
+    throw new Error(`The account reports hostname ${hostname}, not the account-proven ${PROVEN_HOSTNAME}. Refusing to seal an unverified address.`);
+  }
+  const url = `libsql://${hostname}`;
+
+  // 2. Mint a database token (the only platform POST; value never printed).
+  const minted = await platform(`/organizations/${org}/databases/${DATABASE_NAME}/auth/tokens`, platformToken, {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+  const dbToken = minted.jwt;
+  if (!dbToken) throw new Error("The platform API did not return a database token");
+  console.log("database token minted (value not printed)");
+
+  // 3. Verify the database is EMPTY, from the database itself, with the
+  // freshly minted token — the same read the nodes' pair will make.
+  // Zero user tables and zero user indexes is the account-proven state;
+  // anything else stops the run before sealing.
+  const db = new TursoHttpAdapter({ url, authToken: dbToken });
+  const objects = await db.execute(
+    "SELECT type, name FROM sqlite_master WHERE type IN ('table','index') ORDER BY type, name",
+    [],
+    true,
+  );
+  const userObjects = objects.rows
+    .map((row) => ({ type: String(row[0]), name: String(row[1]) }))
+    .filter((entry) => !entry.name.startsWith("sqlite_"));
+  console.log(`new database objects: ${userObjects.length ? userObjects.map((e) => `${e.type}:${e.name}`).join(", ") : "(none)"}`);
+  if (userObjects.length) {
+    throw new Error(`The new database is NOT empty — it holds: ${userObjects.map((e) => `${e.type}:${e.name}`).join(", ")}. MT ordered an empty start; refusing to seal. Nothing was written by this run.`);
+  }
+  console.log("new database verified EMPTY (zero user tables, zero user indexes)");
+
+  // 4. Seal the pair under the names the deploy workflow already maps.
+  await sealSecret("TURSO_DATABASE_URL", url);
+  await sealSecret("NODE1_TURSO_AUTH_TOKEN", dbToken);
+  await sealSecret("NODE2_TURSO_AUTH_TOKEN", dbToken);
+
+  // 5. Read the sealing back by name and timestamp only — including
+  // TURSO_TOKEN, whose timestamp must be unchanged (it was spent, not
+  // overwritten).
+  const { stdout } = await execFileAsync("gh", ["secret", "list", "--repo", REPO], { timeout: 60_000 });
+  for (const line of stdout.split("\n")) {
+    if (/^(TURSO_DATABASE_URL|NODE1_TURSO_AUTH_TOKEN|NODE2_TURSO_AUTH_TOKEN|TURSO_TOKEN)\b/.test(line)) {
+      console.log(`secret list: ${line.trim()}`);
+    }
+  }
+  console.log(`wiring complete: database=${DATABASE_NAME} hostname=${hostname} empty=true sealed=TURSO_DATABASE_URL,NODE1_TURSO_AUTH_TOKEN,NODE2_TURSO_AUTH_TOKEN`);
+}
+
+await main();
