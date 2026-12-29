@@ -65,9 +65,8 @@ jobs:
           times = sorted(str(r.get('occurredAt','')) for r in allr)
           if times:
               print(f"all-providers coverage: oldest {times[0]} — newest {times[-1]}")
-          rows2 = [r for r in allr if '2026-12-29T18:50:00' <= str(r.get('occurredAt','')) <= '2026-12-29T19:20:00']
-          rows2.sort(key=lambda r: r.get('occurredAt',''))
-          print(f"## ALL records 18:50Z-19:20Z ({len(rows2)})")
+          rows2 = sorted(allr, key=lambda r: str(r.get('occurredAt','')))
+          print(f"## ALL records in store, every timestamp ({len(rows2)})")
           for r in rows2:
               print(f"- {r.get('occurredAt')} | {r.get('provider')} | #{r.get('channelId')} | {r.get('username')} | {r.get('text')}")
           PY
