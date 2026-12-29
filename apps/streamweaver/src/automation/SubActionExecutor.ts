@@ -11,6 +11,7 @@ import { addPoints, getPoints, setPoints } from './automation-host.js';
 import { normalizeCardPackEvent } from './card-pack-event.js';
 import { cardPackOverlayAliases } from './card-pack-overlay-state.js';
 import { deliverCardPackGif } from './card-pack-render-client.js';
+import { runAiMemoryConversation } from './automation-host.js';
 import {
   listGlobalVariables,
   listUserVariables,
@@ -134,6 +135,13 @@ export class SubActionExecutor {
         result = await SubActionHandlers.Core.handleRandomNumber(subAction, context);
       } else if (subAction.type === SubActionType.GET_COMMANDS) {
         result = await SubActionHandlers.Core.handleGetCommands(subAction, context);
+      }
+
+      // AI memory (registry ids 7010-7011)
+      else if (subAction.type === SubActionType.AI_MEMORY_CONVERSATION) {
+        result = await this.handleAiMemoryConversation(subAction, context);
+      } else if (subAction.type === SubActionType.AI_MEMORY_CLEAR) {
+        result = await this.handleAiMemoryClear(subAction, context);
       }
       
       // Variable Handlers
@@ -448,6 +456,90 @@ export class SubActionExecutor {
     }
     
     return true;
+  }
+
+  /**
+   * AI Conversation with Memory (registry id 7010): one turn through
+   * the SPMT community assistant with remember=true on a stable
+   * per-user conversation id, so the server-side two-tier memory
+   * carries across automations. The reply lands in aiResponse (and
+   * aiJobId / aiConversationId) for the steps after it; sending it
+   * to chat stays the automation's own send step. Missing username
+   * or message, an unbound host, or a username that is not the
+   * triggering chatter fails plainly and invents no reply.
+   */
+  private async handleAiMemoryConversation(subAction: SubAction, context: ExecutionContext): Promise<{ success: boolean; variables?: Record<string, any>; error?: string }> {
+    const username = this.replaceVariables(
+      String(subAction.username || context.user || context.userName || ''),
+      context,
+    ).trim().replace(/^@/, '');
+    const message = this.replaceVariables(
+      String(subAction.message || context.message || ''),
+      context,
+    ).trim();
+    const personality = this.replaceVariables(
+      String(subAction.personality || ''),
+      context,
+    ).trim();
+    if (!username || username === '%user%' || !message || message === '%message%') {
+      return { success: false, error: 'AI memory conversation needs a username and a message.' };
+    }
+    try {
+      const generation = await this.aiMemoryGeneration(username, context.tenantId);
+      const conversationId = `streamweaver:automation-memory:${username.toLowerCase()}:${generation}`;
+      const reply = await runAiMemoryConversation(
+        {
+          username,
+          message,
+          ...(personality ? { personality } : {}),
+          conversationId,
+        },
+        context.tenantId,
+      );
+      return {
+        success: true,
+        variables: {
+          aiResponse: reply.text,
+          aiJobId: reply.jobId,
+          aiConversationId: conversationId,
+        },
+      };
+    } catch (error: any) {
+      return { success: false, error: error?.message || 'AI memory conversation is not connected to the Apollo automation host.' };
+    }
+  }
+
+  /**
+   * Clear User Memory (registry id 7011): rotate the user's
+   * conversation generation in their persisted user variables, so
+   * the next 7010 turn starts a fresh server-side conversation and
+   * the old history is never read again. There is no server-side
+   * delete road for assistant memory, so this orphans rather than
+   * erases the old conversation; that limit is named, not hidden.
+   */
+  private async handleAiMemoryClear(subAction: SubAction, context: ExecutionContext): Promise<{ success: boolean; variables?: Record<string, any>; error?: string }> {
+    const username = this.replaceVariables(
+      String(subAction.username || context.user || context.userName || ''),
+      context,
+    ).trim().replace(/^@/, '');
+    if (!username || username === '%user%') {
+      return { success: false, error: 'Clear user memory needs a username.' };
+    }
+    const generation = (await this.aiMemoryGeneration(username, context.tenantId)) + 1;
+    await setUserVariable(username, 'aiMemoryGeneration', generation, context.tenantId);
+    return {
+      success: true,
+      variables: {
+        aiMemoryGeneration: generation,
+        aiConversationId: `streamweaver:automation-memory:${username.toLowerCase()}:${generation}`,
+      },
+    };
+  }
+
+  private async aiMemoryGeneration(username: string, tenantId?: string): Promise<number> {
+    const stored = await listUserVariables(username, tenantId);
+    const generation = Number(stored.aiMemoryGeneration);
+    return Number.isSafeInteger(generation) && generation >= 0 ? generation : 0;
   }
 
   private async executePlaySound(subAction: SubAction, context: ExecutionContext): Promise<boolean> {

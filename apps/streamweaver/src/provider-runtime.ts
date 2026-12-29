@@ -1157,6 +1157,44 @@ export class StreamWeaverProviderRuntime {
       botName: (tenantId) => this.settings.get(tenantId)?.displayName,
       // %broadcastUser% is the tenant's own Twitch channel login (the
       // desired Twitch connection's channelId), never a hardcoded name.
+      aiMemoryConversation: async (tenantId, request) => {
+        if (options.simulation) throw new Error("AI memory conversation is unavailable in simulation");
+        if (options.allowAssistant === false) throw new Error("External assistant execution is disabled in this environment.");
+        if (!request.userId) throw new Error("AI memory conversation has no resolved chatter identity");
+        const persona = this.settings.get(tenantId);
+        const presentation = persona
+          ? { personaId: persona.personaId, displayName: persona.displayName, instructions: request.personality || persona.instructions, memoryPolicy: "conversation" as const }
+          : request.personality
+            ? { personaId: "streamweaver-automation", displayName: "AI Bot", instructions: request.personality, memoryPolicy: "conversation" as const }
+            : undefined;
+        const invocation = await options.client.invokeCommunityAssistant(tenantId, {
+          userId: request.userId,
+          message: request.message,
+          surface: "stream",
+          conversationId: request.conversationId,
+          routingPreference: "automatic",
+          remember: true,
+          ...(presentation ? { presentation } : {}),
+        }, `streamweaver-automation-memory:${createHash("sha256").update(tenantId + ":" + request.conversationId + ":" + request.message + ":" + Date.now()).digest("hex")}`);
+        if (invocation.status !== "accepted") throw new Error(invocation.reason);
+        // The automation engine has no pending/resume road, so poll
+        // the job to a bounded deadline and fail plainly past it;
+        // the turn is still recorded server-side either way.
+        const deadline = Date.now() + 90_000;
+        for (;;) {
+          const job = await options.client.getExecutionJob(tenantId, invocation.jobId);
+          if (job.state === "succeeded") {
+            const text = typeof job.result?.text === "string" ? job.result.text.trim() : "";
+            if (!text) throw new Error("AI memory conversation returned no reply text");
+            return { text: text.slice(0, 8_000), jobId: invocation.jobId };
+          }
+          if (["failed", "dead-letter", "cancelled"].includes(job.state)) {
+            throw new Error(`AI memory conversation job ${job.state}`);
+          }
+          if (Date.now() >= deadline) throw new Error("AI memory conversation timed out waiting for the reply; the turn was still recorded");
+          await new Promise((resolve) => setTimeout(resolve, 1_000));
+        }
+      },
       broadcastUser: (tenantId) => (options.connections ?? []).find(connection => connection.tenantId === tenantId && connection.provider === "twitch" && connection.desired)?.channelId,
     });
     this.automation.setProviderEventConnections((options.connections ?? []).filter(connection => connection.provider === "twitch" && connection.desired).map(connection => ({ tenantId: connection.tenantId, connectionId: connection.connectionId, channelId: connection.channelId })));
