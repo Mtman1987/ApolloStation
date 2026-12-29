@@ -250,6 +250,36 @@ export class SubActionExecutor {
       } else if (subAction.type === SubActionType.TWITCH_END_POLL) {
         result = await TwitchHandlers.handleTwitchEndPoll(subAction, context);
       }
+      else if (subAction.type === SubActionType.YOUTUBE_DELETE_MESSAGE) {
+        result = await YouTubeHandlers.handleYouTubeDeleteMessage(subAction, context);
+      }
+      else if (subAction.type === SubActionType.YOUTUBE_TIMEOUT_USER) {
+        result = await YouTubeHandlers.handleYouTubeTimeoutUser(subAction, context);
+      }
+      else if (subAction.type === SubActionType.YOUTUBE_BAN_USER) {
+        result = await YouTubeHandlers.handleYouTubeBanUser(subAction, context);
+      }
+      else if (subAction.type === SubActionType.YOUTUBE_UNBAN_USER) {
+        result = await YouTubeHandlers.handleYouTubeUnbanUser(subAction, context);
+      }
+      else if (subAction.type === SubActionType.YOUTUBE_MOD_USER) {
+        result = await YouTubeHandlers.handleYouTubeModUser(subAction, context);
+      }
+      else if (subAction.type === SubActionType.YOUTUBE_UNMOD_USER) {
+        result = await YouTubeHandlers.handleYouTubeUnmodUser(subAction, context);
+      }
+      else if (subAction.type === SubActionType.YOUTUBE_SET_BROADCAST_TITLE) {
+        result = await YouTubeHandlers.handleYouTubeSetBroadcastTitle(subAction, context);
+      }
+      else if (subAction.type === SubActionType.YOUTUBE_SET_BROADCAST_DESCRIPTION) {
+        result = await YouTubeHandlers.handleYouTubeSetBroadcastDescription(subAction, context);
+      }
+      else if (subAction.type === SubActionType.YOUTUBE_GET_VIEWER_COUNT) {
+        result = await YouTubeHandlers.handleYouTubeGetViewerCount(subAction, context);
+      }
+      else if (subAction.type === SubActionType.YOUTUBE_GET_STREAM_INFO) {
+        result = await YouTubeHandlers.handleYouTubeGetStreamInfo(subAction, context);
+      }
 
       // Pokemon show/trade (registry ids 8004-8005; both host roads
       // already exist, only the executor route was missing)
