@@ -171,6 +171,9 @@ export enum SubActionType {
   TWITCH_SET_GAME = 16,
   TWITCH_CREATE_MARKER = 17,
   GET_DATE_TIME = 21,
+
+  // Voice control (id already advertised in SubActionRegistry)
+  VOICE_COMMAND = 7001,
   OBS_SET_SCENE = 25,
   OBS_TOGGLE_SOURCE = 30,
   OBS_SET_TEXT = 31,
