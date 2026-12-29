@@ -144,3 +144,47 @@ test("deprecated Athena SDK names remain transition aliases for Stellar Core", a
   ]);
   assert.deepEqual(seen.map((call) => call.init.method ?? "GET"), ["GET", "PUT", "GET", "PUT"]);
 });
+
+test("SDK request aborts a transport that never answers, at the client timeout", async () => {
+  // The 2026-12-29 Chat Gateway failure shape: a half-open connection whose
+  // fetch neither resolves nor rejects parked the reconcile loop forever.
+  const client = new SpmtClient({
+    baseUrl: "https://spmt.test",
+    appId: "chat-gateway",
+    requestTimeoutMs: 100,
+    fetchImpl: (_url, init) => new Promise((_resolve, reject) => {
+      init.signal.addEventListener("abort", () => reject(init.signal.reason));
+    }),
+  });
+  const started = Date.now();
+  await assert.rejects(() => client.request("/v1/chat/twitch-bot-connections"), error => error?.name === "TimeoutError");
+  assert.ok(Date.now() - started < 5_000, "the request must settle at the timeout, not hang");
+});
+
+test("SDK request honors a caller-provided signal over the client timeout", async () => {
+  const caller = new AbortController();
+  let seenSignal;
+  const client = new SpmtClient({
+    baseUrl: "https://spmt.test",
+    appId: "chat-gateway",
+    requestTimeoutMs: 100,
+    fetchImpl: async (_url, init) => {
+      seenSignal = init.signal;
+      return Response.json({ ok: true });
+    },
+  });
+  assert.deepEqual(await client.request("/v1/session", { signal: caller.signal }), { ok: true });
+  assert.equal(seenSignal, caller.signal);
+});
+
+test("SDK request still succeeds for a slow-but-finite transport under the default timeout", async () => {
+  const client = new SpmtClient({
+    baseUrl: "https://spmt.test",
+    appId: "chat-gateway",
+    fetchImpl: async () => {
+      await new Promise(resolve => setTimeout(resolve, 150));
+      return Response.json({ ok: true });
+    },
+  });
+  assert.deepEqual(await client.request("/v1/session"), { ok: true });
+});
