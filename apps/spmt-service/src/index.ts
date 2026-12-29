@@ -36,7 +36,7 @@ import { PlatformDataError, PlatformDataService, type OAuthClientV1 } from "@spm
 import { SqliteMediaAssetStore, SqlitePlatformDataStore } from "@spmt/platform-data-sqlite";
 import { PlatformOperations, type CoderRuntimeV1, type CommunityAssistantRuntimeV1 } from "@spmt/platform-ops";
 import { hydrateSpmtFromTurso, type TursoHydrateReport } from "./turso-hydrate.js";
-import { describeTursoSyncHealth, syncSpmtToTurso, type TursoSyncReport } from "./turso-sync.js";
+import { createTursoSyncDriver, describeTursoSyncHealth, syncSpmtToTurso, type TursoSyncDriver, type TursoSyncReport } from "./turso-sync.js";
 import {
   ProviderGrantBroker,
   ProviderGrantError,
@@ -1280,21 +1280,30 @@ export function createSpmtService(options: SpmtServiceOptions) {
   });
 
   // Turso write-back: on Hostless the local SQLite file is ephemeral
-  // (/tmp), so identity/session state is mirrored to Turso on an interval
-  // and once more at shutdown; the boot hydrate restores it after a restart.
-  let tursoSyncTimer: NodeJS.Timeout | undefined;
+  // (/tmp), so identity/session state is mirrored to Turso and the boot
+  // hydrate restores it after a restart. Rebuilt 2026-12-29 (Slice 21):
+  // the mirror is change-driven — a driver polls the local dirty table
+  // (local reads only) and drains when change markers exist, so an idle
+  // service makes no remote call at all; the old flat 60-second timer,
+  // which asked Turso "anything new?" over 100k times a day and whose
+  // in-memory backoff every restart forgot, is gone. One final drain is
+  // attempted at shutdown, as before.
+  let tursoSyncDriver: TursoSyncDriver | undefined;
   let tursoSyncInFlight = false;
+  const applyTursoSyncReport = (report: TursoSyncReport) => {
+    tursoSyncReport = report;
+    if (report.enabled) {
+      const syncHealth = describeTursoSyncHealth(report);
+      health.setDependency("turso-sync", syncHealth.state, syncHealth.detail.slice(0, 200));
+    } else {
+      health.setDependency("turso-sync", "degraded", report.reason ?? "turso credentials not configured");
+    }
+  };
   const runTursoSync = async () => {
     if (tursoSyncInFlight) return;
     tursoSyncInFlight = true;
     try {
-      tursoSyncReport = await syncSpmtToTurso({ databasePath: options.databasePath, fetchImpl });
-      if (tursoSyncReport.enabled) {
-        const syncHealth = describeTursoSyncHealth(tursoSyncReport);
-        health.setDependency("turso-sync", syncHealth.state, syncHealth.detail.slice(0, 200));
-      } else {
-        health.setDependency("turso-sync", "degraded", tursoSyncReport.reason ?? "turso credentials not configured");
-      }
+      applyTursoSyncReport(await syncSpmtToTurso({ databasePath: options.databasePath, fetchImpl }));
     } catch (error) {
       const message = error instanceof Error ? error.message : "turso sync failed";
       health.setDependency("turso-sync", "unavailable", message.slice(0, 200));
@@ -1304,9 +1313,21 @@ export function createSpmtService(options: SpmtServiceOptions) {
     }
   };
   const startTursoSync = () => {
-    if (runtimeMode !== "production" || tursoSyncTimer) return;
-    const first = setTimeout(() => { void runTursoSync(); }, 30_000); first.unref();
-    tursoSyncTimer = setInterval(() => { void runTursoSync(); }, 60_000); tursoSyncTimer.unref();
+    if (runtimeMode !== "production" || tursoSyncDriver) return;
+    tursoSyncDriver = createTursoSyncDriver({
+      databasePath: options.databasePath,
+      fetchImpl,
+      onReport: (report) => {
+        try {
+          applyTursoSyncReport(report);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : "turso sync failed";
+          health.setDependency("turso-sync", "unavailable", message.slice(0, 200));
+          console.error("[spmt] turso sync failed:", message);
+        }
+      },
+    });
+    tursoSyncDriver.start();
   };
 
 
@@ -1405,7 +1426,7 @@ export function createSpmtService(options: SpmtServiceOptions) {
     },
     async close() {
       clearInterval(operatorTimer); clearInterval(mediaSweepTimer); clearInterval(stellarCapabilityTimer); clearInterval(stellarPrivacyTimer);
-      if (tursoSyncTimer) { clearInterval(tursoSyncTimer); tursoSyncTimer = undefined; }
+      if (tursoSyncDriver) { const driver = tursoSyncDriver; tursoSyncDriver = undefined; await driver.stop(); }
       // Final write-back before the stores close, so a deploy or restart
       // does not lose the last interval of sign-ins and session changes.
       if (runtimeMode === "production") {
