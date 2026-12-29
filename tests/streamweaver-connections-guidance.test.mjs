@@ -159,3 +159,51 @@ test('Connections status loads immediately after drawing the controls', async ()
   assert.ok(calls.indexOf('bots') > calls.indexOf('drawIntegrations'));
   assert.ok(calls.indexOf('youtube') > calls.indexOf('drawIntegrations'));
 });
+
+test('HearMeOut bot seat renders its own row with its own connection state', () => {
+  const js = streamWeaverBrowserJs();
+  let rows;
+  vm.runInNewContext(integrationsSlice(js) + ';capture(twitchRowsHtml(fleetIn));', {
+    owner: () => true,
+    control: {
+      tenantId: 'owner-workspace', twitch: { broadcasterId: '111' },
+      providerLinks: [{ provider: 'twitch', providerUserId: '111', displayName: 'CaptainLive', revokedAt: null }],
+    },
+    setPage: () => {}, field: () => '', button: () => '',
+    esc: String, encodeURIComponent, api: async () => ({}), status: () => {},
+    fleetIn: {
+      configured: true, authorizationOrigin: 'https://spmt.example',
+      broadcasters: [{ providerUserId: '111', login: 'captainlive', state: 'active' }],
+      roles: [{ roleId: 'hearmeout-bot', login: 'hmobot' }],
+      connections: [
+        { tenantId: 'owner-workspace', broadcasterId: '111', channel: 'captainlive', login: 'captainbot', role: 'bot', desired: true, state: 'active', eligible: true },
+        { tenantId: 'owner-workspace', broadcasterId: '111', channel: 'captainlive', login: 'hmobot', role: 'hearmeout-bot', desired: true, state: 'active', eligible: true },
+      ],
+    },
+    capture: (v) => { rows = v; },
+  });
+  // The generic Stream Bot row keeps its own bot and state.
+  assert.match(rows, /@captainbot/);
+  // The HearMeOut seat: its own label, its own handle, its own buttons,
+  // and a disconnect that names its role so it cannot land on the bot row.
+  assert.match(rows, /HearMeOut Bot/);
+  assert.match(rows, /@hmobot/);
+  assert.match(rows, /data-twitch-bot-start="hearmeout-bot"[^>]*>Re-authorize<\/button>/);
+  assert.match(rows, /data-twitch-bot-disconnect="111" data-twitch-disconnect-role="hearmeout-bot">Disconnect<\/button>/);
+});
+
+test('HearMeOut bot seat unconnected shows its authorize button and no invented handle', () => {
+  const js = streamWeaverBrowserJs();
+  let rows;
+  vm.runInNewContext(integrationsSlice(js) + ';capture(twitchRowsHtml(fleetIn));', {
+    owner: () => true,
+    control: { tenantId: 'owner-workspace', twitch: { broadcasterId: '' }, providerLinks: [] },
+    setPage: () => {}, field: () => '', button: () => '',
+    esc: String, encodeURIComponent, api: async () => ({}), status: () => {},
+    fleetIn: { configured: true, authorizationOrigin: '', broadcasters: [], roles: [{ roleId: 'hearmeout-bot', login: '' }], connections: [] },
+    capture: (v) => { rows = v; },
+  });
+  assert.match(rows, /HearMeOut Bot/);
+  assert.match(rows, /data-twitch-bot-start="hearmeout-bot"[^>]*>Authorize HearMeOut Bot<\/button>/);
+  assert.doesNotMatch(rows, /data-twitch-bot-disconnect/);
+});
