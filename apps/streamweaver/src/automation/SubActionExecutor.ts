@@ -290,6 +290,20 @@ export class SubActionExecutor {
       // Discord Handlers
       else if (subAction.type === SubActionType.DISCORD_SEND_MESSAGE) {
         result = await DiscordHandlers.handleDiscordSendMessage(subAction, context);
+      } else if (subAction.type === SubActionType.DISCORD_SEND_DM) {
+        result = await DiscordHandlers.handleDiscordSendDM(subAction, context);
+      } else if (subAction.type === SubActionType.DISCORD_ADD_ROLE) {
+        result = await DiscordHandlers.handleDiscordAddRole(subAction, context);
+      } else if (subAction.type === SubActionType.DISCORD_REMOVE_ROLE) {
+        result = await DiscordHandlers.handleDiscordRemoveRole(subAction, context);
+      } else if (subAction.type === SubActionType.DISCORD_CREATE_CHANNEL) {
+        result = await DiscordHandlers.handleDiscordCreateChannel(subAction, context);
+      } else if (subAction.type === SubActionType.DISCORD_DELETE_CHANNEL) {
+        result = await DiscordHandlers.handleDiscordDeleteChannel(subAction, context);
+      } else if (subAction.type === SubActionType.DISCORD_REACT_TO_MESSAGE) {
+        result = await DiscordHandlers.handleDiscordReactToMessage(subAction, context);
+      } else if (subAction.type === SubActionType.DISCORD_UPDATE_PRESENCE) {
+        result = await DiscordHandlers.handleDiscordUpdatePresence(subAction, context);
       }
       
       // YouTube Handlers

@@ -70,7 +70,7 @@ export class DiscordHandlers {
 
   static async handleDiscordSendDM(subAction: SubAction, context: ExecutionContext): Promise<SubActionHandlerResult> {
     const userId = replaceVariables(subAction.userId || '', context);
-    const message = replaceVariables(subAction.message || '', context);
+    const message = replaceVariables(subAction.message || subAction.text || '', context);
     
     try {
       console.log(`[Discord] Send DM to user ${userId}: ${message}`);
@@ -142,7 +142,7 @@ export class DiscordHandlers {
   static async handleDiscordCreateChannel(subAction: SubAction, context: ExecutionContext): Promise<SubActionHandlerResult> {
     const guildId = replaceVariables(subAction.guildId || '', context);
     const channelName = replaceVariables(subAction.channelName || '', context);
-    const channelType = subAction.channelType || 'GUILD_TEXT';
+    const channelType = replaceVariables(subAction.channelType || 'GUILD_TEXT', context);
     
     try {
       console.log(`[Discord] Create channel ${channelName} in guild ${guildId}`);
@@ -210,9 +210,9 @@ export class DiscordHandlers {
   }
 
   static async handleDiscordUpdatePresence(subAction: SubAction, context: ExecutionContext): Promise<SubActionHandlerResult> {
-    const status = subAction.status || 'online'; // online, idle, dnd, invisible
+    const status = replaceVariables(subAction.status || 'online', context); // online, idle, dnd, invisible
     const activity = replaceVariables(subAction.activity || '', context);
-    const activityType = subAction.activityType || 'PLAYING'; // PLAYING, STREAMING, LISTENING, WATCHING
+    const activityType = replaceVariables(subAction.activityType || 'PLAYING', context); // PLAYING, STREAMING, LISTENING, WATCHING
     
     try {
       console.log(`[Discord] Update presence: ${status} - ${activityType} ${activity}`);
