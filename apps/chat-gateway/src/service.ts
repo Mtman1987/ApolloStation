@@ -15,6 +15,26 @@ import { createFirstPartyChatProviderAdapters } from "./provider-drivers.js";
 import { SpmtChatProviderGrantSource } from "./spmt-provider-grants.js";
 import { parseExecutionTargetV1, spmtSuiteActionDescriptor, type ExecutionTargetV1, type SpmtOperationModeV1 } from "@spmt/contracts";
 
+/** The kill switch's enrolled channels (MT's word, main chat, 2026-12-29
+ * 05:21 CST: "All I want is to try it on mtman1987 channel"). The ghost
+ * listener's other target rules derive from desired Twitch connections,
+ * but tonight no Twitch connection reaches this composition at all —
+ * CHAT_GATEWAY_CONNECTIONS is not provisioned on Node 2 and the shared-bot
+ * bootstrap's TWITCH_BOT_TOKEN is absent from its env (both verified by
+ * name against the live app env, 2026-12-29) — so the derived set came up
+ * empty and the listener connected to nothing, not even the namesake
+ * channel. Explicit enrollment is the runtime's designed road for exactly
+ * this, and because it lives in the deployed code it survives folder
+ * deploys and store wipes that connection-derived targets do not. The two
+ * channels are the owner's own pair under his tenant: spacemountainlive
+ * (the switch's namesake channel) and mtman1987 (his own channel, where
+ * he asked to run the test). Enrollment widens only where the listener
+ * listens; it stays anonymous and read-only by construction. */
+const killSwitchListenerChannels = [
+  { tenantId: "spacemountainlive", channelId: "spacemountainlive" },
+  { tenantId: "spacemountainlive", channelId: "mtman1987" },
+];
+
 export interface ChatGatewayWorkerEnvironmentV1 {
   runtimeMode: "production" | "sandbox";
   operationMode: SpmtOperationModeV1;
@@ -361,7 +381,7 @@ export class SupervisedChatGatewayService {
           return { response: message };
         }
       } };
-      this.streamweaver = new StreamWeaverProviderRuntime({ databasePath: options.streamweaver.databasePath, client: streamweaverClient, connections:options.connections, allowTwitchMedia: options.runtimeMode !== "production", botActions: guardedSuiteActions, providerGrants:client, ...(options.streamweaver.restreamControl ? { restreamControl: options.streamweaver.restreamControl } : {}), ...(fetchImpl ? { providerFetch: fetchImpl } : {}),allowProviderWrites:egressMode==="provider",...(egressMode==="provider"?{killSwitchListener:{},discordPresence:(input:{tenantId:string;connectionId:string;status:string;activityName?:string;activityType?:number})=>adapters.discord.updateDiscordPresence(input)}:{}),allowAssistant: !options.liveIngressEnabled, ...(options.nebulaArcade ? { awardNebulaCheckinBonus: async (input: { tenantId:string; awardId:string; channel:string; userId:string; username:string; displayName:string }) => { if (!this.nebulaArcade) throw new Error("Nebula Arcade runtime is not ready"); return this.nebulaArcade.awardCheckinBonus(input); } } : {}), egress: { send: (message) => { if (!connectedGateway) throw new Error("Chat Gateway egress is not ready"); return connectedGateway.send(message); } } });
+      this.streamweaver = new StreamWeaverProviderRuntime({ databasePath: options.streamweaver.databasePath, client: streamweaverClient, connections:options.connections, allowTwitchMedia: options.runtimeMode !== "production", botActions: guardedSuiteActions, providerGrants:client, ...(options.streamweaver.restreamControl ? { restreamControl: options.streamweaver.restreamControl } : {}), ...(fetchImpl ? { providerFetch: fetchImpl } : {}),allowProviderWrites:egressMode==="provider",...(egressMode==="provider"?{killSwitchListener:{channels:killSwitchListenerChannels},discordPresence:(input:{tenantId:string;connectionId:string;status:string;activityName?:string;activityType?:number})=>adapters.discord.updateDiscordPresence(input)}:{}),allowAssistant: !options.liveIngressEnabled, ...(options.nebulaArcade ? { awardNebulaCheckinBonus: async (input: { tenantId:string; awardId:string; channel:string; userId:string; username:string; displayName:string }) => { if (!this.nebulaArcade) throw new Error("Nebula Arcade runtime is not ready"); return this.nebulaArcade.awardCheckinBonus(input); } } : {}), egress: { send: (message) => { if (!connectedGateway) throw new Error("Chat Gateway egress is not ready"); return connectedGateway.send(message); } } });
       if(options.streamweaver.image&&options.operationMode==="active") {
         const image=options.streamweaver.image,providers=[...(image.cloudflareAccountId&&image.cloudflareToken?[new CloudflareStreamWeaverImageProvider(image.cloudflareAccountId,image.cloudflareToken,fetchImpl)]:[]),...(image.token?[new SeaArtCliProvider(image.token,new NodeSeaArtCommandRunner(image.binary))]:[]),...(image.edenKey?[new EdenStreamWeaverImageProvider(image.edenKey,image.edenModel,fetchImpl)]:[]),...(image.pollinationsToken?[new PollinationsStreamWeaverImageProvider(image.pollinationsToken,fetchImpl)]:[])],tenantIds=[...new Set(options.connections.map(connection=>connection.tenantId))];
         const enhancer={enhance:async(prompt:string,input?:import("@spmt/streamweaver").SeaArtImageRequestV1)=>{

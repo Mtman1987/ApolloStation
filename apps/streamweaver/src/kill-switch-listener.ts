@@ -182,6 +182,12 @@ export class KillSwitchAnonymousListener {
       socket.send("CAP REQ :twitch.tv/tags twitch.tv/commands\r\n");
       socket.send(`NICK ${nick}\r\n`);
       for (const channelId of this.targetsByChannel.keys()) socket.send(`JOIN #${channelId}\r\n`);
+      // Server-side evidence only: a healthy ghost is otherwise silent,
+      // so this one line is how the crew proves from the node's own logs
+      // which channels the listener actually joined. It changes nothing
+      // on the wire — the listener still sends only CAP, NICK, JOIN,
+      // PONG, and never appears in any channel.
+      console.info(`[streamweaver] kill-switch listener connected anonymously; listening on ${[...this.targetsByChannel.keys()].map((channelId) => `#${channelId}`).join(", ")}`);
     });
     socket.addEventListener("message", (event) => {
       for (const line of socketText(event.data).split(/\r?\n/).filter(Boolean)) {
