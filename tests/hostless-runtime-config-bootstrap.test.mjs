@@ -134,12 +134,22 @@ test("Hostless Node 2 discovers provider connections from SPMT instead of an Act
     assert.doesNotMatch(workflow, /APOLLO_RUNTIME_NODE2_CHAT_GATEWAY_CONNECTIONS:/);
   }
 });
-test("Hostless release refuses deployment until every recovered JSON source document is staged", () => {
+test("Hostless release preflight verifies the shared database and carries no recovered-staging requirement", () => {
   const workflow = readFileSync(new URL("../.github/workflows/hostless-three-node-deploy.yml", import.meta.url), "utf8");
-  assert.match(workflow, /Recovered-data staging table is missing/);
-  assert.match(workflow, /expectedBySource = \{ "nebula-legacy-global": 16, streamweaver: 5732 \}/);
-  assert.match(workflow, /stagedDocuments !== 5748/);
-  assert.match(workflow, /bySource\.streamweaver !== expectedBySource\.streamweaver/);
+  // MT's start word (2026-12-29 03:47 CST) retired the recovered-staging
+  // check on option (i), superseding the four assertions this test carried
+  // before Slice 21 step 2: the check required the shared database to hold
+  // apollo_recovered_json_stage_v1 with exactly 5,748 rows and refused
+  // otherwise, but the new shared database is empty under MT's standing
+  // no-seed order (2026-12-28 22:47 CST), so the gate could only pass
+  // against a seeded database. The preflight now verifies reachability and
+  // a shared endpoint only; the assertions below pin the retired state so
+  // the check cannot silently return.
+  assert.doesNotMatch(workflow, /Recovered-data staging table is missing/);
+  assert.doesNotMatch(workflow, /refusing to deploy an empty recovery state/);
+  assert.doesNotMatch(workflow, /stagedDocuments !== 5748/);
+  assert.doesNotMatch(workflow, /expectedBySource/);
+  assert.match(workflow, /await db\.execute\("SELECT 1", \[\], true\)/);
 });
 test("Hostless Node 1 and Node 2 verify the same canonical Turso database URL", () => {
   const workflow = readFileSync(new URL("../.github/workflows/hostless-three-node-deploy.yml", import.meta.url), "utf8");
