@@ -328,8 +328,12 @@ export function createSpmtService(options: SpmtServiceOptions) {
       if (!store.getUser(userId)) throw new Error("Apollo user could not be created.");
       control.registerTenant({ tenantId, ownerUserId: userId, displayName: donor.username });
       authority.getOrCreateWorkspace(tenantId);
-      // The profile gets a random password nobody holds, so password login stays closed for it.
-      profile = data.registerUser({ userId, username: donorUsername, displayName: donor.username, password: randomBytes(32).toString("base64url"), tenantIds: [tenantId] });
+      // The profile is created without a credential, so password login
+      // stays closed for it until the account holder sets a password
+      // through recovery. A fabricated placeholder credential would be
+      // mirrored to the durable store and hydrated back as a real one
+      // (Slice 21 owner lockout, 2026-12-29).
+      profile = data.registerProfileOnly({ userId, username: donorUsername, displayName: donor.username, tenantIds: [tenantId] });
       installSandboxApps(control, tenantId, options.sandboxApps ?? []);
       ensureFirstPartyInstalls(control, tenantId);
     }
@@ -1377,11 +1381,15 @@ export function createSpmtService(options: SpmtServiceOptions) {
       authority.ensureUser(ownerUserId);
       let profile = platformStore.getUserProfile(ownerUserId);
       if (!profile) {
-        // Random password nobody holds: password login stays closed.
+        // No credential is created here: password login stays closed until
+        // the owner sets a password through linked-provider recovery, and
+        // that recovery write is the one the durable store adopts. The
+        // earlier random-password placeholder became the durable record
+        // and locked the owner out (Slice 21, 2026-12-29).
         try {
-          profile = data.registerUser({ userId: ownerUserId, username: "mtman1987", displayName: "MT", password: randomBytes(32).toString("base64url"), tenantIds: [tenantId] });
+          profile = data.registerProfileOnly({ userId: ownerUserId, username: "mtman1987", displayName: "MT", tenantIds: [tenantId] });
         } catch {
-          profile = data.registerUser({ userId: ownerUserId, username: "mtman1987-sandbox", displayName: "MT", password: randomBytes(32).toString("base64url"), tenantIds: [tenantId] });
+          profile = data.registerProfileOnly({ userId: ownerUserId, username: "mtman1987-sandbox", displayName: "MT", tenantIds: [tenantId] });
         }
       }
       const createdTenant = !tenant;

@@ -57,6 +57,15 @@ const MIRROR_TABLES: MirrorTable[] = [
   { local:"refresh_tokens", remote:"spmt_refresh_tokens", columns:["id","token_hash","family_id","expires_at","body"], keyColumns:["id"], ddl:'CREATE TABLE IF NOT EXISTS "spmt_refresh_tokens" ("id" TEXT PRIMARY KEY, "token_hash" TEXT NOT NULL, "family_id" TEXT NOT NULL, "expires_at" TEXT NOT NULL, "body" TEXT NOT NULL)' },
   { local:"user_profiles", remote:"spmt_user_profiles", columns:["user_id","username","body"], keyColumns:["user_id"], ddl:'CREATE TABLE IF NOT EXISTS "spmt_user_profiles" ("user_id" TEXT PRIMARY KEY, "username" TEXT NOT NULL, "body" TEXT NOT NULL)' },
   { local:"user_credentials", remote:"spmt_user_credentials", columns:["user_id","salt","password_hash"], keyColumns:["user_id"], ddl:'CREATE TABLE IF NOT EXISTS "spmt_user_credentials" ("user_id" TEXT PRIMARY KEY, "salt" TEXT NOT NULL, "password_hash" TEXT NOT NULL)' },
+  // Account setup / recovery tickets are account state, not process state:
+  // a linked-provider recovery ticket minted moments before a deploy must
+  // still be consumable after it, or the owner's own password-recovery road
+  // dies mid-flow and the lockout it exists to repair becomes permanent.
+  // The ticket row carries only its token hash plus its body (the same
+  // risk class as the session token hashes above); consumption is state
+  // inside the row (used_at), so a consumed ticket stays consumed across
+  // a restart — the revoked-session doctrine, applied to tickets.
+  { local:"account_setup_tickets", remote:"spmt_account_setup_tickets", columns:["token_hash","purpose","user_id","tenant_id","expires_at","used_at","body"], keyColumns:["token_hash"], ddl:'CREATE TABLE IF NOT EXISTS "spmt_account_setup_tickets" ("token_hash" TEXT PRIMARY KEY, "purpose" TEXT NOT NULL, "user_id" TEXT NOT NULL, "tenant_id" TEXT NOT NULL, "expires_at" TEXT NOT NULL, "used_at" TEXT, "body" TEXT NOT NULL)' },
   // The Twitch bot connection row and the provider credential it points at
   // were the two identity records left out of this mirror: they lived only
   // in the ephemeral local file, so the first Node 1 redeploy after a bot

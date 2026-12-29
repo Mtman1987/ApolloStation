@@ -524,6 +524,13 @@ export async function hydrateSpmtFromTurso(options: { authority: AuthorityLike; 
   if (options.databasePath) {
     const local = new DatabaseSync(options.databasePath, { timeout: 5000 });
     try {
+      // Account setup / recovery tickets restore by the same direct fill:
+      // the table has no store-level put on the hydrate interface, and a
+      // ticket lost in a redeploy strands the account holder mid-recovery.
+      // Rows restore verbatim, consumed ones included — consumption is
+      // state inside the row and must survive, and expiry is enforced at
+      // consume time, so an expired row restored verbatim stays unusable.
+      await fillLocalTable(db, local, report, "spmt_account_setup_tickets", "account_setup_tickets", ["token_hash"], "CREATE TABLE IF NOT EXISTS account_setup_tickets(token_hash TEXT PRIMARY KEY,purpose TEXT NOT NULL,user_id TEXT NOT NULL,tenant_id TEXT NOT NULL,expires_at TEXT NOT NULL,used_at TEXT,body TEXT NOT NULL) STRICT");
       await fillLocalTable(db, local, report, "spmt_twitch_bot_connections", "twitch_bot_connections", ["tenant", "broadcaster"], "CREATE TABLE IF NOT EXISTS twitch_bot_connections(tenant TEXT NOT NULL,broadcaster TEXT NOT NULL,owner TEXT NOT NULL,channel TEXT NOT NULL,account TEXT NOT NULL,login TEXT NOT NULL,role TEXT NOT NULL,desired INTEGER NOT NULL,PRIMARY KEY(tenant,broadcaster))");
       await fillLocalTable(db, local, report, "spmt_provider_credentials", "provider_credentials", ["id"], "CREATE TABLE IF NOT EXISTS provider_credentials(id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, provider TEXT NOT NULL, provider_user_id TEXT NOT NULL, state TEXT NOT NULL, revision INTEGER NOT NULL, expires_at TEXT NOT NULL, refresh_owner TEXT, refresh_expires_at TEXT, sealed_credentials TEXT NOT NULL, updated_at TEXT NOT NULL, body TEXT NOT NULL, UNIQUE(tenant_id,provider,provider_user_id)) STRICT");
     } finally {
