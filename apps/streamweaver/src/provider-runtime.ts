@@ -296,7 +296,7 @@ export class StreamWeaverProviderRuntime {
     if(grants){this.twitch=new StreamWeaverTwitchCommandAdapter(grants,options.providerFetch);if(options.allowProviderWrites===true)this.eventsub=new StreamWeaverTwitchEventSub(options.databasePath,grants,options.providerFetch);}
     if(this.twitch&&options.allowProviderWrites===true)this.presentation=new StreamWeaverPresentationRuntime({store:this.community,shoutoutStore:this.shoutoutStore,twitch:this.twitch,client:options.client,personas:this.settings,connections:options.connections??[],egress:options.egress,...(options.awardNebulaCheckinBonus?{awardNebulaCheckinBonus:options.awardNebulaCheckinBonus}:{})});
     if(this.twitch&&options.allowProviderWrites===true&&options.simulation!==true&&(options.connections??[]).some(connection=>connection.tenantId==="spacemountainlive"&&connection.provider==="twitch"&&connection.desired))this.stellaLoungeHost=new StreamWeaverStellaLoungeHost({store:new SqliteStreamWeaverStellaLoungeHostStore(options.databasePath),community:this.community,twitch:this.twitch,connections:options.connections??[],egress:options.egress,...(options.nowMs?{nowMs:options.nowMs}:{})});
-    this.messageObservers.push({id:"streamweaver.welcome",observe:message=>{if(message.provider==="twitch"&&!message.actor.isBot&&!STREAMWEAVER_KNOWN_BOTS.has(message.actor.username.toLowerCase()))this.community.welcome(message.tenantId,message.provider,message.actor.providerUserId,message.actor.displayName??message.actor.username,message.actor.username);}});
+    this.messageObservers.push({id:"streamweaver.welcome",observe:message=>{if(message.provider!=="twitch"||message.actor.isBot||STREAMWEAVER_KNOWN_BOTS.has(message.actor.username.toLowerCase()))return;const welcomeText=this.community.welcome(message.tenantId,message.provider,message.actor.providerUserId,message.actor.displayName??message.actor.username,message.actor.username);if(welcomeText&&this.community.settings(message.tenantId).welcomeMode==="chat"&&options.allowProviderWrites===true&&options.simulation!==true){void egress.send({schemaVersion:1,tenantId:message.tenantId,provider:"twitch",connectionId:message.connectionId,channelId:message.channelId,text:welcomeText,idempotencyKey:`welcome-chat:${message.tenantId}:${message.actor.providerUserId}:${message.messageId}`}).catch(error=>console.warn("[streamweaver] welcome chat send failed; continuing:",error instanceof Error?error.message:"unknown error"));}}});
     const workflowCommands=new StreamWeaverDonorWorkflowCommands(this.community,this.economy,this.pokemon);
     const socialActions=new StreamWeaverSocialActionExecutor(options.client,options.simulation===true?undefined:this.socialReactions);
     const community=new StreamWeaverCommunityRuntime(this.community,this.economy,options.client,options.allowAssistant!==false,options.simulation!==true&&options.allowProviderWrites===true,this.twitch?activeRideLookup(this.community,this.twitch,options.client):undefined,options.awardNebulaCheckinBonus);
@@ -1145,6 +1145,15 @@ export class StreamWeaverProviderRuntime {
       ...(youtubeSetBroadcastTitle ? { youtubeSetBroadcastTitle } : {}),
       ...(youtubeSetBroadcastDescription ? { youtubeSetBroadcastDescription } : {}),
       ...(youtubeStreamInfo ? { youtubeStreamInfo } : {}),
+      // Welcome wagon (registry 9002): the mode lives in the same
+      // presentation settings the welcome observer reads; overlay is
+      // the pre-existing default, chat sends the welcome to chat
+      // instead of the overlay event.
+      welcomeWagonToggle: (tenantId) => {
+        const next = this.community.settings(tenantId).welcomeMode === "chat" ? "overlay" : "chat";
+        this.community.saveSettings(tenantId, { welcomeMode: next });
+        return next;
+      },
       botName: (tenantId) => this.settings.get(tenantId)?.displayName,
       // %broadcastUser% is the tenant's own Twitch channel login (the
       // desired Twitch connection's channelId), never a hardcoded name.

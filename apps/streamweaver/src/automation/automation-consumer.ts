@@ -91,6 +91,7 @@ export interface StreamWeaverAutomationConsumerOptions {
   youtubeSetBroadcastTitle?: (tenantId: string, title: string) => Promise<void>;
   youtubeSetBroadcastDescription?: (tenantId: string, description: string) => Promise<void>;
   youtubeStreamInfo?: (tenantId: string) => Promise<AutomationYouTubeStreamInfo>;
+  welcomeWagonToggle?: (tenantId: string) => "chat" | "overlay";
   botName?: (tenantId: string) => string | undefined;
   broadcastUser?: (tenantId: string) => string | undefined;
   log?: (message: string) => void;
@@ -189,6 +190,7 @@ export class StreamWeaverAutomationConsumer {
       ...(options.youtubeSetBroadcastTitle ? { youtubeSetBroadcastTitle: options.youtubeSetBroadcastTitle } : {}),
       ...(options.youtubeSetBroadcastDescription ? { youtubeSetBroadcastDescription: options.youtubeSetBroadcastDescription } : {}),
       ...(options.youtubeStreamInfo ? { youtubeStreamInfo: options.youtubeStreamInfo } : {}),
+      ...(options.welcomeWagonToggle ? { welcomeWagonToggle: options.welcomeWagonToggle } : {}),
       ...(options.botName ? { botName: options.botName } : {}),
       ...(options.broadcastUser
         ? { broadcastUser: options.broadcastUser }
