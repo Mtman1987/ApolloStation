@@ -76,7 +76,7 @@ export function buildTwitchConsolePrograms(catalog:readonly {appId:string;name:s
  }
  return out;
 }
-type Pending={tenant:string;owner:string;broadcaster:string;login:string;role:string;expires:number;redirectUri?:string;scopes?:string[]};
+type Pending={tenant:string;owner:string;broadcaster:string;login:string;role:string;expires:number;redirectUri?:string;scopes?:string[];returnTo?:string};
 type Connection={tenant:string;owner:string;broadcaster:string;channel:string;account:string;login:string;role:string;desired:number};
 export class TwitchBotApi {
  private readonly db:DatabaseSync;
@@ -172,9 +172,10 @@ export class TwitchBotApi {
   // bot flow. Account linking and onboarding keep their existing handlers.
   const sharedCallback=url.pathname===SHARED_CALLBACK&&!!url.searchParams.get('state')&&!!this.db.prepare('SELECT id FROM twitch_bot_pending WHERE id=?').get(hash(url.searchParams.get('state')!));
   if(!sharedCallback&&!url.pathname.startsWith(ROOT+'/')&&url.pathname!==ROOT&&url.pathname!=='/v1/chat/twitch-bot-connections')return false;
+  let pending:Pending|undefined;
   try{const token=this.options.accessToken(req);if(!token)return json(res,401,{message:'Sign in to manage Twitch bots'});
    if(url.pathname==='/v1/chat/twitch-bot-connections')return await this.discovery(req,res,token);
-   const callback=sharedCallback||url.pathname===ROOT+'/callback',state=url.searchParams.get('state')??'';let pending:Pending|undefined;
+   const callback=sharedCallback||url.pathname===ROOT+'/callback',state=url.searchParams.get('state')??'';
    if(callback){if(!state||cookie(req)!==state)throw Error('Bot authorization expired. Start again.');const r=this.db.prepare('SELECT body FROM twitch_bot_pending WHERE id=? AND expires>?').get(hash(state),Date.now());if(!r)throw Error('Bot authorization expired. Start again.');pending=JSON.parse(String(r.body));}
    const tenant=pending?.tenant??String(req.headers['x-spmt-tenant']??url.searchParams.get('tenantId')??'');if(!tenant)throw Error('Choose a workspace');
    const p=this.options.auth.authorize(token,req.method==='GET'&&url.pathname===ROOT?'identity:read':'identity:write',tenant);if(p.actorType!=='user')throw new AuthDeniedError('Use your signed-in account');
@@ -221,7 +222,7 @@ export class TwitchBotApi {
     // account on Twitch's own page, donor-style.
     const knownBot=role==='bot'&&hint?this.db.prepare('SELECT 1 FROM twitch_bot_connections WHERE tenant=? AND broadcaster=? AND login=?').get(tenant,broadcaster,hint):undefined;
     const login=knownBot?hint:'';
-    const binding:Pending={tenant,owner:p.actorId,broadcaster,login,role,expires:Date.now()+600000,redirectUri:this.options.publicBaseUrl+SHARED_CALLBACK,...(chosenScopes?{scopes:chosenScopes}:{})};const startReason=this.allowedReason({...binding,account:'',channel:'',desired:1});if(startReason)throw new AuthDeniedError(startReason);
+    const binding:Pending={tenant,owner:p.actorId,broadcaster,login,role,expires:Date.now()+600000,redirectUri:this.options.publicBaseUrl+SHARED_CALLBACK,...(chosenScopes?{scopes:chosenScopes}:{}),...(url.searchParams.get('returnTo')==='account'?{returnTo:'account'}:{})};const startReason=this.allowedReason({...binding,account:'',channel:'',desired:1});if(startReason)throw new AuthDeniedError(startReason);
     const value=randomBytes(32).toString('base64url');this.db.prepare('DELETE FROM twitch_bot_pending WHERE expires<?').run(Date.now());this.db.prepare('INSERT INTO twitch_bot_pending VALUES(?,?,?)').run(hash(value),JSON.stringify(binding),binding.expires);
     const target=new URL('https://id.twitch.tv/oauth2/authorize');for(const [k,v]of Object.entries({client_id:this.options.client.clientId,redirect_uri:binding.redirectUri!,response_type:'code',scope:(role==='broadcaster'?BROADCASTER_SCOPES:chosenScopes??SCOPES).join(' '),force_verify:'true',state:value}))target.searchParams.set(k,v);return redirect(res,target.href,value);
    }
@@ -245,11 +246,11 @@ export class TwitchBotApi {
    const prior=this.options.credentials.get(tenant,'twitch',identity.user_id!);if(prior&&prior.metadata.botOwner!==p.actorId)throw new AuthDeniedError('This credential is managed by another authorization path');
    const seconds=Math.min(Number(grant.expires_in),Number(identity.expires_in));if(!Number.isFinite(seconds)||seconds<30||seconds>86400)throw Error('Invalid Twitch token lifetime');
    this.options.credentials.put({schemaVersion:1,tenantId:tenant,provider:'twitch',providerUserId:identity.user_id!,accessToken:grant.access_token,refreshToken:grant.refresh_token,refreshMode:'oauth',metadata:{username:pending.login,clientId:this.options.client.clientId,botOwner:p.actorId,roleId:pending.role},scopes,expiresAt:new Date(Date.now()+seconds*1000).toISOString(),allowedAppIds:pending.role==='broadcaster'?['streamweaver','chat-gateway']:['chat-gateway'],allowedCapabilities:pending.role==='broadcaster'?Object.keys(STREAMWEAVER_TWITCH_COMMAND_SCOPES):['provider-chat'],...(prior?{expectedRevision:prior.revision}:{})});
-   if(pending.role==='broadcaster'){this.audit(tenant,p.actorId,'authorize-broadcaster',identity.user_id!);return redirect(res,this.options.publicBaseUrl+'/apps/streamweaver?botConnected=1','');}
+   if(pending.role==='broadcaster'){this.audit(tenant,p.actorId,'authorize-broadcaster',identity.user_id!);return redirect(res,this.options.publicBaseUrl+(pending.returnTo==='account'?'/?view=account&botConnected=1':'/apps/streamweaver?botConnected=1'),'');}
    this.db.prepare('INSERT INTO twitch_bot_connections VALUES(?,?,?,?,?,?,?,1) ON CONFLICT(tenant,broadcaster,role) DO UPDATE SET owner=excluded.owner,channel=excluded.channel,account=excluded.account,login=excluded.login,role=excluded.role,desired=1').run(tenant,pending.broadcaster,p.actorId,channel.login.toLowerCase(),identity.user_id!,pending.login,pending.role);
    if(previous&&previous.account!==identity.user_id&&!this.db.prepare('SELECT 1 FROM twitch_bot_connections WHERE tenant=? AND account=? AND desired=1').get(tenant,previous.account)){const old=this.options.credentials.get(tenant,'twitch',previous.account);if(old&&old.state!=='revoked')this.options.credentials.revoke(tenant,'twitch',previous.account,old.revision);}
-   this.validated.set(tenant+':'+identity.user_id+':'+hash(grant.access_token),Date.now());this.audit(tenant,p.actorId,'authorize',identity.user_id!);return redirect(res,this.options.publicBaseUrl+'/apps/streamweaver?botConnected=1','');
-  }catch(e){const message=e instanceof Error?e.message:'Bot request failed';if(sharedCallback||url.pathname===ROOT+'/callback')return redirect(res,this.options.publicBaseUrl+'/apps/streamweaver?botError='+encodeURIComponent(message.slice(0,200)),'');return json(res,e instanceof AuthDeniedError?403:400,{message});}
+   this.validated.set(tenant+':'+identity.user_id+':'+hash(grant.access_token),Date.now());this.audit(tenant,p.actorId,'authorize',identity.user_id!);return redirect(res,this.options.publicBaseUrl+(pending.returnTo==='account'?'/?view=account&botConnected=1':'/apps/streamweaver?botConnected=1'),'');
+  }catch(e){const message=e instanceof Error?e.message:'Bot request failed';if(sharedCallback||url.pathname===ROOT+'/callback')return redirect(res,this.options.publicBaseUrl+(pending?.returnTo==='account'?'/?view=account&botError=':'/apps/streamweaver?botError=')+encodeURIComponent(message.slice(0,200)),'');return json(res,e instanceof AuthDeniedError?403:400,{message});}
  }
  private audit(tenantId:string,actorId:string,action:string,account:string){this.options.authority.audit({tenantId,actorType:'user',actorId,action:'identity.bot.'+action,target:'provider:twitch:'+account,outcome:'accepted'})}
 }

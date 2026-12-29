@@ -63,7 +63,7 @@ export const STREAMWEAVER_WEB_DESCRIPTOR: ProductAppWebDescriptorV1 = {
     {id:"chatdesk",label:"Chat Desk",title:"Shared Chat Desk",body:"Pin, queue and feature chat through Commlink.",glyph:"☰",appOwnedData:true,navigationGroup:"Dashboard"},
     {id:"streamops",label:"Stream Operations",title:"Rewards, Welcomes & Check-ins",body:"Configure stream events and community operations.",glyph:"✦",appOwnedData:true,navigationGroup:"Dashboard"},
     { id: "media", label: "Media & Mixer", title: "Media & Mixer", body: "Control your HearMeOut room queues while configuring StreamWeaver.", glyph:"♫", appOwnedData:true, navigationGroup:"Dashboard" },
-    { id: "integrations", label: "Accounts & Chat", title: "Connected Accounts & Channels", body: "Connect your broadcaster and your bots, then manage every connection from this one list.", glyph:"↔", appOwnedData: true, navigationGroup:"Connections" },
+    { id: "integrations", label: "Accounts & Chat", title: "Connected Accounts & Channels", body: "This app's Twitch status at a glance, plus its YouTube, OBS and creator links. Fleet connections are managed in Account settings.", glyph:"↔", appOwnedData: true, navigationGroup:"Connections" },
     { id: "devices", label: "Devices & OBS", title: "Devices & OBS", body: "Authorize selected actions on your paired Companion devices, then use them in your flows.", glyph:"▱", appOwnedData:true, navigationGroup:"Connections" },
     { id: "economy", label: "Points", title: "Streamer Points", body: "Manage your points and see their current value compared with SPMT XP.", glyph:"$", appOwnedData: true, navigationGroup:"Community" },
     { id: "games", appOwnedData:true, label: "Games", title: "Pokémon, Packs & Gym", body: "Collections, packs, trading, teams and gym battles remain tenant-bound under StreamWeaver.", glyph:"○", navigationGroup:"Community", signals: [{ source: "events", label: "Game activity", keywords: ["pokemon", "pokémon", "pack", "card", "trade", "gym", "battle"] }, { source: "jobs", label: "Game jobs", keywords: ["pokemon", "pack", "card", "trade", "gym"] }], emptyTitle: "No game activity published", emptyBody: "No collection, pack, trade, team or gym activity is currently published." },
@@ -183,9 +183,10 @@ const STREAMWEAVER_CONTROL_CSS = `
 `;
 
 const STREAMWEAVER_CONNECTIONS_CSS = `
-.sw-card-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}.sw-account-rows{display:grid;gap:8px}.sw-rows-label{margin:0}
-.sw-badge[data-twitch-coverage="ok"],.sw-badge[data-twitch-corner-state="ok"]{background:#166534;border-color:#166534;color:#dcfce7}
-.sw-badge[data-twitch-coverage="missing"],.sw-badge[data-twitch-corner-state="missing"]{background:#7f1d1d;border-color:#7f1d1d;color:#fecaca}
+.sw-card-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}.sw-account-rows{display:grid;gap:8px}
+.sw-badge[data-twitch-coverage="ok"]{background:#166534;border-color:#166534;color:#dcfce7}
+.sw-badge[data-twitch-coverage="missing"]{background:#7f1d1d;border-color:#7f1d1d;color:#fecaca}
+.sw-snapshot{display:grid;gap:10px}.sw-snapshot-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.sw-chip{font-size:9px;font-weight:900;letter-spacing:.12em;text-transform:uppercase;border:1px solid var(--spmt-border);border-radius:999px;padding:3px 8px;color:var(--spmt-muted)}
 .sw-account{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;align-items:center;padding:11px 12px;border:1px solid var(--spmt-border);border-radius:12px;background:var(--spmt-surface-depth-3)}.sw-account strong,.sw-account small{display:block}.sw-account small{color:var(--spmt-muted);margin-top:2px;line-height:1.4}.sw-state{width:22px;height:22px;display:grid;place-items:center;border-radius:50%;background:var(--spmt-surface-depth-4);color:var(--spmt-muted);font-size:10px;font-style:normal}.sw-state[data-on="true"]{background:#166534;color:#dcfce7}.sw-handle{color:var(--spmt-muted);font-weight:400}@media(max-width:620px){.sw-account{grid-template-columns:auto 1fr}.sw-account .sw-actions{grid-column:1/-1}}
 `;
 

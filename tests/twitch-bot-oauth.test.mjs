@@ -209,3 +209,16 @@ test('OAuth Console program role start is not refused by pin',async()=>fixture(a
  assert.equal(list.connections[0].role,'nebula-arcade');assert.equal(list.connections[0].login,'testbot');
  assert.deepEqual([...f.service.providerCredentials.get('a','twitch','200').scopes].sort(),['chat:read','chat:edit','user:read:chat','user:write:chat','user:bot'].sort(),'a scope-less program start keeps the default set');
 }));
+test('bot authorization returns to Account settings when the console asks (returnTo=account)',async()=>fixture(async f=>{
+ const p=await f.begin('owner',{returnTo:'account'});
+ const response=await f.callback(p);
+ const location=new URL(response.headers.get('location'));
+ assert.equal(location.pathname,'/');
+ assert.equal(location.searchParams.get('view'),'account');
+ assert.equal(location.searchParams.get('botConnected'),'1');
+ // An unlisted returnTo is ignored: the road keeps its StreamWeaver default.
+ const p2=await f.begin('owner',{returnTo:'elsewhere'});
+ const response2=await f.callback(p2);
+ assert.equal(new URL(response2.headers.get('location')).pathname,'/apps/streamweaver');
+ assert.equal(result(response2).get('botConnected'),'1');
+}));
