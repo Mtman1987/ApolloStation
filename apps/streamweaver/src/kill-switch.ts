@@ -2,34 +2,67 @@ import { DatabaseSync } from "node:sqlite";
 import type { NormalizedChatMessageV1 } from "@spmt/contracts";
 
 // Kill-switch cover (test build, Companion + kill-switch block step 2):
-// the broadcaster types !cover in their own Twitch chat, the ghost
-// listener (kill-switch-listener.ts — anonymous, read-only, no OAuth:
-// MT's design, restated 2026-12-29 03:25 CST) hears it and the provider
-// runtime writes the cover into the StreamWeaver database, and this
-// module's page — served by the StreamWeaver web host, which opens the
-// same database — polls the state endpoint and paints itself red. The
-// cover is the design's half measure: it hides the room, it does not
-// touch the stream. !uncover clears it; a cover also releases itself
-// after KILL_SWITCH_COVER_MS so a test can never stick red.
+// the broadcaster types !cover in their own Twitch chat, the listener
+// (kill-switch-eventsub-listener.ts — signed in on the tenant's own
+// credential over EventSub, receive-only: MT's settled design,
+// 2026-12-29 05:52 CST) hears it and the provider runtime writes the
+// cover into the StreamWeaver database, and this module's page —
+// served by the StreamWeaver web host, which opens the same database —
+// polls the state endpoint and paints itself red. The cover is the
+// design's half measure: it hides the room, it does not touch the
+// stream. !uncover clears it; a cover also releases itself after
+// KILL_SWITCH_COVER_MS so a test can never stick red.
 
 export const KILL_SWITCH_COVER_MS = 10 * 60 * 1000;
 
 export type KillSwitchTrigger = "cover" | "uncover" | undefined;
 
-/** The trigger is the broadcaster alone, in their own chat, saying exactly
- * the command. Bots never trigger it, other providers never trigger it,
- * and a viewer typing the same words produces exactly nothing — the same
- * silence the design promises an unlisted person. */
-export function evaluateKillSwitchTrigger(message: NormalizedChatMessageV1): KillSwitchTrigger {
+/** The trigger is the broadcaster in their own chat — or a user the
+ * broadcaster has put on that channel's switch list with !switchadd —
+ * saying exactly the command. Bots never trigger it, other providers
+ * never trigger it, and an unlisted viewer typing the same words
+ * produces exactly nothing — the same silence the design promises an
+ * unlisted person. Authorization was always the message itself plus
+ * the broadcaster's own list, never a role: role-based authorization
+ * was rejected in the settled design (2026-12-27). */
+export function evaluateKillSwitchTrigger(message: NormalizedChatMessageV1, authorizedUsers?: ReadonlySet<string>): KillSwitchTrigger {
+  if (message.provider !== "twitch") return undefined;
+  if (message.actor.isBot) return undefined;
+  const channel = message.channelId.trim().toLowerCase();
+  const actor = message.actor.username.trim().toLowerCase();
+  if (!channel || !actor) return undefined;
+  if (actor !== channel && !(authorizedUsers?.has(actor) ?? false)) return undefined;
+  const text = message.text.trim().toLowerCase();
+  if (text === "!cover") return "cover";
+  if (text === "!uncover") return "uncover";
+  return undefined;
+}
+
+export type KillSwitchListCommand = { action: "add" | "remove"; username: string } | undefined;
+
+/** The switch list's own commands: "!switchadd @username" adds a user
+ * to the channel's authorized list and "!switchremove @username" takes
+ * one off. Only the broadcaster of the channel can change the list —
+ * a listed user cannot extend their own reach, and anyone else's
+ * attempt is not a command at all, just chat. */
+export function evaluateKillSwitchListCommand(message: NormalizedChatMessageV1): KillSwitchListCommand {
   if (message.provider !== "twitch") return undefined;
   if (message.actor.isBot) return undefined;
   const channel = message.channelId.trim().toLowerCase();
   const actor = message.actor.username.trim().toLowerCase();
   if (!channel || actor !== channel) return undefined;
-  const text = message.text.trim().toLowerCase();
-  if (text === "!cover") return "cover";
-  if (text === "!uncover") return "uncover";
-  return undefined;
+  const match = /^!switch(add|remove)\s+@?([a-z0-9_]{1,64})$/.exec(message.text.trim().toLowerCase());
+  if (!match) return undefined;
+  return { action: match[1] === "add" ? "add" : "remove", username: match[2]! };
+}
+
+export interface KillSwitchTrailEntryV1 {
+  tenantId: string;
+  channelId: string;
+  username: string;
+  text: string;
+  verdict: string;
+  heardAt: string;
 }
 
 export class KillSwitchCoverStore {
@@ -39,8 +72,25 @@ export class KillSwitchCoverStore {
     this.db = new DatabaseSync(path, { timeout: 5_000 });
     this.db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
     this.db.exec("CREATE TABLE IF NOT EXISTS kill_switch_cover(tenant_id TEXT NOT NULL, channel_id TEXT NOT NULL, covered_until TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(tenant_id, channel_id)) STRICT;");
+    // The trail MT ordered (main chat, 2026-12-29 05:27 CST: "there
+    // should be clear logs"): everything the listener hears lands
+    // here — what was said, who said it, in which channel, and the
+    // verdict the switch reached — beside the cover state it feeds,
+    // in the same durable store the page's state road already reads.
+    // A safety device that cannot show what it heard proves nothing
+    // by being silent; this table is how it shows its work.
+    this.db.exec("CREATE TABLE IF NOT EXISTS kill_switch_trail(id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id TEXT NOT NULL, channel_id TEXT NOT NULL, username TEXT NOT NULL, text TEXT NOT NULL, verdict TEXT NOT NULL, heard_at TEXT NOT NULL) STRICT;");
   }
   close(): void { this.db.close(); }
+  appendTrail(entry: KillSwitchTrailEntryV1): void {
+    this.db.prepare("INSERT INTO kill_switch_trail(tenant_id, channel_id, username, text, verdict, heard_at) VALUES(?, ?, ?, ?, ?, ?)")
+      .run(entry.tenantId, entry.channelId.trim().toLowerCase(), entry.username.trim().toLowerCase(), entry.text, entry.verdict, entry.heardAt);
+  }
+  readTrail(channelId: string, limit = 100): KillSwitchTrailEntryV1[] {
+    const rows = this.db.prepare("SELECT tenant_id AS tenantId, channel_id AS channelId, username, text, verdict, heard_at AS heardAt FROM kill_switch_trail WHERE channel_id = ? ORDER BY id DESC LIMIT ?")
+      .all(channelId.trim().toLowerCase(), Math.max(1, Math.min(1000, Math.floor(limit)))) as unknown as KillSwitchTrailEntryV1[];
+    return rows.reverse();
+  }
   setCover(tenantId: string, channelId: string, coveredUntil: string, updatedAt: string): void {
     this.db.prepare("INSERT INTO kill_switch_cover(tenant_id, channel_id, covered_until, updated_at) VALUES(?, ?, ?, ?) ON CONFLICT(tenant_id, channel_id) DO UPDATE SET covered_until = excluded.covered_until, updated_at = excluded.updated_at")
       .run(tenantId, channelId.trim().toLowerCase(), coveredUntil, updatedAt);
@@ -108,7 +158,7 @@ export function renderKillSwitchPage(channelRaw: string | null): string {
     <h1>Kill switch — test build</h1>
     <p>This page protects the channel <strong>${esc(channel || "(set ?channel= in the address)")}</strong>. It starts covered by the SpaceMountain logo. One click anywhere arms it: the logo clears, the page goes transparent, and the small dot in the corner appears — green while this page can reach its state check.</p>
     <p>The broadcaster types <code>!cover</code> in their own Twitch chat and this whole page turns red: that is the cover, the half measure that hides the room while the stream stays live. <code>!uncover</code> clears it, and a cover also releases itself after ten minutes.</p>
-    <p>In this test build, clicks only arm the page. The cover comes from chat alone, only the broadcaster's own message can trigger it, and no part of this build stops or alters the stream itself.</p>
+    <p>In this test build, clicks only arm the page. The cover comes from chat alone — the broadcaster's own message, or the message of a user the broadcaster has added with <code>!switchadd</code> — and no part of this build stops or alters the stream itself.</p>
   </div></section>
 <script>
   var channel = ${JSON.stringify(channel)};

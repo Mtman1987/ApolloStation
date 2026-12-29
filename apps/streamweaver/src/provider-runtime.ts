@@ -23,8 +23,9 @@ import { assertDeviceAutomationPayload, DEVICE_AUTOMATION_ACTIONS } from "@spmt/
 import { SpmtStreamWeaverTwitchGrantSource } from "./twitch-grants.js";
 import { StreamWeaverTwitchCommandAdapter } from "./twitch-command-adapter.js";
 import type { NormalizedChatMessageV1, OutboundChatMessageV1 } from "@spmt/contracts";
-import { KillSwitchCoverStore, evaluateKillSwitchTrigger, KILL_SWITCH_COVER_MS } from "./kill-switch.js";
-import { KillSwitchAnonymousListener, type KillSwitchChannelTargetV1, type KillSwitchSocketFactory } from "./kill-switch-listener.js";
+import { KillSwitchCoverStore, evaluateKillSwitchTrigger, evaluateKillSwitchListCommand, KILL_SWITCH_COVER_MS } from "./kill-switch.js";
+import { KillSwitchEventSubListener, type KillSwitchChannelTargetV1, type KillSwitchSocketFactory } from "./kill-switch-eventsub-listener.js";
+import { KillSwitchSwitchListStore } from "./kill-switch-switch-list.js";
 import { SqliteStreamWeaverYouTubeBanStore } from "./youtube-ban-store.js";
 import type { SpmtClient } from "@spmt/sdk";
 import {
@@ -85,15 +86,19 @@ export interface StreamWeaverProviderRuntimeOptionsV1 {
    * no REST road and no provider grant can carry it). Wired by the
    * Chat Gateway composition only in provider egress mode. */
   discordPresence?: (input: { tenantId: string; connectionId: string; status: string; activityName?: string; activityType?: number }) => Promise<void>;
-  /** Opt-in for the kill switch's ghost listener (kill-switch-listener.ts):
-   * present only in the live composition, so simulations and tests never
-   * open a real chat connection. The listener is anonymous and read-only
-   * by design — no OAuth, no credential — and hears only the switch's
-   * channels: every desired Twitch connection's channel for its tenant,
-   * each tenant's own namesake channel, plus any channels named here. */
+  /** Opt-in for the kill switch's listener
+   * (kill-switch-eventsub-listener.ts): present only in the live
+   * composition, so simulations and tests never open a real connection.
+   * The listener is an EventSub feed signed in on the tenant's own
+   * credential with the read-only chat:listen capability — receive-only
+   * by construction, never in chat, never speaking — and hears only the
+   * switch's channels: every desired Twitch connection's channel for
+   * its tenant, each tenant's own namesake channel, plus any channels
+   * named here. */
   killSwitchListener?: {
     channels?: KillSwitchChannelTargetV1[];
     socketFactory?: KillSwitchSocketFactory;
+    fetchImpl?: typeof fetch;
     url?: string;
     reconnectDelayMs?: number;
   };
@@ -104,7 +109,10 @@ export class StreamWeaverProviderRuntime {
   readonly consumers: StreamWeaverProviderConsumerV1[];
   readonly messageObservers: Array<{ id: string; observe(message: NormalizedChatMessageV1): void }>;
   private readonly killSwitch: KillSwitchCoverStore;
-  private readonly killSwitchListener?: KillSwitchAnonymousListener;
+  private readonly killSwitchListener?: KillSwitchEventSubListener;
+  private readonly killSwitchSwitchList: KillSwitchSwitchListStore;
+  private readonly killSwitchSwitchListReady: Promise<void>;
+  private readonly killSwitchSwitchLists = new Map<string, Set<string>>();
   private readonly youtubeBans: SqliteStreamWeaverYouTubeBanStore;
   private readonly settings: StreamWeaverPersonaSettingsStore;
   private readonly summons: SqliteStreamWeaverSummonStore;
@@ -146,6 +154,52 @@ export class StreamWeaverProviderRuntime {
     this.settings = new StreamWeaverPersonaSettingsStore(options.databasePath, options.now);
     this.summons = new SqliteStreamWeaverSummonStore(options.databasePath);
     this.killSwitch = new KillSwitchCoverStore(options.databasePath);
+    // The switch list (!switchadd) rides the durable-store pattern the
+    // other tenant stores use: STREAMWEAVER_KILL_SWITCH_STORE picks the
+    // mode, Turso mode reads the node's STREAMWEAVER_TURSO_* pair (the
+    // Node 2 env sync maps them from the sealed apollo pair), and any
+    // other setup stays in sqlite beside the StreamWeaver database. A
+    // turso mode missing its pair degrades to sqlite with the failure
+    // named in the log — the switch is a safety device and a config
+    // slip must not take the runtime down with it.
+    const killSwitchStoreMode = options.simulation === true ? "sqlite" : process.env.STREAMWEAVER_KILL_SWITCH_STORE ?? "sqlite";
+    if (killSwitchStoreMode !== "sqlite" && killSwitchStoreMode !== "turso" && killSwitchStoreMode !== "dev-store") throw new Error("STREAMWEAVER_KILL_SWITCH_STORE must be sqlite, turso or dev-store");
+    const killSwitchTursoReady = Boolean(process.env.STREAMWEAVER_TURSO_DATABASE_URL && process.env.STREAMWEAVER_TURSO_AUTH_TOKEN);
+    if (killSwitchStoreMode === "turso" && !killSwitchTursoReady) console.warn("[streamweaver] kill-switch switch list: STREAMWEAVER_KILL_SWITCH_STORE=turso but the STREAMWEAVER_TURSO_* pair is not set; the list stays in sqlite until the pair lands");
+    this.killSwitchSwitchList = new KillSwitchSwitchListStore({
+      databasePath: options.databasePath,
+      mode: (killSwitchStoreMode === "turso" && killSwitchTursoReady ? "turso" : killSwitchStoreMode === "dev-store" ? "dev-store" : "sqlite") as "sqlite" | "turso" | "dev-store",
+      ...(killSwitchTursoReady ? { url: process.env.STREAMWEAVER_TURSO_DATABASE_URL!, authToken: process.env.STREAMWEAVER_TURSO_AUTH_TOKEN! } : {}),
+    });
+    // The switch's written channel list (MT's twitch_listener pattern:
+    // connect, a written list of channels, listen): every desired
+    // Twitch connection's channel for its tenant, each tenant's own
+    // namesake channel, plus any channels the composition names
+    // explicitly. Both the switch list's hydration and the listener
+    // below read this one list.
+    const killSwitchTargets = new Map<string, KillSwitchChannelTargetV1>();
+    const addKillSwitchTarget = (tenantId: string, channelRaw: string) => {
+      const channelId = channelRaw.replace(/^#/, "").trim().toLowerCase();
+      if (tenantId && /^[a-z0-9_]{1,64}$/.test(channelId)) killSwitchTargets.set(channelId, { tenantId, channelId });
+    };
+    for (const connection of options.connections ?? []) {
+      if (connection.provider !== "twitch" || !connection.desired) continue;
+      addKillSwitchTarget(connection.tenantId, connection.channelId);
+      addKillSwitchTarget(connection.tenantId, connection.tenantId);
+    }
+    for (const channel of options.killSwitchListener?.channels ?? []) addKillSwitchTarget(channel.tenantId, channel.channelId);
+    const killSwitchSwitchList = this.killSwitchSwitchList;
+    this.killSwitchSwitchListReady = (async () => {
+      for (const target of killSwitchTargets.values()) {
+        try {
+          const users = await killSwitchSwitchList.list(target.tenantId, target.channelId);
+          this.killSwitchSwitchLists.set(`${target.tenantId}:${target.channelId}`, new Set(users));
+        } catch (error) {
+          console.warn(`[streamweaver] kill-switch switch list could not be read for #${target.channelId}; treating it as empty until a change lands:`, error instanceof Error ? error.message : "unknown error");
+          this.killSwitchSwitchLists.set(`${target.tenantId}:${target.channelId}`, new Set());
+        }
+      }
+    })();
     this.youtubeBans = new SqliteStreamWeaverYouTubeBanStore(options.databasePath);
     this.commandState = new SqliteStreamWeaverCommandState(options.databasePath);
     this.economy = new SqliteStreamWeaverEconomyStore(options.databasePath);
@@ -191,32 +245,15 @@ export class StreamWeaverProviderRuntime {
       { id: "streamweaver.relay-identities", observe: (message) => { this.relayStore.observe(message); } },
       { id: "streamweaver.auto-translation", observe: (message) => { this.translationRuntime.observe(message); } },
     ];
-    // The kill switch is NOT an observer on the gateway fan-out anymore.
-    // Its hear side is the ghost listener (kill-switch-listener.ts):
-    // anonymous, read-only, no OAuth — the switch hears the broadcaster
-    // on its own road and no longer inherits the bot connection's
-    // failures (MT's design, restated 2026-12-29 03:25 CST). The bot is
-    // a different thing and does not cross this one (MT, 03:27 CST).
-    if (options.killSwitchListener && options.simulation !== true) {
-      const targets = new Map<string, KillSwitchChannelTargetV1>();
-      const addTarget = (tenantId: string, channelRaw: string) => {
-        const channelId = channelRaw.replace(/^#/, "").trim().toLowerCase();
-        if (tenantId && /^[a-z0-9_]{1,64}$/.test(channelId)) targets.set(channelId, { tenantId, channelId });
-      };
-      for (const connection of options.connections ?? []) {
-        if (connection.provider !== "twitch" || !connection.desired) continue;
-        addTarget(connection.tenantId, connection.channelId);
-        addTarget(connection.tenantId, connection.tenantId);
-      }
-      for (const channel of options.killSwitchListener.channels ?? []) addTarget(channel.tenantId, channel.channelId);
-      this.killSwitchListener = new KillSwitchAnonymousListener({
-        targets: [...targets.values()],
-        onMessage: (message) => this.applyKillSwitchMessage(message),
-        ...(options.killSwitchListener.socketFactory ? { socketFactory: options.killSwitchListener.socketFactory } : {}),
-        ...(options.killSwitchListener.url ? { url: options.killSwitchListener.url } : {}),
-        ...(options.killSwitchListener.reconnectDelayMs !== undefined ? { reconnectDelayMs: options.killSwitchListener.reconnectDelayMs } : {}),
-      });
-    }
+    // The kill switch is NOT an observer on the gateway fan-out. Its
+    // hear side is its own listener (kill-switch-eventsub-listener.ts):
+    // an EventSub feed signed in on the tenant's credential, read-only
+    // — the switch hears the broadcaster on its own road and no longer
+    // inherits the bot connection's failures, and it is not the
+    // anonymous ghost it replaces (MT retired that road 2026-12-29
+    // 05:49 CST). The bot is a different thing and does not cross this
+    // one (MT, 03:27 CST). The listener is constructed below, once the
+    // grant source exists, and hears only killSwitchTargets.
     const botActionRepliesMode=options.simulation===true?"sqlite":process.env.STREAMWEAVER_BOT_ACTION_REPLIES_STORE??"sqlite";
     if(botActionRepliesMode!=="sqlite"&&botActionRepliesMode!=="turso" && botActionRepliesMode !== "dev-store")throw new Error("STREAMWEAVER_BOT_ACTION_REPLIES_STORE must be sqlite, turso or dev-store");
     if(botActionRepliesMode==="turso"&&(!process.env.STREAMWEAVER_TURSO_DATABASE_URL||!process.env.STREAMWEAVER_TURSO_AUTH_TOKEN))throw new Error("STREAMWEAVER_BOT_ACTION_REPLIES_STORE=turso requires STREAMWEAVER_TURSO_DATABASE_URL and STREAMWEAVER_TURSO_AUTH_TOKEN");
@@ -234,6 +271,28 @@ export class StreamWeaverProviderRuntime {
       return this.secureChoices.start({delivery,config:action.config,requestKey:`${invocation.deliveryId}:${action.actionId}`,publicOrigin:options.publicOrigin??process.env.STREAMWEAVER_PUBLIC_ORIGIN??options.client.baseUrl}).text;
     }};
     const grants=options.providerGrants?new SpmtStreamWeaverTwitchGrantSource(options.providerGrants,tenant=>this.runtimeSettings.twitchBroadcaster(tenant),options.allowProviderWrites===true):undefined;
+    if (options.killSwitchListener && options.simulation !== true) {
+      const listenerGrantSource = grants ?? { getGrant: async () => ({ status: "unavailable" as const, reason: "This composition carries no provider grant authority." }) };
+      this.killSwitchListener = new KillSwitchEventSubListener({
+        targets: [...killSwitchTargets.values()],
+        grantSource: listenerGrantSource,
+        onMessage: (message) => this.applyKillSwitchMessage(message),
+        onStatus: (event) => {
+          // The listener's own life is part of the trail: a channel's
+          // trail shows when its hearing started, when Twitch refused
+          // it, and when the feed dropped — not just the chat it heard.
+          const channels = event.channelId ? [event.channelId] : [...killSwitchTargets.values()].filter((target) => target.tenantId === event.tenantId).map((target) => target.channelId);
+          for (const channelId of channels) {
+            try { this.killSwitch.appendTrail({ tenantId: event.tenantId, channelId, username: "(listener)", text: event.text, verdict: "listener status", heardAt: new Date().toISOString() }); }
+            catch { /* the trail never breaks the runtime */ }
+          }
+        },
+        ...(options.killSwitchListener.socketFactory ? { socketFactory: options.killSwitchListener.socketFactory } : {}),
+        ...(options.killSwitchListener.fetchImpl ?? options.providerFetch ? { fetchImpl: options.killSwitchListener.fetchImpl ?? options.providerFetch } : {}),
+        ...(options.killSwitchListener.url ? { url: options.killSwitchListener.url } : {}),
+        ...(options.killSwitchListener.reconnectDelayMs !== undefined ? { reconnectDelayMs: options.killSwitchListener.reconnectDelayMs } : {}),
+      });
+    }
     if(grants){this.twitch=new StreamWeaverTwitchCommandAdapter(grants,options.providerFetch);if(options.allowProviderWrites===true)this.eventsub=new StreamWeaverTwitchEventSub(options.databasePath,grants,options.providerFetch);}
     if(this.twitch&&options.allowProviderWrites===true)this.presentation=new StreamWeaverPresentationRuntime({store:this.community,shoutoutStore:this.shoutoutStore,twitch:this.twitch,client:options.client,personas:this.settings,connections:options.connections??[],egress:options.egress,...(options.awardNebulaCheckinBonus?{awardNebulaCheckinBonus:options.awardNebulaCheckinBonus}:{})});
     if(this.twitch&&options.allowProviderWrites===true&&options.simulation!==true&&(options.connections??[]).some(connection=>connection.tenantId==="spacemountainlive"&&connection.provider==="twitch"&&connection.desired))this.stellaLoungeHost=new StreamWeaverStellaLoungeHost({store:new SqliteStreamWeaverStellaLoungeHostStore(options.databasePath),community:this.community,twitch:this.twitch,connections:options.connections??[],egress:options.egress,...(options.nowMs?{nowMs:options.nowMs}:{})});
@@ -1098,34 +1157,65 @@ export class StreamWeaverProviderRuntime {
   }
   consumerIds() { return this.consumers.map((consumer) => consumer.id); }
   setBotShare(tenantId: string, enabled: boolean) { this.relayStore.setBotShare(tenantId, enabled); }
-  /** The kill switch's one write path, fed only by the ghost listener:
-   * the trigger is the broadcaster alone in their own chat, and the
-   * cover lands in the same store the switch's page polls. Degrade-
-   * don't-die: a store failure is logged, never thrown into the feed. */
-  private applyKillSwitchMessage(message: NormalizedChatMessageV1): void {
+  /** The kill switch's one write path, fed only by its EventSub
+   * listener: the trigger is the broadcaster in their own chat or a
+   * user on the broadcaster's switch list, the list commands are the
+   * broadcaster's alone, and the cover lands in the same store the
+   * switch's page polls. EVERYTHING heard lands in the trail first —
+   * what was said, who said it, in which channel, and the verdict
+   * reached (MT, main chat 2026-12-29 05:27 CST: "there should be
+   * clear logs"). Console lines stay for command-shaped traffic so
+   * the node's log keeps the shape the crew already reads; the trail
+   * table is the complete record. Degrade-don't-die: a store failure
+   * is logged, never thrown into the feed. */
+  private async applyKillSwitchMessage(message: NormalizedChatMessageV1): Promise<void> {
     try {
-      const trigger = evaluateKillSwitchTrigger(message);
-      if (trigger === "cover") { const now = new Date(); const coveredUntil = new Date(now.getTime() + KILL_SWITCH_COVER_MS).toISOString(); this.killSwitch.setCover(message.tenantId, message.channelId, coveredUntil, now.toISOString()); console.info(`[streamweaver] kill-switch: !cover heard from ${message.actor.username} in #${message.channelId} — cover written until ${coveredUntil}`); }
-      else if (trigger === "uncover") { this.killSwitch.clearCover(message.tenantId, message.channelId); console.info(`[streamweaver] kill-switch: !uncover heard from ${message.actor.username} in #${message.channelId} — cover cleared`); }
-      else {
-        // The trail MT ordered (main chat, 2026-12-29 05:27 CST: "there
-        // should be clear logs"): a safety device must show what it
-        // heard, or its silence proves nothing. Trigger-shaped words
-        // that did not fire are logged with the reason they were
-        // rejected, mirroring the evaluator's own checks. Ordinary
-        // chat is NOT logged — the listener hears all of it, and a
-        // line per message would bury the trail it exists to leave.
-        const text = message.text.trim().toLowerCase();
-        if (text === "!cover" || text === "!uncover") {
-          const channel = message.channelId.trim().toLowerCase();
-          const actor = message.actor.username.trim().toLowerCase();
+      await this.killSwitchSwitchListReady;
+      const channel = message.channelId.trim().toLowerCase();
+      const actor = message.actor.username.trim().toLowerCase();
+      const text = message.text.trim().toLowerCase();
+      const listKey = `${message.tenantId}:${channel}`;
+      const listCommand = evaluateKillSwitchListCommand(message);
+      let verdict: string;
+      let consoleLine: string | undefined;
+      if (listCommand) {
+        const changed = listCommand.action === "add"
+          ? await this.killSwitchSwitchList.add(message.tenantId, channel, listCommand.username)
+          : await this.killSwitchSwitchList.remove(message.tenantId, channel, listCommand.username);
+        const cached = this.killSwitchSwitchLists.get(listKey) ?? new Set<string>();
+        if (listCommand.action === "add") cached.add(listCommand.username); else cached.delete(listCommand.username);
+        this.killSwitchSwitchLists.set(listKey, cached);
+        verdict = changed
+          ? listCommand.action === "add" ? `switch list: @${listCommand.username} added by the broadcaster` : `switch list: @${listCommand.username} removed by the broadcaster`
+          : listCommand.action === "add" ? `switch list: @${listCommand.username} was already on the list` : `switch list: @${listCommand.username} was not on the list`;
+        consoleLine = `[streamweaver] kill-switch: !switch${listCommand.action} @${listCommand.username} heard from ${message.actor.username} in #${channel} — ${verdict}`;
+      } else {
+        const trigger = evaluateKillSwitchTrigger(message, this.killSwitchSwitchLists.get(listKey));
+        if (trigger === "cover") {
+          const now = new Date();
+          const coveredUntil = new Date(now.getTime() + KILL_SWITCH_COVER_MS).toISOString();
+          this.killSwitch.setCover(message.tenantId, message.channelId, coveredUntil, now.toISOString());
+          verdict = actor === channel ? "cover written (broadcaster)" : "cover written (switch list)";
+          consoleLine = `[streamweaver] kill-switch: !cover heard from ${message.actor.username} in #${channel} — cover written until ${coveredUntil}`;
+        } else if (trigger === "uncover") {
+          this.killSwitch.clearCover(message.tenantId, message.channelId);
+          verdict = actor === channel ? "cover cleared (broadcaster)" : "cover cleared (switch list)";
+          consoleLine = `[streamweaver] kill-switch: !uncover heard from ${message.actor.username} in #${channel} — cover cleared`;
+        } else if (text === "!cover" || text === "!uncover" || text.startsWith("!switchadd") || text.startsWith("!switchremove")) {
           const reason = message.provider !== "twitch" ? "not a Twitch message"
             : message.actor.isBot ? `sender ${actor} is flagged as a bot`
-            : actor !== channel ? `sender ${actor} is not the broadcaster of #${channel}`
+            : text.startsWith("!switch") ? `sender ${actor} is not the broadcaster of #${channel}, and only the broadcaster changes the switch list`
+            : actor !== channel ? `sender ${actor} is neither the broadcaster of #${channel} nor on its switch list`
             : "the trigger conditions were not met";
-          console.info(`[streamweaver] kill-switch: ${text} heard from ${message.actor.username} in #${message.channelId} — rejected: ${reason}`);
+          verdict = `rejected: ${reason}`;
+          consoleLine = `[streamweaver] kill-switch: ${text.split(/\s+/)[0]} heard from ${message.actor.username} in #${channel} — rejected: ${reason}`;
+        } else {
+          verdict = "heard";
         }
       }
+      try { this.killSwitch.appendTrail({ tenantId: message.tenantId, channelId: channel, username: actor, text: message.text, verdict, heardAt: message.occurredAt }); }
+      catch (error) { console.warn("[streamweaver] kill-switch trail write failed; continuing:", error instanceof Error ? error.message : "unknown error"); }
+      if (consoleLine) console.info(consoleLine);
     } catch (error) { console.warn("[streamweaver] kill-switch listener failed; continuing:", error instanceof Error ? error.message : "unknown error"); }
   }
   async reconcile(limit = 100) {
@@ -1236,6 +1326,7 @@ export class StreamWeaverProviderRuntime {
       await Promise.all([
         this.bicReady.catch(()=>undefined).then(()=>this.bic.close()),
         this.socialReactionReady.catch(()=>undefined).then(()=>this.socialReactions.close()),
+        this.killSwitchSwitchListReady.catch(()=>undefined).then(()=>this.killSwitchSwitchList.close()),
       ]);
     })();
     return this.closePromise;

@@ -83,6 +83,15 @@ jobs:
           APOLLO_RUNTIME_SHARED_TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
           APOLLO_RUNTIME_NODE1_TURSO_AUTH_TOKEN: ${{ secrets.NODE1_TURSO_AUTH_TOKEN }}
           APOLLO_RUNTIME_NODE2_TURSO_AUTH_TOKEN: ${{ secrets.NODE2_TURSO_AUTH_TOKEN }}
+          # Kill-switch switch list (MT's rulings, 2026-12-29 05:52 and
+          # 06:04 CST): the !switchadd list is durable state, so its
+          # store runs in turso mode on Node 2 against the same sealed
+          # apollo pair — the StreamWeaver-named pair is the name the
+          # app's async stores read. Existing secrets only; no new
+          # secret name is created by these mappings.
+          APOLLO_RUNTIME_NODE2_STREAMWEAVER_TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          APOLLO_RUNTIME_NODE2_STREAMWEAVER_TURSO_AUTH_TOKEN: ${{ secrets.NODE2_TURSO_AUTH_TOKEN }}
+          APOLLO_RUNTIME_NODE2_STREAMWEAVER_KILL_SWITCH_STORE: "turso"
           # Man Cave entrance (MT ruling, 2026-12-28): the Cave's entrance
           # reuses the existing APOLLO_PREVIEW_PASSWORD credential — no new
           # secret. The bell's MAN_CAVE_PING_* credential is deliberately

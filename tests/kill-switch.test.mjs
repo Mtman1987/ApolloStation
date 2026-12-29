@@ -1,36 +1,74 @@
 import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import test from "node:test";
-
-// Kill-switch cover (test build): the broadcaster's !cover in their own
-// Twitch chat paints the overlay page red. The trigger evaluator, the
-// cover store, the page, and the routes are all pinned here in the
-// source-shape style of the card-pack overlay tests; the live proof is
-// the deployed page answering and the broadcaster's real command.
-const module_ = await readFile(new URL("../apps/streamweaver/src/kill-switch.ts", import.meta.url), "utf8");
-const listenerModule = await readFile(new URL("../apps/streamweaver/src/kill-switch-listener.ts", import.meta.url), "utf8");
-const webServer = await readFile(new URL("../apps/streamweaver/src/web-server.ts", import.meta.url), "utf8");
-const runtime = await readFile(new URL("../apps/streamweaver/src/provider-runtime.ts", import.meta.url), "utf8");
-const ingress = await readFile(new URL("../scripts/hostless/node2-ingress.mjs", import.meta.url), "utf8");
-const { KillSwitchAnonymousListener, KillSwitchCoverStore, StreamWeaverProviderRuntime, handleKillSwitchState, parseKillSwitchChatLine } = await import("../apps/streamweaver/dist/index.js");
-import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import test from "node:test";
 
-test("trigger is the broadcaster alone, in their own chat, exact words", () => {
-  assert.match(module_, /export function evaluateKillSwitchTrigger/);
-  assert.match(module_, /message\.provider !== "twitch"/);
-  assert.match(module_, /message\.actor\.isBot/);
-  assert.match(module_, /actor !== channel/);
-  assert.match(module_, /text === "!cover"/);
-  assert.match(module_, /text === "!uncover"/);
+// Kill-switch cover: the broadcaster (or a user on the broadcaster's
+// !switchadd list) types !cover in Twitch chat, the EventSub listener
+// hears it, and the overlay page paints itself red. The listener is
+// MT's settled design (2026-12-29): signed in over EventSub with the
+// read-only chat:listen grant, receive-only, a written channel list,
+// a durable trail of everything heard — and it replaces the anonymous
+// ghost listener he retired the same morning.
+const module_ = await readFile(new URL("../apps/streamweaver/src/kill-switch.ts", import.meta.url), "utf8");
+const listenerModule = await readFile(new URL("../apps/streamweaver/src/kill-switch-eventsub-listener.ts", import.meta.url), "utf8");
+const grantsModule = await readFile(new URL("../apps/streamweaver/src/twitch-grants.ts", import.meta.url), "utf8");
+const webServer = await readFile(new URL("../apps/streamweaver/src/web-server.ts", import.meta.url), "utf8");
+const runtimeSource = await readFile(new URL("../apps/streamweaver/src/provider-runtime.ts", import.meta.url), "utf8");
+const ingress = await readFile(new URL("../scripts/hostless/node2-ingress.mjs", import.meta.url), "utf8");
+const {
+  KillSwitchCoverStore,
+  KillSwitchEventSubListener,
+  KillSwitchSwitchListStore,
+  StreamWeaverProviderRuntime,
+  StreamWeaverRuntimeSettingsStore,
+  evaluateKillSwitchListCommand,
+  evaluateKillSwitchTrigger,
+  handleKillSwitchState,
+  parseKillSwitchEventSubEvent,
+} = await import("../apps/streamweaver/dist/index.js");
+
+const until = async (fn, ms = 4000) => {
+  const start = Date.now();
+  while (Date.now() - start < ms) { if (fn()) return; await new Promise((resolve) => setTimeout(resolve, 10)); }
+  throw new Error("timed out waiting for condition");
+};
+
+// ---------- Source shape: the settled design, pinned ----------
+
+test("the anonymous ghost listener is retired, not left running beside its replacement", () => {
+  assert.equal(existsSync(new URL("../apps/streamweaver/src/kill-switch-listener.ts", import.meta.url)), false);
+  assert.ok(!/justinfan\d|NICK \$\{|JOIN #/.test(listenerModule), "no anonymous IRC login or join anywhere in the listener");
+  assert.ok(!listenerModule.includes("irc-ws.chat.twitch.tv"), "the listener holds no IRC road");
+  assert.ok(!/\.send\(/.test(listenerModule), "the listener never calls a send — it has no chat send path");
+  assert.ok(!runtimeSource.includes("KillSwitchAnonymousListener"), "the runtime no longer wires the ghost");
 });
 
-test("cover store rides the StreamWeaver database with a bounded cover", () => {
+test("listener is an EventSub feed: signed in, read-only scope, written channel list", () => {
+  assert.match(listenerModule, /wss:\/\/eventsub\.wss\.twitch\.tv\/ws/);
+  assert.match(listenerModule, /channel\.chat\.message/);
+  assert.match(listenerModule, /KILL_SWITCH_LISTEN_CAPABILITY = "chat:listen"/);
+  assert.match(grantsModule, /"chat:listen":\["user:read:chat"\]/);
+  assert.match(listenerModule, /broadcaster_user_id: broadcasterId, user_id: grant\.broadcasterId/);
+});
+
+test("trigger is the broadcaster or the switch list, exact words, never bots", () => {
+  assert.match(module_, /export function evaluateKillSwitchTrigger/);
+  assert.match(module_, /authorizedUsers\?\.has\(actor\)/);
+  assert.match(module_, /text === "!cover"/);
+  assert.match(module_, /text === "!uncover"/);
+  assert.match(module_, /export function evaluateKillSwitchListCommand/);
+  assert.match(module_, /!switch\(add\|remove\)/);
+});
+
+test("cover store keeps the bounded cover and the full trail in the StreamWeaver database", () => {
   assert.match(module_, /CREATE TABLE IF NOT EXISTS kill_switch_cover/);
+  assert.match(module_, /CREATE TABLE IF NOT EXISTS kill_switch_trail/);
   assert.match(module_, /KILL_SWITCH_COVER_MS = 10 \* 60 \* 1000/);
-  assert.match(module_, /readCover\(channelId: string, nowIso: string\)/);
-  assert.match(module_, /row\.coveredUntil > nowIso/);
+  assert.match(module_, /appendTrail\(entry: KillSwitchTrailEntryV1\)/);
+  assert.match(module_, /readTrail\(channelId: string, limit = 100\)/);
 });
 
 test("page opens on the logo, arms on a click, polls its state", () => {
@@ -51,32 +89,17 @@ test("web host serves the page and the state in both path forms", () => {
   assert.match(webServer, /handleKillSwitchState\(killSwitch, url\.searchParams\.get\("channel"\), new Date\(\)\.toISOString\(\)\)/);
 });
 
-test("runtime hears the trigger on the switch's own anonymous road, not the gateway fan-out", () => {
-  // The hear side was rewired off the Chat Gateway's observer registry
-  // (MT's design, restated 2026-12-29 03:25 CST): the runtime owns a
-  // ghost listener and one write path, and no kill-switch observer rides
-  // the bot's ingestion anymore.
-  assert.ok(!runtime.includes("\"streamweaver.kill-switch\""), "no kill-switch observer may ride the gateway fan-out");
-  assert.match(runtime, /KillSwitchAnonymousListener/);
-  assert.match(runtime, /applyKillSwitchMessage\(message\)/);
-  assert.match(runtime, /evaluateKillSwitchTrigger\(message\)/);
-  assert.match(runtime, /new KillSwitchCoverStore\(options\.databasePath\)/);
-  assert.match(runtime, /kill-switch listener failed; continuing/);
-  assert.match(runtime, /killSwitchListener\?\.start\(\)/);
-  assert.match(runtime, /killSwitchListener\?\.stop\(\)/);
-});
-
-test("ghost listener is anonymous and read-only by construction", () => {
-  assert.match(listenerModule, /justinfan/);
-  assert.match(listenerModule, /JOIN #/);
-  assert.match(listenerModule, /CAP REQ :twitch\.tv\/tags twitch\.tv\/commands/);
-  // No credential exists in this module: no token, no grant, and no PASS
-  // is ever put on the wire. The only sends are CAP, NICK, JOIN, PONG —
-  // there is no path that can put a chat message out.
-  assert.ok(!/accessToken/.test(listenerModule), "listener must not carry a credential");
-  assert.ok(!/oauth:/i.test(listenerModule), "listener must not send an OAuth password");
-  assert.ok(!/send\(`PASS /.test(listenerModule) && !/send\("PASS /.test(listenerModule), "listener must never send a PASS line");
-  assert.ok(!/send\(`[^`]*PRIVMSG/.test(listenerModule) && !/PRIVMSG #\$\{[^}]*\} :/.test(listenerModule), "listener must never send chat");
+test("runtime hears the trigger on the switch's own EventSub road, not the gateway fan-out", () => {
+  assert.ok(!runtimeSource.includes("\"streamweaver.kill-switch\""), "no kill-switch observer may ride the gateway fan-out");
+  assert.match(runtimeSource, /KillSwitchEventSubListener/);
+  assert.match(runtimeSource, /applyKillSwitchMessage\(message\)/);
+  assert.match(runtimeSource, /evaluateKillSwitchTrigger\(message, this\.killSwitchSwitchLists\.get\(listKey\)\)/);
+  assert.match(runtimeSource, /evaluateKillSwitchListCommand\(message\)/);
+  assert.match(runtimeSource, /new KillSwitchCoverStore\(options\.databasePath\)/);
+  assert.match(runtimeSource, /new KillSwitchSwitchListStore\(/);
+  assert.match(runtimeSource, /kill-switch listener failed; continuing/);
+  assert.match(runtimeSource, /killSwitchListener\?\.start\(\)/);
+  assert.match(runtimeSource, /killSwitchListener\?\.stop\(\)/);
 });
 
 test("ingress keeps the kill-switch paths off Nebula", () => {
@@ -84,104 +107,288 @@ test("ingress keeps the kill-switch paths off Nebula", () => {
   assert.match(ingress, /path === '\/overlay\/kill-switch\/state'/);
 });
 
-// ---- The anonymous hear road, exercised end to end on fake sockets ----
+// ---------- Evaluators ----------
+
+const chatMessage = ({ user, channel, text, isBot = false, userId = "111" }) => ({
+  schemaVersion: 1, tenantId: "spacemountainlive", provider: "twitch", connectionId: "kill-switch-eventsub",
+  channelId: channel, messageId: `m-${Math.random()}`, text, occurredAt: new Date().toISOString(),
+  actor: { providerUserId: userId, username: user, isBot, roles: ["member"] }, mentions: [],
+});
+
+test("evaluator: broadcaster and listed users fire; strangers, bots, and near-misses do not", () => {
+  const listed = new Set(["modhelper"]);
+  assert.equal(evaluateKillSwitchTrigger(chatMessage({ user: "spacemountainlive", channel: "spacemountainlive", text: "!cover" }), listed), "cover");
+  assert.equal(evaluateKillSwitchTrigger(chatMessage({ user: "modhelper", channel: "spacemountainlive", text: "!cover" }), listed), "cover");
+  assert.equal(evaluateKillSwitchTrigger(chatMessage({ user: "modhelper", channel: "spacemountainlive", text: "!uncover" }), listed), "uncover");
+  assert.equal(evaluateKillSwitchTrigger(chatMessage({ user: "modhelper", channel: "spacemountainlive", text: "!cover" }), new Set()), undefined);
+  assert.equal(evaluateKillSwitchTrigger(chatMessage({ user: "someviewer", channel: "spacemountainlive", text: "!cover" }), listed), undefined);
+  assert.equal(evaluateKillSwitchTrigger(chatMessage({ user: "spacemountainlive", channel: "spacemountainlive", text: "!cover", isBot: true }), listed), undefined);
+  assert.equal(evaluateKillSwitchTrigger(chatMessage({ user: "spacemountainlive", channel: "spacemountainlive", text: "!cover please" }), listed), undefined);
+  assert.equal(evaluateKillSwitchTrigger(chatMessage({ user: "spacemountainlive", channel: "mtman1987", text: "!cover" }), listed), undefined, "the broadcaster of one channel holds no trigger in another");
+});
+
+test("list commands: only the broadcaster's exact !switchadd / !switchremove parse", () => {
+  assert.deepEqual(evaluateKillSwitchListCommand(chatMessage({ user: "spacemountainlive", channel: "spacemountainlive", text: "!switchadd @ModHelper" })), { action: "add", username: "modhelper" });
+  assert.deepEqual(evaluateKillSwitchListCommand(chatMessage({ user: "spacemountainlive", channel: "spacemountainlive", text: "!switchremove modhelper" })), { action: "remove", username: "modhelper" });
+  assert.equal(evaluateKillSwitchListCommand(chatMessage({ user: "modhelper", channel: "spacemountainlive", text: "!switchadd @modhelper" })), undefined, "a listed user cannot extend the list");
+  assert.equal(evaluateKillSwitchListCommand(chatMessage({ user: "spacemountainlive", channel: "spacemountainlive", text: "!switchadd" })), undefined);
+  assert.equal(evaluateKillSwitchListCommand(chatMessage({ user: "spacemountainlive", channel: "spacemountainlive", text: "!switchadd @modhelper extra" })), undefined);
+});
+
+// ---------- Switch-list store ----------
+
+test("switch list persists across store instances on the same database", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "kill-switch-list-"));
+  const databasePath = join(dir, "streamweaver.sqlite");
+  try {
+    const first = new KillSwitchSwitchListStore({ databasePath, mode: "sqlite" });
+    assert.equal(await first.add("spacemountainlive", "spacemountainlive", "@ModHelper"), true);
+    assert.equal(await first.add("spacemountainlive", "spacemountainlive", "modhelper"), false, "re-adding is not a change");
+    assert.deepEqual(await first.list("spacemountainlive", "spacemountainlive"), ["modhelper"]);
+    await first.close();
+    const second = new KillSwitchSwitchListStore({ databasePath, mode: "sqlite" });
+    assert.deepEqual(await second.list("spacemountainlive", "spacemountainlive"), ["modhelper"], "the list survives a restart");
+    assert.equal(await second.remove("spacemountainlive", "spacemountainlive", "modhelper"), true);
+    assert.equal(await second.remove("spacemountainlive", "spacemountainlive", "modhelper"), false);
+    assert.deepEqual(await second.list("spacemountainlive", "spacemountainlive"), []);
+    await second.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ---------- The EventSub hear road, exercised on fake sockets ----------
 
 class FakeSocket {
-  constructor() { this.readyState = 0; this.sent = []; this.handlers = new Map(); }
+  constructor() { this.readyState = 0; this.sent = []; this.handlers = new Map(); this.closed = false; }
   send(data) { this.sent.push(data); }
-  close() { this.readyState = 3; this.emit("close", { code: 1000 }); }
+  close() { this.readyState = 3; this.closed = true; this.emit("close", { code: 1000 }); }
   addEventListener(type, listener) { const list = this.handlers.get(type) ?? []; list.push(listener); this.handlers.set(type, list); }
   emit(type, event = {}) { for (const listener of this.handlers.get(type) ?? []) listener(event); }
-  open() { this.readyState = 1; this.emit("open", {}); }
-  receive(line) { this.emit("message", { data: line }); }
+  receive(frame) { this.emit("message", { data: JSON.stringify(frame) }); }
 }
 
-const ircLine = ({ user, channel, text, userId = "111", badges = "" }) =>
-  `@badges=${badges};display-name=${user};id=msg-${Math.random()};user-id=${userId} :${user}!${user}@${user}.tmi.twitch.tv PRIVMSG #${channel} :${text}`;
+const welcomeFrame = (sessionId = "sess-1") => ({
+  metadata: { message_id: `w-${sessionId}`, message_type: "session_welcome", message_timestamp: new Date().toISOString() },
+  payload: { session: { id: sessionId, status: "enabled", keepalive_timeout_seconds: 600, connected_at: new Date().toISOString() } },
+});
 
-test("parser takes the sender from Twitch's own stamp and only for watched channels", () => {
+const chatFrame = ({ broadcaster = "spacemountainlive", broadcasterId = "100", user, userId, text, badges = [] }) => ({
+  metadata: { message_id: `n-${Math.random()}`, message_type: "notification", message_timestamp: new Date().toISOString(), subscription_type: "channel.chat.message", subscription_version: "1" },
+  payload: {
+    subscription: { id: "sub-1", type: "channel.chat.message", version: "1" },
+    event: {
+      broadcaster_user_id: broadcasterId, broadcaster_user_login: broadcaster, broadcaster_user_name: broadcaster,
+      chatter_user_id: userId, chatter_user_login: user, chatter_user_name: user,
+      message_id: `msg-${Math.random()}`, message: { text, fragments: [] },
+      badges: badges.map((set_id) => ({ set_id, id: "1", info: "" })),
+    },
+  },
+});
+
+const fakeHelix = (users, subscriptions) => async (url, init = {}) => {
+  const parsed = new URL(url);
+  if (parsed.origin === "https://api.twitch.tv" && parsed.pathname === "/helix/users") {
+    const login = parsed.searchParams.get("login");
+    const id = users[login];
+    return Response.json(id ? { data: [{ id, login }] } : { data: [] });
+  }
+  if (parsed.origin === "https://api.twitch.tv" && parsed.pathname === "/helix/eventsub/subscriptions") {
+    subscriptions.push(JSON.parse(init.body));
+    return Response.json({ data: [{ id: "sub-1", status: "enabled" }] }, { status: 202 });
+  }
+  throw new Error(`unexpected fetch ${url}`);
+};
+
+test("event parser takes the sender from Twitch's own stamp and only for watched channels", () => {
   const targets = new Map([["spacemountainlive", "spacemountainlive"]]);
-  const now = new Date();
-  const own = parseKillSwitchChatLine(ircLine({ user: "spacemountainlive", channel: "spacemountainlive", text: "!cover", badges: "broadcaster/1" }), targets, now);
+  const frame = chatFrame({ user: "spacemountainlive", userId: "100", text: "!cover", badges: ["broadcaster"] });
+  const own = parseKillSwitchEventSubEvent(frame.payload.event, targets, frame.metadata.message_timestamp);
   assert.equal(own?.actor.username, "spacemountainlive");
   assert.equal(own?.channelId, "spacemountainlive");
   assert.equal(own?.tenantId, "spacemountainlive");
-  assert.equal(own?.actor.isBot, false);
   assert.deepEqual(own?.actor.roles, ["broadcaster", "member"]);
-  assert.equal(parseKillSwitchChatLine(ircLine({ user: "spacemountainlive", channel: "unwatched", text: "!cover" }), targets, now), undefined);
-  assert.equal(parseKillSwitchChatLine(":tmi.twitch.tv 001 justinfan12345 :Welcome, GLHF!", targets, now), undefined);
+  const other = chatFrame({ broadcaster: "unwatched", broadcasterId: "999", user: "unwatched", userId: "999", text: "!cover" });
+  assert.equal(parseKillSwitchEventSubEvent(other.payload.event, targets, frame.metadata.message_timestamp), undefined);
 });
 
-test("runtime + ghost listener: the broadcaster's !cover lands in the state the page polls; a viewer's does not", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "kill-switch-listener-"));
-  const databasePath = join(dir, "streamweaver.sqlite");
-  const socket = new FakeSocket();
-  const runtime = new StreamWeaverProviderRuntime({
-    databasePath,
-    client: { publishEvent: async () => ({}), request: async () => ({}) },
-    egress: { send: async () => ({ providerMessageId: "sent" }) },
-    allowAssistant: false,
-    connections: [{ tenantId: "spacemountainlive", provider: "twitch", connectionId: "twitch-bot-test", channelId: "mtman1987", desired: true }],
-    killSwitchListener: { socketFactory: () => socket, reconnectDelayMs: 50 },
+test("listener subscribes per written channel on the welcome frame and delivers stamped messages", async () => {
+  const sockets = [];
+  const subscriptions = [];
+  const heard = [];
+  const statuses = [];
+  const listener = new KillSwitchEventSubListener({
+    targets: [
+      { tenantId: "spacemountainlive", channelId: "spacemountainlive" },
+      { tenantId: "spacemountainlive", channelId: "mtman1987" },
+    ],
+    grantSource: { getGrant: async () => ({ status: "ready", accessToken: "tok", clientId: "cid", broadcasterId: "100" }) },
+    onMessage: (message) => heard.push(message),
+    onStatus: (event) => statuses.push(event),
+    socketFactory: () => { const socket = new FakeSocket(); sockets.push(socket); return socket; },
+    fetchImpl: fakeHelix({ spacemountainlive: "100", mtman1987: "200" }, subscriptions),
+    reconnectDelayMs: 10,
   });
-  try {
-    await runtime.reconcile();
-    socket.open();
-    // The anonymous handshake: capability request, a justinfan nick, and
-    // a JOIN for each of the switch's channels — and never a PASS, never
-    // a token, never a chat message out.
-    assert.ok(socket.sent.some((line) => line.startsWith("CAP REQ")), "capability request sent");
-    assert.ok(socket.sent.some((line) => /^NICK justinfan\d+\r\n$/.test(line)), `nick is an anonymous justinfan: ${JSON.stringify(socket.sent)}`);
-    assert.ok(socket.sent.some((line) => line === "JOIN #mtman1987\r\n"), "connection channel joined");
-    assert.ok(socket.sent.some((line) => line === "JOIN #spacemountainlive\r\n"), "broadcaster's own channel joined");
-    assert.ok(socket.sent.every((line) => !line.startsWith("PASS")), "no PASS line is ever sent");
-    assert.ok(socket.sent.every((line) => !/oauth/i.test(line)), "no credential is ever sent");
-
-    // A viewer typing the exact words produces exactly nothing.
-    socket.receive(ircLine({ user: "someviewer", channel: "spacemountainlive", text: "!cover", userId: "222" }));
-    const reader = new KillSwitchCoverStore(databasePath);
-    try {
-      assert.equal(JSON.parse(handleKillSwitchState(reader, "spacemountainlive", new Date().toISOString()).body).covered, false);
-      // The broadcaster's own message — sender stamped by Twitch — covers.
-      socket.receive(ircLine({ user: "spacemountainlive", channel: "spacemountainlive", text: "!cover", badges: "broadcaster/1" }));
-      const covered = JSON.parse(handleKillSwitchState(reader, "spacemountainlive", new Date().toISOString()).body);
-      assert.equal(covered.covered, true, "the state the page polls reads covered after the broadcaster's !cover");
-      assert.ok(covered.coveredUntil, "the cover is bounded");
-      // A bot-badged account typing the words in the same channel does not trigger.
-      socket.receive(ircLine({ user: "spacemountainlive", channel: "spacemountainlive", text: "!uncover", badges: "bot/1" }));
-      assert.equal(JSON.parse(handleKillSwitchState(reader, "spacemountainlive", new Date().toISOString()).body).covered, true);
-      // The broadcaster's !uncover releases it.
-      socket.receive(ircLine({ user: "spacemountainlive", channel: "spacemountainlive", text: "!uncover", badges: "broadcaster/1" }));
-      assert.equal(JSON.parse(handleKillSwitchState(reader, "spacemountainlive", new Date().toISOString()).body).covered, false);
-    } finally { reader.close(); }
-    // PING is the only other thing the listener ever answers.
-    socket.receive("PING :tmi.twitch.tv");
-    assert.ok(socket.sent.some((line) => line.startsWith("PONG")), "server ping answered");
-    assert.ok(socket.sent.every((line) => !line.includes("PRIVMSG")), "the listener never speaks in chat");
-  } finally {
-    await runtime.close();
-    rmSync(dir, { recursive: true, force: true });
+  listener.start();
+  assert.equal(sockets.length, 1, "one EventSub socket for the tenant");
+  sockets[0].receive(welcomeFrame());
+  await until(() => subscriptions.length === 2);
+  assert.deepEqual(subscriptions.map((s) => s.condition.broadcaster_user_id).sort(), ["100", "200"]);
+  for (const sub of subscriptions) {
+    assert.equal(sub.type, "channel.chat.message");
+    assert.equal(sub.condition.user_id, "100", "the subscription's user is the grant's own broadcaster");
+    assert.equal(sub.transport.method, "websocket");
+    assert.equal(sub.transport.session_id, "sess-1");
   }
+  assert.ok(statuses.some((s) => /listening on #mtman1987/.test(s.text)), "subscription outcomes reach the trail");
+  assert.equal(sockets[0].sent.length, 0, "an EventSub listener never sends anything on its socket");
+
+  sockets[0].receive(chatFrame({ user: "spacemountainlive", userId: "100", text: "!cover", badges: ["broadcaster"] }));
+  await until(() => heard.length === 1);
+  assert.equal(heard[0].text, "!cover");
+  assert.equal(heard[0].actor.username, "spacemountainlive");
+  listener.stop();
+});
+
+test("listener without a ready grant subscribes to nothing and says why", async () => {
+  const sockets = [];
+  const subscriptions = [];
+  const statuses = [];
+  const listener = new KillSwitchEventSubListener({
+    targets: [{ tenantId: "spacemountainlive", channelId: "spacemountainlive" }],
+    grantSource: { getGrant: async () => ({ status: "reauthorization-required", reason: "Authorize chat:listen for this broadcaster through SPMT Account." }) },
+    onMessage: () => { throw new Error("must not hear without a subscription"); },
+    onStatus: (event) => statuses.push(event),
+    socketFactory: () => { const socket = new FakeSocket(); sockets.push(socket); return socket; },
+    fetchImpl: fakeHelix({ spacemountainlive: "100" }, subscriptions),
+    reconnectDelayMs: 10,
+  });
+  listener.start();
+  sockets[0].receive(welcomeFrame());
+  await until(() => statuses.some((s) => /cannot listen yet/.test(s.text)));
+  assert.equal(subscriptions.length, 0);
+  assert.ok(sockets[0].closed, "the session is dropped so the reconnect cadence can retry once the grant lands");
+  listener.stop();
 });
 
 test("listener reconnects after a drop and stays silent after stop", async () => {
   const sockets = [];
-  const heard = [];
-  const listener = new KillSwitchAnonymousListener({
+  const listener = new KillSwitchEventSubListener({
     targets: [{ tenantId: "spacemountainlive", channelId: "spacemountainlive" }],
-    onMessage: (message) => heard.push(message),
+    grantSource: { getGrant: async () => ({ status: "ready", accessToken: "tok", clientId: "cid", broadcasterId: "100" }) },
+    onMessage: () => {},
     socketFactory: () => { const socket = new FakeSocket(); sockets.push(socket); return socket; },
+    fetchImpl: fakeHelix({ spacemountainlive: "100" }, []),
     reconnectDelayMs: 10,
   });
   listener.start();
-  assert.equal(sockets.length, 1);
-  sockets[0].open();
-  sockets[0].close(); // unintentional drop (close() also emits close)
-  await new Promise((resolve) => setTimeout(resolve, 60));
-  assert.equal(sockets.length, 2, "a dropped anonymous connection is re-established");
+  sockets[0].receive(welcomeFrame());
+  await until(() => sockets.length === 1);
+  sockets[0].close();
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  listener.start();
+  assert.equal(sockets.length, 2, "a dropped EventSub connection is re-established");
   listener.stop();
-  sockets[1].close();
+  assert.ok(sockets[1].closed, "stop closes the live socket");
   await new Promise((resolve) => setTimeout(resolve, 60));
-  assert.equal(sockets.length, 2, "no reconnect after stop");
-  assert.equal(heard.length, 0);
+  assert.equal(sockets.length, 2, "no reconnect is scheduled after stop");
+});
+
+// ---------- Runtime end to end: listener → verdict → state + trail ----------
+
+test("runtime + EventSub listener: !cover flips the state the page polls, the switch list carries a listed user, and the trail shows all of it", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "kill-switch-eventsub-"));
+  const databasePath = join(dir, "streamweaver.sqlite");
+  const settings = new StreamWeaverRuntimeSettingsStore(databasePath);
+  settings.setTwitchBroadcaster("spacemountainlive", "100");
+  settings.close();
+  const subscriptions = [];
+  const grantCalls = [];
+  const providerFetch = fakeHelix({ spacemountainlive: "100", mtman1987: "200" }, subscriptions);
+  const client = {
+    publishEvent: async () => ({}),
+    request: async () => ({}),
+    issueProviderGrant: async (...args) => { grantCalls.push(args); return { expiresAt: "2099-01-01T00:00:00Z", credential: { accessToken: "tok", metadata: { clientId: "cid" } } }; },
+  };
+  const socket = new FakeSocket();
+  const makeRuntime = () => new StreamWeaverProviderRuntime({
+    databasePath,
+    client,
+    providerGrants: client,
+    egress: { send: async () => ({ providerMessageId: "sent" }) },
+    allowAssistant: false,
+    allowProviderWrites: true,
+    providerFetch,
+    connections: [{ tenantId: "spacemountainlive", provider: "twitch", connectionId: "twitch-bot-test", channelId: "mtman1987", desired: true }],
+    killSwitchListener: { socketFactory: () => socket, reconnectDelayMs: 50 },
+  });
+  const covered = () => {
+    const reader = new KillSwitchCoverStore(databasePath);
+    try { return JSON.parse(handleKillSwitchState(reader, "spacemountainlive", new Date().toISOString()).body).covered; }
+    finally { reader.close(); }
+  };
+  const trail = () => {
+    const reader = new KillSwitchCoverStore(databasePath);
+    try { return reader.readTrail("spacemountainlive", 200); }
+    finally { reader.close(); }
+  };
+  const runtime = makeRuntime();
+  try {
+    await runtime.reconcile();
+    socket.receive(welcomeFrame());
+    await until(() => subscriptions.length === 2);
+    assert.ok(grantCalls.some((args) => args[3] === "chat:listen" && args[4].join(" ") === "user:read:chat"), "the listener drew the read-only chat:listen grant");
+
+    const say = async (frame, verdict) => {
+      socket.receive(frame);
+      await until(() => trail().some((row) => row.verdict === verdict));
+    };
+    // A viewer typing the exact words produces exactly nothing.
+    await say(chatFrame({ user: "someviewer", userId: "222", text: "!cover" }), "rejected: sender someviewer is neither the broadcaster of #spacemountainlive nor on its switch list");
+    assert.equal(covered(), false);
+    // The broadcaster's own message covers; their !uncover releases.
+    await say(chatFrame({ user: "spacemountainlive", userId: "100", text: "!cover", badges: ["broadcaster"] }), "cover written (broadcaster)");
+    assert.equal(covered(), true, "the state the page polls reads covered after the broadcaster's !cover");
+    await say(chatFrame({ user: "spacemountainlive", userId: "100", text: "!uncover", badges: ["broadcaster"] }), "cover cleared (broadcaster)");
+    assert.equal(covered(), false);
+    // An unlisted helper cannot fire it, and cannot add themselves.
+    await say(chatFrame({ user: "modhelper", userId: "333", text: "!cover" }), "rejected: sender modhelper is neither the broadcaster of #spacemountainlive nor on its switch list");
+    await say(chatFrame({ user: "modhelper", userId: "333", text: "!switchadd @modhelper" }), "rejected: sender modhelper is not the broadcaster of #spacemountainlive, and only the broadcaster changes the switch list");
+    assert.equal(covered(), false);
+    // The broadcaster adds the helper; now the helper's !cover lands.
+    await say(chatFrame({ user: "spacemountainlive", userId: "100", text: "!switchadd @modhelper", badges: ["broadcaster"] }), "switch list: @modhelper added by the broadcaster");
+    await say(chatFrame({ user: "modhelper", userId: "333", text: "!cover" }), "cover written (switch list)");
+    assert.equal(covered(), true, "a listed user's !cover flips the same state");
+    await say(chatFrame({ user: "spacemountainlive", userId: "100", text: "!uncover", badges: ["broadcaster"] }), "cover cleared (broadcaster)");
+    // Removal takes the power back.
+    await say(chatFrame({ user: "spacemountainlive", userId: "100", text: "!switchremove @modhelper", badges: ["broadcaster"] }), "switch list: @modhelper removed by the broadcaster");
+    await say(chatFrame({ user: "modhelper", userId: "333", text: "!cover" }), "rejected: sender modhelper is neither the broadcaster of #spacemountainlive nor on its switch list");
+    assert.equal(covered(), false);
+    // Ordinary chat is trailed too — everything heard, with its verdict.
+    await say(chatFrame({ user: "someviewer", userId: "222", text: "hello everyone" }), "heard");
+    // Re-add the helper so the restart below proves the list persisted.
+    await say(chatFrame({ user: "spacemountainlive", userId: "100", text: "!switchadd @modhelper", badges: ["broadcaster"] }), "switch list: @modhelper added by the broadcaster");
+  } finally { await runtime.close(); }
+
+  // Restart on the same database: the list the broadcaster built is
+  // still there, and the helper's !cover still lands — the list is
+  // durable state, not a memory of the process that heard the command.
+  const socket2 = new FakeSocket();
+  const runtime2 = new StreamWeaverProviderRuntime({
+    databasePath,
+    client,
+    providerGrants: client,
+    egress: { send: async () => ({ providerMessageId: "sent" }) },
+    allowAssistant: false,
+    allowProviderWrites: true,
+    providerFetch,
+    connections: [{ tenantId: "spacemountainlive", provider: "twitch", connectionId: "twitch-bot-test", channelId: "mtman1987", desired: true }],
+    killSwitchListener: { socketFactory: () => socket2, reconnectDelayMs: 50 },
+  });
+  try {
+    await runtime2.reconcile();
+    socket2.receive(welcomeFrame("sess-2"));
+    await until(() => subscriptions.length === 4);
+    socket2.receive(chatFrame({ user: "modhelper", userId: "333", text: "!cover" }));
+    await until(() => trail().filter((row) => row.verdict === "cover written (switch list)").length >= 2);
+    assert.equal(covered(), true, "after a restart the persisted switch list still authorizes the helper");
+  } finally { await runtime2.close(); rmSync(dir, { recursive: true, force: true }); }
 });

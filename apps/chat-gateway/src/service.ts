@@ -16,7 +16,7 @@ import { SpmtChatProviderGrantSource } from "./spmt-provider-grants.js";
 import { parseExecutionTargetV1, spmtSuiteActionDescriptor, type ExecutionTargetV1, type SpmtOperationModeV1 } from "@spmt/contracts";
 
 /** The kill switch's enrolled channels (MT's word, main chat, 2026-12-29
- * 05:21 CST: "All I want is to try it on mtman1987 channel"). The ghost
+ * 05:21 CST: "All I want is to try it on mtman1987 channel"). The
  * listener's other target rules derive from desired Twitch connections,
  * but tonight no Twitch connection reaches this composition at all —
  * CHAT_GATEWAY_CONNECTIONS is not provisioned on Node 2 and the shared-bot
@@ -29,7 +29,8 @@ import { parseExecutionTargetV1, spmtSuiteActionDescriptor, type ExecutionTarget
  * channels are the owner's own pair under his tenant: spacemountainlive
  * (the switch's namesake channel) and mtman1987 (his own channel, where
  * he asked to run the test). Enrollment widens only where the listener
- * listens; it stays anonymous and read-only by construction. */
+ * listens; it is an EventSub feed, signed in and receive-only by
+ * construction (MT's settled design, 2026-12-29 05:52 CST). */
 const killSwitchListenerChannels = [
   { tenantId: "spacemountainlive", channelId: "spacemountainlive" },
   { tenantId: "spacemountainlive", channelId: "mtman1987" },
