@@ -366,6 +366,10 @@ export interface AutomationHostServices {
   broadcastUser?: (tenantId: string) => string | undefined;
   /** The tenant's OBS configuration section (scene-name mappings). */
   obsConfig?: (tenantId: string) => Record<string, unknown>;
+  /** Toggles the tenant's welcome-wagon mode between chat and
+   * overlay-only welcome messages (the presentation settings the
+   * welcome observer reads) and returns the new mode. */
+  welcomeWagonToggle?: (tenantId: string) => "chat" | "overlay";
 }
 
 let services: AutomationHostServices = {};
@@ -1190,6 +1194,20 @@ export async function getAllAutomationCommands(
     );
   }
   return services.commandsList(requireTenant(tenantId));
+}
+
+export function toggleWelcomeWagonMode(
+  tenantId?: string,
+): "chat" | "overlay" {
+  // Unbound must not look like a toggle that happened: the consumer
+  // binds this to the tenant's presentation settings, and a host
+  // without it cannot change where welcomes land.
+  if (!services.welcomeWagonToggle) {
+    throw new Error(
+      "Welcome wagon toggle is not connected to the Apollo automation host",
+    );
+  }
+  return services.welcomeWagonToggle(requireTenant(tenantId));
 }
 
 export type { Action };

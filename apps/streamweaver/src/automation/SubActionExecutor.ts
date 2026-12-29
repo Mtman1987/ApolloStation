@@ -18,6 +18,7 @@ import {
   setUserVariable,
   writeAutomationFile,
 } from './automation-variables-store.js';
+import { toggleWelcomeWagonMode } from './automation-host.js';
 
 export interface ExecutionContext {
   user?: string;
@@ -248,6 +249,11 @@ export class SubActionExecutor {
         result = await this.handlePokemonShowCard(subAction, context);
       } else if (subAction.type === SubActionType.POKEMON_TRADE_INITIATE) {
         result = await this.handlePokemonTradeInitiate(subAction, context);
+      }
+
+      // Welcome wagon (registry id 9002)
+      else if (subAction.type === SubActionType.WELCOME_WAGON_TOGGLE) {
+        result = await this.handleWelcomeWagonToggle(subAction, context);
       }
       
       // OBS Handlers
@@ -911,6 +917,26 @@ export class SubActionExecutor {
     }, context.tenantId);
 
     return { success: true, variables: { voiceReplyRequestId: requestId } };
+  }
+
+  /**
+   * Toggle Welcome Wagon Mode (registry id 9002): flip the tenant's
+   * welcome messages between chat and overlay-only. The mode lives
+   * in the presentation settings the welcome observer reads, bound
+   * through the automation host; an unbound host fails plainly and
+   * no mode is invented. The new mode is exposed as welcomeWagonMode
+   * (and welcomeMode) for the steps after it.
+   */
+  private async handleWelcomeWagonToggle(subAction: SubAction, context: ExecutionContext): Promise<{ success: boolean; variables?: Record<string, any>; error?: string }> {
+    try {
+      const mode = toggleWelcomeWagonMode(context.tenantId);
+      return {
+        success: true,
+        variables: { welcomeWagonMode: mode, welcomeMode: mode },
+      };
+    } catch (error: any) {
+      return { success: false, error: error?.message || 'Welcome wagon toggle is not connected to the Apollo automation host.' };
+    }
   }
 
   getGlobalVariable(name: string): any {

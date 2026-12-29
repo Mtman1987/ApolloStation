@@ -214,6 +214,9 @@ export enum SubActionType {
   // Additional file ops
   READ_FROM_FILE = 4001,
 
+  // Welcome wagon (id already advertised in SubActionRegistry)
+  WELCOME_WAGON_TOGGLE = 9002,
+
   // Additional Twitch ops
   TWITCH_DELETE_MESSAGE = 2001,
   TWITCH_CLEAR_CHAT = 2002,
