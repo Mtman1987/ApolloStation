@@ -170,7 +170,9 @@ test('OAuth Console fleet GET returns programs, the canonical scope list and per
  const empty=await fetch(f.browser+ROOT+'?tenantId=a',{headers:{cookie:f.sessions.owner}}).then(r=>r.json());
  assert.ok(Array.isArray(empty.programs),'fleet GET carries the console programs');
  const byId=Object.fromEntries(empty.programs.map(p=>[p.id,p]));
- for(const id of ['streamweaver','nebula-arcade','discord-stream-hub','hearmeout','stellar-core','chat-gateway','restream-control'])assert.ok(byId[id],'program declared for '+id);
+ assert.deepEqual(empty.programs.map(p=>p.id),['streamweaver','hearmeout','nebula-arcade','discord-stream-hub','stellar-core','companion','mountainview'],'console programs are exactly MT\'s list, in order');
+ for(const id of ['chat-gateway','restream-control'])assert.ok(!byId[id],'plumbing app is not a console program: '+id);
+ for(const id of ['companion','mountainview']){assert.ok(byId[id],'program declared for '+id);assert.equal(byId[id].roleId,id);assert.equal(byId[id].needsBot,false);assert.deepEqual(byId[id].presetScopes,[]);}
  assert.equal(byId.streamweaver.roleId,'bot');assert.equal(byId.streamweaver.needsBot,true);assert.deepEqual(byId.streamweaver.presetScopes,['chat:read','chat:edit','user:read:chat','user:write:chat','user:bot']);assert.ok(Array.isArray(byId.streamweaver.broadcasterPresetScopes)&&byId.streamweaver.broadcasterPresetScopes.length>0);
  assert.equal(byId.hearmeout.roleId,'hearmeout-bot');assert.equal(byId.hearmeout.needsBot,true);assert.deepEqual(byId.hearmeout.presetScopes,['chat:read','chat:edit','user:read:chat','user:write:chat','user:bot']);
  assert.equal(byId['nebula-arcade'].roleId,'nebula-arcade');assert.equal(byId['nebula-arcade'].needsBot,false);assert.deepEqual(byId['nebula-arcade'].presetScopes,[]);
