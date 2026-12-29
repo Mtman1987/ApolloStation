@@ -26,6 +26,7 @@ import type { NormalizedChatMessageV1, OutboundChatMessageV1 } from "@spmt/contr
 import { KillSwitchCoverStore, evaluateKillSwitchTrigger, evaluateKillSwitchListCommand, KILL_SWITCH_COVER_MS, KILL_SWITCH_TEST_PHASE_ANY_SENDER } from "./kill-switch.js";
 import { KillSwitchEventSubListener, type KillSwitchChannelTargetV1, type KillSwitchSocketFactory } from "./kill-switch-eventsub-listener.js";
 import { KillSwitchSwitchListStore } from "./kill-switch-switch-list.js";
+import { KillSwitchDurableStore, resolveKillSwitchDurableOptions } from "./kill-switch-durable.js";
 import { SqliteStreamWeaverYouTubeBanStore } from "./youtube-ban-store.js";
 import type { SpmtClient } from "@spmt/sdk";
 import {
@@ -114,6 +115,8 @@ export class StreamWeaverProviderRuntime {
   readonly consumers: StreamWeaverProviderConsumerV1[];
   readonly messageObservers: Array<{ id: string; observe(message: NormalizedChatMessageV1): void }>;
   private readonly killSwitch: KillSwitchCoverStore;
+  private readonly killSwitchDurable: KillSwitchDurableStore;
+  private readonly killSwitchCoverReady: Promise<void>;
   private readonly killSwitchAnySender: boolean;
   private readonly killSwitchListener?: KillSwitchEventSubListener;
   private readonly killSwitchSwitchList: KillSwitchSwitchListStore;
@@ -159,24 +162,42 @@ export class StreamWeaverProviderRuntime {
     this.pokemon=new StreamWeaverPokemonStore(options.databasePath);
     this.settings = new StreamWeaverPersonaSettingsStore(options.databasePath, options.now);
     this.summons = new SqliteStreamWeaverSummonStore(options.databasePath);
-    this.killSwitch = new KillSwitchCoverStore(options.databasePath);
+    // The kill-switch family — the switch list (!switchadd), the cover
+    // state, and the Twitch broadcaster selection — rides one durable
+    // road (MT's change-back ruling, 2026-12-29): the shared async
+    // record store, whose mode STREAMWEAVER_KILL_SWITCH_STORE picks,
+    // Turso mode reading the node's STREAMWEAVER_TURSO_* pair (the
+    // Node 2 env sync maps them from the sealed apollo pair), any
+    // other setup staying in sqlite beside the StreamWeaver database.
+    // A turso mode missing its pair degrades to sqlite with the
+    // failure named in the log — the switch is a safety device and a
+    // config slip must not take the runtime down with it. The cover
+    // and the selection keep their local tables as the synchronous
+    // working copy; the durable store is their home, and the boot
+    // restore below merges it back before the listener subscribes, so
+    // a restart's snapshot restore can no longer roll the selection
+    // back or resurrect a cleared cover (Defect Two).
+    const killSwitchDurableOptions = resolveKillSwitchDurableOptions(options.databasePath, options.simulation === true);
+    this.killSwitchDurable = new KillSwitchDurableStore(killSwitchDurableOptions);
+    const killSwitchDurable = this.killSwitchDurable;
+    this.killSwitch = new KillSwitchCoverStore(options.databasePath, {
+      readCoverState: async (tenantId, channelId) => {
+        const state = await killSwitchDurable.coverState(tenantId, channelId);
+        return state.kind === "covered"
+          ? { kind: "covered", coveredUntil: state.record.coveredUntil, updatedAt: state.record.updatedAt }
+          : state.kind === "cleared"
+            ? { kind: "cleared", clearedAt: state.tombstone.clearedAt }
+            : { kind: "none" };
+      },
+      writeCover: (record) => killSwitchDurable.writeCover(record),
+      writeCleared: (record) => killSwitchDurable.writeCleared(record.tenantId, record.channelId, record.clearedAt),
+    });
     this.killSwitchAnySender = options.killSwitchListener?.testPhaseAnySender ?? KILL_SWITCH_TEST_PHASE_ANY_SENDER;
-    // The switch list (!switchadd) rides the durable-store pattern the
-    // other tenant stores use: STREAMWEAVER_KILL_SWITCH_STORE picks the
-    // mode, Turso mode reads the node's STREAMWEAVER_TURSO_* pair (the
-    // Node 2 env sync maps them from the sealed apollo pair), and any
-    // other setup stays in sqlite beside the StreamWeaver database. A
-    // turso mode missing its pair degrades to sqlite with the failure
-    // named in the log — the switch is a safety device and a config
-    // slip must not take the runtime down with it.
-    const killSwitchStoreMode = options.simulation === true ? "sqlite" : process.env.STREAMWEAVER_KILL_SWITCH_STORE ?? "sqlite";
-    if (killSwitchStoreMode !== "sqlite" && killSwitchStoreMode !== "turso" && killSwitchStoreMode !== "dev-store") throw new Error("STREAMWEAVER_KILL_SWITCH_STORE must be sqlite, turso or dev-store");
-    const killSwitchTursoReady = Boolean(process.env.STREAMWEAVER_TURSO_DATABASE_URL && process.env.STREAMWEAVER_TURSO_AUTH_TOKEN);
-    if (killSwitchStoreMode === "turso" && !killSwitchTursoReady) console.warn("[streamweaver] kill-switch switch list: STREAMWEAVER_KILL_SWITCH_STORE=turso but the STREAMWEAVER_TURSO_* pair is not set; the list stays in sqlite until the pair lands");
     this.killSwitchSwitchList = new KillSwitchSwitchListStore({
       databasePath: options.databasePath,
-      mode: (killSwitchStoreMode === "turso" && killSwitchTursoReady ? "turso" : killSwitchStoreMode === "dev-store" ? "dev-store" : "sqlite") as "sqlite" | "turso" | "dev-store",
-      ...(killSwitchTursoReady ? { url: process.env.STREAMWEAVER_TURSO_DATABASE_URL!, authToken: process.env.STREAMWEAVER_TURSO_AUTH_TOKEN! } : {}),
+      mode: killSwitchDurableOptions.mode ?? "sqlite",
+      ...(killSwitchDurableOptions.url ? { url: killSwitchDurableOptions.url } : {}),
+      ...(killSwitchDurableOptions.authToken ? { authToken: killSwitchDurableOptions.authToken } : {}),
     });
     // The switch's written channel list (MT's twitch_listener pattern:
     // connect, a written list of channels, listen): every desired
@@ -207,6 +228,16 @@ export class StreamWeaverProviderRuntime {
         }
       }
     })();
+    // The cover restore rides the same target list and the same boot
+    // moment: the durable record merges into the local table before
+    // the listener subscribes (the reconcile lane awaits this), so the
+    // state the listener and the page read is already the merged one.
+    const killSwitchCoverStore = this.killSwitch;
+    this.killSwitchCoverReady = (async () => {
+      for (const target of killSwitchTargets.values()) {
+        await killSwitchCoverStore.restoreCover(target.tenantId, target.channelId);
+      }
+    })();
     this.youtubeBans = new SqliteStreamWeaverYouTubeBanStore(options.databasePath);
     this.commandState = new SqliteStreamWeaverCommandState(options.databasePath);
     this.economy = new SqliteStreamWeaverEconomyStore(options.databasePath);
@@ -225,7 +256,13 @@ export class StreamWeaverProviderRuntime {
     } catch (error) {
       console.warn("[streamweaver] permanent MT test seed failed; continuing without it:", error instanceof Error ? error.message : "unknown error");
     }
-    this.runtimeSettings = new StreamWeaverRuntimeSettingsStore(options.databasePath);
+    this.runtimeSettings = new StreamWeaverRuntimeSettingsStore(options.databasePath, {
+      readSelection: async (tenantId) => {
+        const record = await killSwitchDurable.readTwitchSelection(tenantId);
+        return record ? { broadcasterId: record.broadcasterId, updatedAt: record.updatedAt } : undefined;
+      },
+      writeSelection: (record) => killSwitchDurable.writeTwitchSelection(record),
+    });
     this.research=new StreamWeaverResearchConversation(options.databasePath,tenantId=>this.runtimeSettings.research(tenantId),options.nowMs);
     const bicStoreMode=options.simulation===true?"sqlite":process.env.STREAMWEAVER_BIC_STORE??"sqlite";
     if(bicStoreMode!=="sqlite"&&bicStoreMode!=="turso" && bicStoreMode !== "dev-store")throw new Error("STREAMWEAVER_BIC_STORE must be sqlite, turso or dev-store");
@@ -1228,6 +1265,8 @@ export class StreamWeaverProviderRuntime {
   private async applyKillSwitchMessage(message: NormalizedChatMessageV1): Promise<void> {
     try {
       await this.killSwitchSwitchListReady;
+      await this.killSwitchCoverReady;
+      this.runtimeSettings.ensureTwitchSelectionRestore(message.tenantId);
       const channel = message.channelId.trim().toLowerCase();
       const actor = message.actor.username.trim().toLowerCase();
       const text = message.text.trim().toLowerCase();
@@ -1288,6 +1327,7 @@ export class StreamWeaverProviderRuntime {
       try { return await run(); } catch (error) { errors.push({ lane: name, error: error instanceof Error ? error.message : String(error) }); return fallback; }
     };
     await lane("bot-action-replies-ready", async () => { await this.botActionRepliesReady; }, undefined);
+    await lane("kill-switch-cover-restore", async () => { await this.killSwitchCoverReady; }, undefined);
     await lane("kill-switch-listener", async () => { this.killSwitchListener?.start(); }, undefined);
     if (this.options.allowProviderWrites === true && !this.options.simulation)
       await lane("bot-action-replies", () => this.botActionReplies.flush(this.options.client, message => this.options.egress.send(message), message => Boolean(this.options.connections?.some(connection => connection.desired && connection.tenantId === message.tenantId && connection.provider === message.provider && connection.channelId === message.channelId && connection.connectionId === message.connectionId)), limit, (...args) => this.options.client.publishEvent(...args)), undefined);
@@ -1388,6 +1428,7 @@ export class StreamWeaverProviderRuntime {
         this.bicReady.catch(()=>undefined).then(()=>this.bic.close()),
         this.socialReactionReady.catch(()=>undefined).then(()=>this.socialReactions.close()),
         this.killSwitchSwitchListReady.catch(()=>undefined).then(()=>this.killSwitchSwitchList.close()),
+        this.killSwitchCoverReady.catch(()=>undefined).then(()=>this.killSwitchDurable.close()),
       ]);
     })();
     return this.closePromise;
