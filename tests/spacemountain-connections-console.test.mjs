@@ -25,6 +25,7 @@ import {
 // projection of it, so a shell re-render cannot discard it.
 const base = readFileSync(new URL('../apps/spacemountain/src/shell-ui-base.ts', import.meta.url), 'utf8');
 const botApi = readFileSync(new URL('../apps/spmt-service/src/twitch-bot-api.ts', import.meta.url), 'utf8');
+const webServer = readFileSync(new URL('../apps/spacemountain-web/src/server.ts', import.meta.url), 'utf8');
 
 const PROGRAMS = [
   { id: 'streamweaver', label: 'StreamWeaver', roleId: 'bot', presetScopes: ['chat:read', 'chat:edit', 'user:read:chat', 'user:write:chat', 'user:bot'], needsBot: true, broadcasterPresetScopes: ['user:read:chat', 'channel:read:subscriptions'] },
@@ -217,6 +218,13 @@ test('the shell account page hosts the console beside the account-level OAuths',
   // gone; the Linked identities section now points at Connections.
   assert.doesNotMatch(base, /configured separately inside StreamWeaver/);
   assert.match(base, /Bot connections for your apps are managed in Connections, just below\./);
+});
+
+test('the web server serves the console module beside the shell modules it joins', () => {
+  // The browser asset table is explicit: a shell module with no route
+  // 404s, and its importers fail with it. The console's row stands with
+  // the shell-ui rows it belongs to.
+  assert.match(webServer, /\["\/assets\/spacemountain\/connections-console\.js", \{ file: resolve\(REPOSITORY_ROOT, "apps\/spacemountain\/dist\/connections-console\.js"\)/);
 });
 
 test('the bot road honors only the allowlisted returnTo and keeps its default otherwise', () => {
