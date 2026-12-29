@@ -1,0 +1,30 @@
+name: OAuth console A/B probe (temporary)
+on:
+  workflow_dispatch:
+    inputs:
+      checkout_ref:
+        description: Ref to check out and test
+        required: true
+        default: main
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out requested ref
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.checkout_ref }}
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Build
+        run: npm run build
+      - name: Run touched tests
+        run: node --test tests/streamweaver-connections-guidance.test.mjs
