@@ -1,0 +1,64 @@
+name: Provider grant probe (temporary diagnostic)
+
+# Summaries-only probe of the Chat Gateway bot-token grant road: exchanges
+# the sealed chat-gateway worker credential at /v1/auth/service-token on
+# Node 1, then issues the EXACT grant request Chat Gateway's supervisor
+# makes for MT's discovered bot connection (tenant spacemountainlive,
+# twitch, providerUserId 1213513185, capability provider-chat, scopes
+# chat:edit + chat:read, ttl 300) at POST /v1/provider-grants, and posts
+# ONLY the HTTP status, any error code/message, the granted scopes, the
+# grant expiry, and the grant metadata KEYS plus the metadata username
+# (a public Twitch login). The issued access token is never printed,
+# posted, or written anywhere; it is discarded with the runner.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      CRED_CHAT_GATEWAY: ${{ secrets.CHAT_GATEWAY_WORKER_CREDENTIAL }}
+    steps:
+      - name: Exchange and issue the gateway's provider grant from live Node 1
+        run: |
+          set +e
+          ORIGIN="https://apollo-node-1.hostless.app"
+          OUT=/tmp/grant-results.md
+          {
+            echo "## provider grant probe — $(date -u +%FT%TZ)"
+            body=$(jq -n --arg s "chat-gateway" --arg c "$CRED_CHAT_GATEWAY" '{serviceId: $s, credential: $c}')
+            code=$(curl -s -o /tmp/ex.json -w '%{http_code}' -X POST "$ORIGIN/v1/auth/service-token" -H 'content-type: application/json' -d "$body")
+            err=$(jq -r '.error // "none"' /tmp/ex.json 2>/dev/null)
+            echo "exchange status: $code (error: $err)"
+            token=$(jq -r '.accessToken // empty' /tmp/ex.json 2>/dev/null)
+            if [ -n "$token" ]; then
+              gbody=$(jq -n '{schemaVersion: 1, provider: "twitch", providerUserId: "1213513185", capabilityId: "provider-chat", requiredScopes: ["chat:edit", "chat:read"], ttlSeconds: 300}')
+              gcode=$(curl -s -o /tmp/grant.json -w '%{http_code}' -X POST "$ORIGIN/v1/provider-grants" -H "Authorization: Bearer $token" -H 'x-spmt-tenant: spacemountainlive' -H 'content-type: application/json' -d "$gbody")
+              echo "grant status: $gcode"
+              gerr=$(jq -r '.error // "none"' /tmp/grant.json 2>/dev/null)
+              gmsg=$(jq -r '.message // "none"' /tmp/grant.json 2>/dev/null | head -c 300)
+              echo "grant error: $gerr (message: $gmsg)"
+              scopes=$(jq -r '(.grantedScopes // []) | join(",")' /tmp/grant.json 2>/dev/null)
+              echo "granted scopes: ${scopes:-none}"
+              echo "grant expiresAt: $(jq -r '.expiresAt // "none"' /tmp/grant.json 2>/dev/null)"
+              mkeys=$(jq -r '(.credential.metadata // {}) | keys | join(",")' /tmp/grant.json 2>/dev/null)
+              echo "grant metadata keys: ${mkeys:-none}"
+              echo "grant metadata username: $(jq -r '.credential.metadata.username // "none"' /tmp/grant.json 2>/dev/null)"
+              echo "grant credential token present: $(jq -r 'if (.credential.accessToken | type) == "string" and (.credential.accessToken | length) > 0 then "yes" else "no" end' /tmp/grant.json 2>/dev/null)"
+            else
+              echo "grant skipped: no token issued"
+            fi
+          } > "$OUT"
+          cat "$OUT"
+      - name: Post results to the diagnostics inbox
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh issue comment 775 --repo "${{ github.repository }}" --body-file /tmp/grant-results.md || true
