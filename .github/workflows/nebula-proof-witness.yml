@@ -38,7 +38,9 @@ jobs:
             body: JSON.stringify({ broadcasterId: "94371378" }),
           });
           console.log("restore status:", restore.status, (await restore.text()).slice(0, 300));
-          const state = await fetch("https://apollo-node-2.hostless.app/overlay/kill-switch/state", { headers: { cookie } });
-          console.log("kill-switch state status:", state.status, (await state.text()).slice(0, 500));
+          for (const channel of ["mtman1987", "spacemountainlive"]) {
+            const state = await fetch("https://apollo-node-2.hostless.app/overlay/kill-switch/state?channel=" + channel, { headers: { cookie } });
+            console.log("kill-switch state", channel + ":", state.status, (await state.text()).slice(0, 300));
+          }
           EOF
           node /tmp/witness.mjs
