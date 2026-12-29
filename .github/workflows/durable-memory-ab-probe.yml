@@ -1,0 +1,39 @@
+name: Durable-memory A/B probe (temporary)
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Git ref to check out and test"
+        required: true
+        default: "main"
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out requested ref
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Build touched projects
+        run: npx tsc -b apps/spmt-service apps/streamweaver apps/chat-gateway
+      - name: Run touched test files
+        run: |
+          for f in tests/kill-switch.test.mjs tests/spmt-turso-persistence.test.mjs tests/streamweaver-twitch-grants.test.mjs tests/streamweaver-provider-runtime.test.mjs; do
+            echo "===== $f ====="
+            node --test "$f" > /tmp/test-out.txt 2>&1 || true
+            grep -E "^# (tests|pass|fail)" /tmp/test-out.txt || true
+            grep -E "^not ok" /tmp/test-out.txt || true
+          done
