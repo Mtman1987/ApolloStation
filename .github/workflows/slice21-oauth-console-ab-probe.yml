@@ -5,6 +5,7 @@ on:
 
 permissions:
   contents: read
+  issues: write
 
 jobs:
   twitch-bot-oauth:
@@ -23,4 +24,13 @@ jobs:
       - name: Build the touched module chain
         run: npx tsc -b apps/spmt-service apps/spacemountain-web apps/chat-gateway
       - name: Run the touched test file
-        run: node --test tests/twitch-bot-oauth.test.mjs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set +e
+          node --test tests/twitch-bot-oauth.test.mjs > /tmp/test-out.txt 2>&1
+          code=$?
+          { echo "## slice21 A/B probe — ${{ github.ref_name }} — exit $code"; echo '```'; grep -E "^(not ok|ok|# (tests|pass|fail))" /tmp/test-out.txt | head -60; echo '--- failure details ---'; grep -A 25 "^not ok" /tmp/test-out.txt | head -150; echo '```'; } > /tmp/probe-results.md
+          gh issue comment 775 --repo "${{ github.repository }}" --body-file /tmp/probe-results.md || true
+          cat /tmp/probe-results.md
+          exit $code
