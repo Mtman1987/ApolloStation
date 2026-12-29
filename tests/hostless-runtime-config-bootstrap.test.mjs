@@ -82,15 +82,15 @@ test("Hostless bootstrap rejects malformed explicit runtime JSON instead of sile
   }
 });
 
-test("Hostless bootstrap derives Nebula config for every enabled tenant and provider connection", () => {
-  const directory = mkdtempSync(join(tmpdir(), "apollo-runtime-config-multitenant-"));
+test("Hostless bootstrap derives Nebula config for the owner tenant only (owner-central fence)", () => {
+  const directory = mkdtempSync(join(tmpdir(), "apollo-runtime-config-owner-central-"));
   try {
     const nebulaPath = join(directory, "nebula", "runtime.json");
     const connections = [
+      { schemaVersion: 1, tenantId: "spacemountainlive", provider: "twitch", connectionId: "twitch-owner", channelId: "spacemountainlive", desired: true },
+      { schemaVersion: 1, tenantId: "spacemountainlive", provider: "discord", connectionId: "discord-owner", channelId: "guild-owner", desired: true },
       { schemaVersion: 1, tenantId: "tenant-a", provider: "twitch", connectionId: "twitch-a", channelId: "owner_a", desired: true },
-      { schemaVersion: 1, tenantId: "tenant-a", provider: "discord", connectionId: "discord-a", channelId: "guild-a", desired: true },
-      { schemaVersion: 1, tenantId: "tenant-b", provider: "twitch", connectionId: "twitch-b", channelId: "owner_b", desired: true },
-      { schemaVersion: 1, tenantId: "tenant-c", provider: "kick", connectionId: "kick-c", channelId: "owner_c", desired: false },
+      { schemaVersion: 1, tenantId: "tenant-b", provider: "kick", connectionId: "kick-b", channelId: "owner_b", desired: false },
     ];
     const result = spawnSync(process.execPath, [entry.pathname], {
       encoding: "utf8",
@@ -105,11 +105,13 @@ test("Hostless bootstrap derives Nebula config for every enabled tenant and prov
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /APOLLO_NODE_ROLE must be node1, node2, node3 or keeper/);
     const config = JSON.parse(readFileSync(nebulaPath, "utf8"));
-    assert.equal(config.tenants.length, 2);
-    assert.deepEqual(config.tenants.map(t => t.tenantId), ["tenant-a", "tenant-b"]);
+    // Owner-central (MT ruling, 2026-12-29): only the spacemountainlive
+    // tenant's connections become Nebula channels; every other tenant's
+    // connections are fenced out of the derived config entirely.
+    assert.equal(config.tenants.length, 1);
+    assert.deepEqual(config.tenants.map(t => t.tenantId), ["spacemountainlive"]);
     assert.deepEqual(config.tenants[0].channels.map(c => c.provider), ["twitch", "discord"]);
-    assert.equal(config.tenants[0].channels[0].stateChannelId, "owner_a");
-    assert.equal(config.tenants[1].channels[0].stateChannelId, "owner_b");
+    assert.equal(config.tenants[0].channels[0].stateChannelId, "spacemountainlive");
     assert.equal(statSync(nebulaPath).mode & 0o777, 0o600);
   } finally {
     rmSync(directory, { recursive: true, force: true });
