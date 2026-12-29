@@ -283,6 +283,41 @@ test("backoff grows 30m -> 2h -> 8h capped, and a successful pass clears the blo
   }
 });
 
+test("fresh store: the driver alone bootstraps tracking and drains pre-existing rows", async () => {
+  // The step-5 defect (Slice 21, ~04:40 CST): on a fresh store the driver
+  // gated draining on counting a dirty table that only a drain creates —
+  // no table -> no pending -> no drain -> no table, forever. Every other
+  // test in this file calls prepareTursoSyncTracking by hand (makeDb),
+  // which is why they missed it. This test never does: the rows exist
+  // before any tracking, and start() alone must install tracking, mark
+  // them, and drain them.
+  const dir = mkdtempSync(join(tmpdir(), "s21-sync-fresh-"));
+  const databasePath = join(dir, "spmt.sqlite");
+  const db = new DatabaseSync(databasePath);
+  db.exec(`CREATE TABLE users (id TEXT PRIMARY KEY, body TEXT NOT NULL) STRICT;`);
+  db.exec(`CREATE TABLE tenants (id TEXT PRIMARY KEY, owner_user_id TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL) STRICT;`);
+  db.close();
+  insertUser(databasePath, "usr_preexisting");
+  insertTenant(databasePath, "tenant_preexisting");
+  assert.equal(countPendingTursoChanges(databasePath), 0, "no tracking exists yet, so the gate reads zero");
+  const fake = createFakeTurso();
+  const driver = createTursoSyncDriver({ databasePath, fetchImpl: fake.fetchImpl, pollMs: 20, debounceMs: 5, sweepMs: 60_000 });
+  try {
+    driver.start();
+    await waitFor(() => fake.state.inserts === 2);
+    assert.equal(countPendingTursoChanges(databasePath), 0, "both pre-existing rows drained");
+    assert.equal(fake.state.tables.get("spmt_users")?.rows.size, 1);
+    assert.equal(fake.state.tables.get("spmt_tenants")?.rows.size, 1);
+    // And once drained, the fresh store goes idle like any other.
+    const callsAfterDrain = fake.state.calls;
+    await sleep(200);
+    assert.equal(fake.state.calls, callsAfterDrain, "no remote calls once the fresh store is drained and idle");
+  } finally {
+    await driver.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("a clean zero-write pass reads as idle, not as a bare zero", async () => {
   const { dir, databasePath } = makeDb();
   const fake = createFakeTurso();
