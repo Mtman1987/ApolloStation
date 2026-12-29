@@ -177,100 +177,90 @@ try {
   if (mode === "probe") {
     note("Probe mode: no creation or upload attempted.");
   } else {
-    // --- Create (one attempt, only when missing) ---
-    if (!existingSite && mode === "create") {
-      const schema = siteTools["sites_create"];
-      if (schema) {
-        const declared = new Set(Object.keys(schema.properties ?? {}));
-        const candidates = { name: siteName, siteName, title: "MT Man Cave" };
-        const args = {};
-        for (const [k, v] of Object.entries(candidates)) if (declared.has(k)) args[k] = v;
-        const missing = (schema.required ?? []).filter((f) => !(f in args));
-        note(`sites_create argument names (values never printed): [${Object.keys(args).join(", ")}].`);
-        if (missing.length > 0) {
-          note(`sites_create required fields this script cannot fill from its candidate map: [${missing.join(", ")}]. Creation not attempted; the schema above is the missing-fields evidence.`);
-        } else {
-          note("Making the single sites_create attempt for this run.");
-          try {
-            const created = await mcpCall("sites_create", args);
-            note(`sites_create result: ${toolText(created).slice(0, 1200)}`);
-            if (created?.isError) note("sites_create reported isError (see result text above).");
-            const parsedCreated = parseToolJson(created);
-            if (parsedCreated && typeof parsedCreated === "object") existingSite = Array.isArray(parsedCreated) ? parsedCreated[0] : parsedCreated;
-          } catch (error) { note(`sites_create error: ${error.message}`); }
-        }
+    // --- The upload road, as the probe of 2026-12-29 mapped it ---
+    // The account's one existing site ("spmt", in project apollo-node-3)
+    // was placed with gitPlatform "Upload": files go up one by one under
+    // an upload session (sites_upload_file: siteName, projectId,
+    // uploadSessionId, relativePath, content, encoding), a new site is
+    // then created from the session (sites_create_from_upload), and an
+    // existing site takes a new source from a session
+    // (sites_deploy_source). That is the road this section drives — the
+    // git-shaped sites_create is not used.
+    const projectName = process.env.APOLLO_SITE_PROJECT_NAME ?? "apollo-node-3";
+    let projectId = null;
+    try {
+      const projects = rowsOf(await rest("/projects"), ["projects", "data", "items"]) ?? [];
+      const matches = projects.filter((p) => String(p?.name ?? "").toLowerCase().replace(/[^a-z0-9]/g, "") === projectName.replace(/[^a-z0-9]/g, ""));
+      if (matches.length === 1) {
+        projectId = matches[0]?.id ?? matches[0]?._id ?? null;
+        note(`Resolved project ${projectName} (${projectId}).`);
       } else {
-        note("sites_create is not offered to this token; trying the REST road once.");
-        try {
-          const created = await rest("/sites", { method: "POST", body: { name: siteName } });
-          note(`REST POST /sites result: ${JSON.stringify(sanitize(created)).slice(0, 1000)}`);
-          existingSite = created?.site ?? created;
-        } catch (error) { note(`REST POST /sites error: ${error.message}`); }
+        note(`Expected exactly one project named ${projectName}; found ${matches.length}. Refusing to guess — upload not attempted.`);
       }
-    }
+    } catch (error) { note(`Project resolution: ${error.message}`); }
 
-    // --- Upload the built face ---
-    if (!existingSite) {
-      note(`No site named ${siteName} is in hand; upload cannot be attempted this run.`);
+    if (!projectId || !siteTools["sites_upload_file"]) {
+      note(`Upload road unavailable this run (projectId ${projectId ? "resolved" : "unresolved"}, sites_upload_file ${siteTools["sites_upload_file"] ? "offered" : "NOT offered"}). Nothing uploaded.`);
     } else {
+      const { randomUUID } = await import("node:crypto");
+      const uploadSessionId = `man-cave-${randomUUID()}`;
       const files = await siteFiles();
-      note(`Site files from ${siteDir}: ${files.map((f) => `${f.path} (${f.bytes} B)`).join(", ")}.`);
-      const siteId = existingSite?.id ?? existingSite?._id ?? existingSite?.siteId ?? null;
-      const uploadToolName = siteToolNames.find((n) => /deploy/i.test(n)) ?? siteToolNames.find((n) => /(file|upload|asset|content)/i.test(n));
-      if (uploadToolName) {
-        const schema = siteTools[uploadToolName];
-        const declared = new Set(Object.keys(schema.properties ?? {}));
-        const fileRows = files.map((f) => {
-          const row = {};
-          for (const [k, v] of Object.entries({ path: f.path, name: f.path, filePath: f.path, content: f.text, contentBase64: f.base64, data: f.base64, body: f.text })) row[k] = v;
-          return row;
-        });
-        const candidates = {
-          siteId: siteId ?? undefined, siteName, name: siteName, id: siteId ?? undefined,
-          files: fileRows, file: fileRows[0], path: fileRows[0]?.path,
-          content: fileRows[0]?.text, contentBase64: fileRows[0]?.base64,
-          commit, message: `Man Cave face from ApolloStation@${commit.slice(0, 10)}`,
-        };
-        const args = {};
-        for (const [k, v] of Object.entries(candidates)) if (declared.has(k) && v !== undefined) args[k] = v;
-        const missing = (schema.required ?? []).filter((f) => !(f in args));
-        note(`${uploadToolName} argument names (values never printed): [${Object.keys(args).join(", ")}].`);
-        if (missing.length > 0) {
-          note(`${uploadToolName} required fields this script cannot fill: [${missing.join(", ")}]. Upload not attempted; the schema above is the evidence.`);
-        } else if (/file|upload|asset|content/i.test(uploadToolName) && !/deploy/i.test(uploadToolName) && declared.has("path")) {
-          // Per-file road: one call per file.
-          for (const f of files) {
-            const one = {};
-            for (const [k, v] of Object.entries({ siteId: siteId ?? undefined, siteName, name: siteName, id: siteId ?? undefined, path: f.path, filePath: f.path, content: f.text, contentBase64: f.base64, data: f.base64, body: f.text })) {
-              if (declared.has(k) && v !== undefined) one[k] = v;
-            }
-            try {
-              const res = await mcpCall(uploadToolName, one);
-              note(`${uploadToolName} (${f.path}): ${toolText(res).slice(0, 400)}${res?.isError ? " [isError]" : ""}`);
-            } catch (error) { note(`${uploadToolName} (${f.path}) error: ${error.message}`); }
-          }
+      note(`Upload session ${uploadSessionId}: ${files.length} files from ${siteDir}: ${files.map((f) => `${f.path} (${f.bytes} B)`).join(", ")}.`);
+      let uploaded = 0;
+      for (const f of files) {
+        try {
+          const res = await mcpCall("sites_upload_file", {
+            siteName, projectId: String(projectId), uploadSessionId,
+            relativePath: f.path, content: f.base64, encoding: "base64",
+          });
+          const text = toolText(res);
+          note(`sites_upload_file (${f.path}): ${text.slice(0, 300)}${res?.isError ? " [isError]" : ""}`);
+          if (!res?.isError) uploaded += 1;
+          else break;
+        } catch (error) {
+          note(`sites_upload_file (${f.path}) error: ${error.message}`);
+          break;
+        }
+      }
+      if (uploaded !== files.length) {
+        note(`Upload stopped: ${uploaded} of ${files.length} files accepted. The session is not deployed; nothing was created from it.`);
+      } else if (!existingSite && mode === "create") {
+        if (!siteTools["sites_create_from_upload"]) {
+          note("sites_create_from_upload is not offered to this token; the uploaded session cannot become a site this run.");
         } else {
+          note("Making the single sites_create_from_upload attempt for this run.");
           try {
-            const res = await mcpCall(uploadToolName, args);
-            note(`${uploadToolName} result: ${toolText(res).slice(0, 1200)}`);
-            if (res?.isError) note(`${uploadToolName} reported isError (see result text above).`);
-          } catch (error) { note(`${uploadToolName} error: ${error.message}`); }
+            const created = await mcpCall("sites_create_from_upload", { siteName, projectId: String(projectId), uploadSessionId });
+            note(`sites_create_from_upload result: ${toolText(created).slice(0, 1200)}`);
+            if (created?.isError) note("sites_create_from_upload reported isError (see result text above).");
+          } catch (error) { note(`sites_create_from_upload error: ${error.message}`); }
+        }
+      } else if (existingSite) {
+        if (!siteTools["sites_deploy_source"]) {
+          note("sites_deploy_source is not offered to this token; the uploaded session cannot be deployed this run.");
+        } else {
+          note("Deploying the uploaded session to the existing site (one sites_deploy_source attempt).");
+          try {
+            const deployed = await mcpCall("sites_deploy_source", { siteName, uploadSessionId });
+            note(`sites_deploy_source result: ${toolText(deployed).slice(0, 1200)}`);
+            if (deployed?.isError) note("sites_deploy_source reported isError (see result text above).");
+          } catch (error) { note(`sites_deploy_source error: ${error.message}`); }
         }
       } else {
-        note("No site file/deploy/upload tool is offered to this token; the upload road is not discoverable from the schemas above.");
+        note(`Mode is ${mode} and no site named ${siteName} exists; uploaded session left undeployed (create mode is the road that makes a new site).`);
       }
 
       // --- Read-back ---
       if (siteTools["sites_get"]) {
         try {
-          const got = await mcpCall("sites_get", { siteId: siteId ?? undefined, siteName, name: siteName, id: siteId ?? undefined });
+          const got = await mcpCall("sites_get", { siteName });
           note(`sites_get read-back: ${toolText(got).slice(0, 1500)}`);
         } catch (error) { note(`sites_get read-back: ${error.message}`); }
       }
       try {
         const sites = rowsOf(await rest("/sites"), ["sites", "data", "items"]);
         const mine = (sites ?? []).find((s) => String(s?.name ?? "").toLowerCase() === siteName);
-        if (mine) note(`REST /sites read-back for ${siteName}: ${JSON.stringify(sanitize(mine)).slice(0, 1200)}`);
+        if (mine) note(`REST /sites read-back for ${siteName}: ${JSON.stringify(sanitize(mine)).slice(0, 1500)}`);
         else note(`REST /sites read-back: ${siteName} not present in the list.`);
       } catch (error) { note(`REST /sites read-back: ${error.message}`); }
     }
