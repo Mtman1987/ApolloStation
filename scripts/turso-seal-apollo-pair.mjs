@@ -180,8 +180,13 @@ async function main() {
   // 4. Seal the pair under the names the deploy workflow already
   // maps, via the direct API (the workflow installs libsodium-wrappers
   // into scripts/node_modules on the runner; it is never committed).
-  const sodiumModule = await import("libsodium-wrappers");
-  const sodium = sodiumModule.default ?? sodiumModule;
+  // Loaded through its CJS entry on purpose: run 52467688179 proved
+  // the package's published ESM entry imports a sibling libsodium.mjs
+  // that the published dist does not materialize (ERR_MODULE_NOT_FOUND)
+  // — the CJS entry is the package's stable road.
+  const { createRequire } = await import("node:module");
+  const require = createRequire(import.meta.url);
+  const sodium = require("libsodium-wrappers");
   await sodium.ready;
   await sealViaApi("TURSO_DATABASE_URL", url, sodium, publicKey, adminToken);
   await sealViaApi("NODE1_TURSO_AUTH_TOKEN", dbToken, sodium, publicKey, adminToken);
