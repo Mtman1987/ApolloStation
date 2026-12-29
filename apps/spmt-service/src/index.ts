@@ -1681,7 +1681,7 @@ function ensureChatGatewayIdentity(auth: AuthService, credential: string) {
   auth.reconcileServiceIdentity({ serviceId: "chat-gateway", credential, scopes: ["jobs:read", "jobs:work", "providers:grant", "commlink:live:write", "events:write", "runtime:write"], tenantMode: "any" });
 }
 function ensureStreamWeaverIdentity(auth: AuthService, credential: string) {
-  const scopes = ["identity:read", "identity:write", "events:write", "assistants:invoke", "jobs:read", "jobs:write", "jobs:work", "xp:read", "xp:write", "runtime:write", "media:read", "media:write"];
+  const scopes = ["identity:read", "identity:write", "events:write", "assistants:invoke", "jobs:read", "jobs:write", "jobs:work", "xp:read", "xp:write", "runtime:write", "media:read", "media:write", "providers:grant"];
   auth.reconcileServiceIdentity({ serviceId: "streamweaver", credential, scopes, tenantMode: "any" });
 }
 function ensureDshIdentity(auth: AuthService, credential: string, production:boolean) {
