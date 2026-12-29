@@ -1,0 +1,59 @@
+name: Turso seal Apollo pair (Slice 21 foundation)
+
+# Wiring leg (Slice 21 foundation): the new account's database "apollo"
+# already exists — proven from the account itself by the main seat
+# (2026-12-28 23:52 CST): org mtman, hostname
+# apollo-mtman.aws-us-east-1.turso.io, EMPTY (zero tables, zero
+# indexes). Creation is done and is NOT this workflow's job; the script
+# creates nothing. It mints a database token for apollo (the platform
+# spend goes through the TURSO_TOKEN secret MT sealed — the one place
+# that value can be spent), verifies the database is still empty from
+# the database itself, and seals the pair under the names the deploy
+# workflow already maps: TURSO_DATABASE_URL, NODE1_TURSO_AUTH_TOKEN,
+# NODE2_TURSO_AUTH_TOKEN. TURSO_TOKEN itself is never overwritten.
+# Values never appear in logs: the run prints names, hostname, object
+# lists, and secret-list timestamps only, and posts its output to the
+# fleet diagnostics issue (the crew API road cannot download job logs).
+#
+# Sealing dispatches no deploy and no env-sync: the nodes answer
+# against the new database at the first deploy after the rebuilt sync
+# merges and MT has seen its behavior description (standing rule,
+# 2026-12-28 ~21:28 CST).
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: turso-seal-apollo-pair
+  cancel-in-progress: false
+
+jobs:
+  seal:
+    name: Seal the apollo pair under the deploy workflow's names
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Verify apollo exists and is empty, mint its token, seal the pair
+        id: seal
+        env:
+          # The account key MT sealed (spent here, never overwritten).
+          TURSO_PLATFORM_TOKEN: ${{ secrets.TURSO_TOKEN }}
+          # The repo-admin road seals the pair into the existing slots.
+          GH_TOKEN: ${{ secrets.SPMT_GITHUB_ADMIN_TOKEN }}
+        run: |
+          set -o pipefail
+          node scripts/turso-seal-apollo-pair.mjs 2>&1 | tee seal-output.log
+      - name: Post the sealing output to the diagnostics issue
+        if: ${{ always() }}
+        env:
+          GH_TOKEN: ${{ secrets.SPMT_GITHUB_ADMIN_TOKEN }}
+        run: |
+          { echo "Turso seal-apollo-pair run ${{ github.run_id }} — script step outcome: ${{ steps.seal.outcome }}. Script output (names/counts only, by the script's design):"; echo '```'; tail -60 seal-output.log; echo '```'; } > comment.md
+          gh issue comment 775 --repo Mtman1987/ApolloStation --body-file comment.md
