@@ -272,6 +272,17 @@ export class SubActionExecutor {
         result = await YouTubeHandlers.handleYouTubeSendMessage(subAction, context);
       }
 
+      // Pokemon Handlers (registry ids 8001-8003; the pack-open and
+      // collection handlers already existed behind legacy string
+      // types, so the numeric registry ids route to the same code)
+      else if (subAction.type === SubActionType.POKEMON_PACK_OPEN) {
+        result = await this.handlePokemonPackOpen(subAction, context);
+      } else if (subAction.type === SubActionType.POKEMON_COLLECTION_SHOW) {
+        result = await this.handlePokemonCollectionView(subAction, context);
+      } else if (subAction.type === SubActionType.POKEMON_CARDS_LIST) {
+        result = await this.handlePokemonCardsList(subAction, context);
+      }
+
       // Legacy handlers for backward compatibility
       else {
         const legacyType = subAction.type as unknown as string;
@@ -876,6 +887,54 @@ export class SubActionExecutor {
       };
     } catch (error) {
       console.error('[Pokemon] Collection view error:', error);
+      return { success: false };
+    }
+  }
+
+  /**
+   * List Pokemon Cards (registry id 8003): one page of the
+   * triggering user's real collection, read through the same
+   * host road as the collection view. The registry advertises no
+   * fields, so page/pageSize are optional extras (defaults page 1,
+   * 10 per page, page size capped at 50); a page past the end
+   * returns an empty list with the true totals rather than
+   * failing. No username, or no collection road bound, fails
+   * plainly and invents no cards.
+   */
+  private async handlePokemonCardsList(subAction: SubAction, context: ExecutionContext): Promise<{ success: boolean; variables?: Record<string, any> }> {
+    const username = context.user || context.userName || '';
+    if (!username) {
+      console.error('[Pokemon] Cards list failed: no username in context');
+      return { success: false };
+    }
+
+    try {
+      const collection = await getPokemonCollectionForUser(username, context.tenantId);
+      if (!collection) {
+        return { success: false };
+      }
+
+      const pageSizeRaw = Number((subAction as any).pageSize ?? 10);
+      const pageSize = Number.isFinite(pageSizeRaw)
+        ? Math.min(50, Math.max(1, Math.floor(pageSizeRaw)))
+        : 10;
+      const pageRaw = Number((subAction as any).page ?? 1);
+      const page = Number.isFinite(pageRaw) ? Math.max(1, Math.floor(pageRaw)) : 1;
+
+      const cards = collection.cards.slice((page - 1) * pageSize, page * pageSize);
+      return {
+        success: true,
+        variables: {
+          pokemonCards: cards,
+          pokemonCardNames: cards.map((card) => card.name).join(', '),
+          pokemonCardCount: collection.cards.length,
+          pokemonPackCount: collection.packs,
+          pokemonPage: page,
+          pokemonPageCount: Math.max(1, Math.ceil(collection.cards.length / pageSize)),
+        },
+      };
+    } catch (error) {
+      console.error('[Pokemon] Cards list error:', error);
       return { success: false };
     }
   }

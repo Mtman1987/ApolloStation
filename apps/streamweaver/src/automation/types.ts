@@ -246,6 +246,11 @@ export enum SubActionType {
   
   // OBS Media
   OBS_SET_MEDIA_SOURCE = 322,
+
+  // Pokemon (ids already advertised in SubActionRegistry)
+  POKEMON_PACK_OPEN = 8001,
+  POKEMON_COLLECTION_SHOW = 8002,
+  POKEMON_CARDS_LIST = 8003,
   
   // Custom code execution
   EXECUTE_CODE = 99999,
