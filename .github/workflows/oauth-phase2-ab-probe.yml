@@ -26,6 +26,6 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Build spmt-service (scoped)
-        run: npx tsc -b apps/spmt-service apps/spacemountain-web apps/chat-gateway apps/mountainview apps/stellar-core
+        run: npx tsc -b apps/spmt-service apps/spacemountain-web apps/chat-gateway apps/mountainview apps/stellar-core apps/companion
       - name: Run touched tests
         run: node --test ${{ inputs.tests }}
