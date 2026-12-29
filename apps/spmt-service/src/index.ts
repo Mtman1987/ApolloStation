@@ -144,6 +144,7 @@ export function createSpmtService(options: SpmtServiceOptions) {
       discordStreamHubCatalogRegistration(appUrl("discord-stream-hub")),
       hearMeOutCatalogRegistration(appUrl("hearmeout")),
       stellarCoreCatalogRegistration(appUrl("stellar-core")),
+      chatGatewayCatalogRegistration(appUrl("chat-gateway")),
       restreamControlCatalogRegistration(appUrl("restream-control")),
     ]) control.registerApp(app);
   }
@@ -1728,6 +1729,28 @@ function restreamControlCatalogRegistration(launchUrl: string): AppCatalogRegist
     version: "0.1.0-green",
     launchUrl,
     allowedScopes: ["providers:grant"],
+    surfaces: ["standalone"],
+    status: "active",
+  });
+}
+// Chat Gateway is a house service in the same shape as the keeper: its
+// module package exports a catalog registration, but this service does not
+// depend on that package, so the registration is declared here with the
+// same field values (Slice 21 grant fix, 2026-12-29). Without a catalog
+// record, control.getApp("chat-gateway") throws on every provider-grant
+// request and the handler's generic catch returns 403 "forbidden" — the
+// refusal that parked the gateway's bot connection in its terminal
+// reauthorization-required state. Registering the app also lets
+// ensureFirstPartyInstalls install it for tenants (FIRST_PARTY_APP_IDS
+// already names it; installs skip apps missing from the catalog).
+function chatGatewayCatalogRegistration(launchUrl: string): AppCatalogRegistrationV1 {
+  return assertAppCatalogRegistrationV1({
+    appId: "chat-gateway",
+    name: "Chat Gateway",
+    description: "Provider-neutral Twitch, Discord, and Kick chat connections, normalization, replay protection, and scoped delivery.",
+    version: "0.1.0-green",
+    launchUrl,
+    allowedScopes: ["providers:grant", "commlink:live:write", "events:write", "runtime:write"],
     surfaces: ["standalone"],
     status: "active",
   });
