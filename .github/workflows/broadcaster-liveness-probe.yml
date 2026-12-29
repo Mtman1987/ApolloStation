@@ -4,7 +4,7 @@ name: Broadcaster token liveness probe (temporary diagnostic)
 # (tenant spacemountainlive, twitch, providerUserId 94371378): exchanges
 # the sealed chat-gateway worker credential at /v1/auth/service-token on
 # Node 1, issues ONE provider grant against the broadcaster credential
-# (capability "streams", which requires no scopes, so the check turns on
+# (capability "streams:read", which requires no scopes, so the check turns on
 # the credential itself, not on any scope question), then validates the
 # granted access token at Twitch's own /oauth2/validate endpoint and
 # posts ONLY: grant HTTP status/error, validate HTTP status, login,
@@ -37,7 +37,7 @@ jobs:
             echo "exchange status: $code"
             token=$(jq -r '.accessToken // empty' /tmp/ex.json 2>/dev/null)
             if [ -n "$token" ]; then
-              gbody=$(jq -n '{schemaVersion: 1, provider: "twitch", providerUserId: "94371378", capabilityId: "streams", requiredScopes: [], ttlSeconds: 300}')
+              gbody=$(jq -n '{schemaVersion: 1, provider: "twitch", providerUserId: "94371378", capabilityId: "streams:read", requiredScopes: [], ttlSeconds: 300}')
               gcode=$(curl -s -o /tmp/grant.json -w '%{http_code}' -X POST "$ORIGIN/v1/provider-grants" -H "Authorization: Bearer $token" -H 'x-spmt-tenant: spacemountainlive' -H 'content-type: application/json' -d "$gbody")
               echo "grant status: $gcode"
               echo "grant error: $(jq -r '.error // "none"' /tmp/grant.json 2>/dev/null)"
