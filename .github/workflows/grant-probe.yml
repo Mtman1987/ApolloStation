@@ -10,6 +10,18 @@ name: Provider grant probe (temporary diagnostic)
 # grant expiry, and the grant metadata KEYS plus the metadata username
 # (a public Twitch login). The issued access token is never printed,
 # posted, or written anywhere; it is discarded with the runner.
+#
+# State-separation extension (Slice 21 grant fix, step 1): the grant
+# endpoint's 403 "forbidden" is its generic catch, shared by two gates —
+# auth.authorize(scope providers:grant, tenant spacemountainlive) and
+# control.getApp("chat-gateway"). This probe separates them with reads
+# only: GET /v1/session echoes the token's own principal (the service
+# identity's stored scopes, tenantMode, tenantIds — no secret material),
+# and POST /v1/provider-grants/keeper-login runs the SAME gate stack
+# (authorize -> service check -> getApp -> install check) but ends in a
+# distinct app_not_authorized for any caller that is not the
+# restream-control identity, so its outcome names which gate stops the
+# stack. No gate path on either endpoint writes state for this caller.
 
 on:
   workflow_dispatch:
@@ -38,6 +50,15 @@ jobs:
             echo "exchange status: $code (error: $err)"
             token=$(jq -r '.accessToken // empty' /tmp/ex.json 2>/dev/null)
             if [ -n "$token" ]; then
+              scode=$(curl -s -o /tmp/session.json -w '%{http_code}' "$ORIGIN/v1/session" -H "Authorization: Bearer $token")
+              echo "session status: $scode"
+              echo "session principal: $(jq -c '.result // .' /tmp/session.json 2>/dev/null | head -c 800)"
+              kbody=$(jq -n '{providerUserId: "1213513185"}')
+              kcode=$(curl -s -o /tmp/keeper.json -w '%{http_code}' -X POST "$ORIGIN/v1/provider-grants/keeper-login" -H "Authorization: Bearer $token" -H 'x-spmt-tenant: spacemountainlive' -H 'content-type: application/json' -d "$kbody")
+              echo "keeper-login status: $kcode"
+              kerr=$(jq -r '.error // "none"' /tmp/keeper.json 2>/dev/null)
+              kmsg=$(jq -r '.message // "none"' /tmp/keeper.json 2>/dev/null | head -c 300)
+              echo "keeper-login error: $kerr (message: $kmsg)"
               gbody=$(jq -n '{schemaVersion: 1, provider: "twitch", providerUserId: "1213513185", capabilityId: "provider-chat", requiredScopes: ["chat:edit", "chat:read"], ttlSeconds: 300}')
               gcode=$(curl -s -o /tmp/grant.json -w '%{http_code}' -X POST "$ORIGIN/v1/provider-grants" -H "Authorization: Bearer $token" -H 'x-spmt-tenant: spacemountainlive' -H 'content-type: application/json' -d "$gbody")
               echo "grant status: $gcode"
