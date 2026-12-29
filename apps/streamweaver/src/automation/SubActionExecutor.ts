@@ -315,6 +315,32 @@ export class SubActionExecutor {
         result = await OBSHandlers.handleOBSStartStreaming(subAction, context);
       } else if (subAction.type === SubActionType.OBS_STOP_STREAMING) {
         result = await OBSHandlers.handleOBSStopStreaming(subAction, context);
+      } else if (subAction.type === SubActionType.OBS_GET_SCENE_LIST) {
+        result = await OBSHandlers.handleOBSGetSceneList(subAction, context);
+      } else if (subAction.type === SubActionType.OBS_PAUSE_RECORDING) {
+        result = await OBSHandlers.handleOBSPauseRecording(subAction, context);
+      } else if (subAction.type === SubActionType.OBS_RESUME_RECORDING) {
+        result = await OBSHandlers.handleOBSResumeRecording(subAction, context);
+      } else if (subAction.type === SubActionType.OBS_START_VIRTUAL_CAMERA) {
+        result = await OBSHandlers.handleOBSStartVirtualCamera(subAction, context);
+      } else if (subAction.type === SubActionType.OBS_STOP_VIRTUAL_CAMERA) {
+        result = await OBSHandlers.handleOBSStopVirtualCamera(subAction, context);
+      } else if (subAction.type === SubActionType.OBS_MEDIA_PLAY) {
+        result = await OBSHandlers.handleOBSMediaPlay(subAction, context);
+      } else if (subAction.type === SubActionType.OBS_MEDIA_PAUSE) {
+        result = await OBSHandlers.handleOBSMediaPause(subAction, context);
+      } else if (subAction.type === SubActionType.OBS_MEDIA_RESTART) {
+        result = await OBSHandlers.handleOBSMediaRestart(subAction, context);
+      } else if (subAction.type === SubActionType.OBS_MEDIA_STOP) {
+        result = await OBSHandlers.handleOBSMediaStop(subAction, context);
+      } else if (subAction.type === SubActionType.OBS_SET_FILTER_STATE) {
+        result = await OBSHandlers.handleOBSSetFilterState(subAction, context);
+      } else if (subAction.type === SubActionType.OBS_REFRESH_BROWSER_SOURCE) {
+        result = await OBSHandlers.handleOBSRefreshBrowserSource(subAction, context);
+      } else if (subAction.type === SubActionType.OBS_SET_FREETYPE_TEXT) {
+        result = await OBSHandlers.handleOBSSetFreeTypeText(subAction, context);
+      } else if (subAction.type === SubActionType.OBS_SAVE_SCREENSHOT) {
+        result = await OBSHandlers.handleOBSSaveScreenshot(subAction, context);
       }
       
       // Discord Handlers

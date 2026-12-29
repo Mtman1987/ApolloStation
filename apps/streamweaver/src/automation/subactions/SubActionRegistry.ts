@@ -639,6 +639,164 @@ export class SubActionRegistry {
       handler: 'handleOBSStopStreaming'
     });
 
+    this.register({
+      id: 3002,
+      name: 'Get Scene List',
+      category: 'OBS/Scenes',
+      description: 'List all scenes into a variable',
+      fields: [
+        { name: 'connectionId', type: 'select', label: 'OBS Connection', required: false },
+        { name: 'variableName', type: 'variable', label: 'Save To Variable', default: 'sceneList' }
+      ],
+      handler: 'handleOBSGetSceneList'
+    });
+
+    this.register({
+      id: 3012,
+      name: 'Pause Recording',
+      category: 'OBS/Recording',
+      description: 'Pause the current recording',
+      fields: [
+        { name: 'connectionId', type: 'select', label: 'OBS Connection', required: false }
+      ],
+      handler: 'handleOBSPauseRecording'
+    });
+
+    this.register({
+      id: 3013,
+      name: 'Resume Recording',
+      category: 'OBS/Recording',
+      description: 'Resume a paused recording',
+      fields: [
+        { name: 'connectionId', type: 'select', label: 'OBS Connection', required: false }
+      ],
+      handler: 'handleOBSResumeRecording'
+    });
+
+    this.register({
+      id: 3022,
+      name: 'Start Virtual Camera',
+      category: 'OBS/Streaming',
+      description: 'Start the OBS virtual camera',
+      fields: [
+        { name: 'connectionId', type: 'select', label: 'OBS Connection', required: false }
+      ],
+      handler: 'handleOBSStartVirtualCamera'
+    });
+
+    this.register({
+      id: 3023,
+      name: 'Stop Virtual Camera',
+      category: 'OBS/Streaming',
+      description: 'Stop the OBS virtual camera',
+      fields: [
+        { name: 'connectionId', type: 'select', label: 'OBS Connection', required: false }
+      ],
+      handler: 'handleOBSStopVirtualCamera'
+    });
+
+    this.register({
+      id: 3030,
+      name: 'Media Play',
+      category: 'OBS/Sources',
+      description: 'Play a media source',
+      fields: [
+        { name: 'sourceName', type: 'text', label: 'Source Name', required: true },
+        { name: 'connectionId', type: 'select', label: 'OBS Connection', required: false }
+      ],
+      handler: 'handleOBSMediaPlay'
+    });
+
+    this.register({
+      id: 3031,
+      name: 'Media Pause',
+      category: 'OBS/Sources',
+      description: 'Pause a media source',
+      fields: [
+        { name: 'sourceName', type: 'text', label: 'Source Name', required: true },
+        { name: 'connectionId', type: 'select', label: 'OBS Connection', required: false }
+      ],
+      handler: 'handleOBSMediaPause'
+    });
+
+    this.register({
+      id: 3032,
+      name: 'Media Restart',
+      category: 'OBS/Sources',
+      description: 'Restart a media source',
+      fields: [
+        { name: 'sourceName', type: 'text', label: 'Source Name', required: true },
+        { name: 'connectionId', type: 'select', label: 'OBS Connection', required: false }
+      ],
+      handler: 'handleOBSMediaRestart'
+    });
+
+    this.register({
+      id: 3033,
+      name: 'Media Stop',
+      category: 'OBS/Sources',
+      description: 'Stop a media source',
+      fields: [
+        { name: 'sourceName', type: 'text', label: 'Source Name', required: true },
+        { name: 'connectionId', type: 'select', label: 'OBS Connection', required: false }
+      ],
+      handler: 'handleOBSMediaStop'
+    });
+
+    this.register({
+      id: 3040,
+      name: 'Set Filter State',
+      category: 'OBS/Sources',
+      description: 'Enable or disable a source filter',
+      fields: [
+        { name: 'sourceName', type: 'text', label: 'Source Name', required: true },
+        { name: 'filterName', type: 'text', label: 'Filter Name', required: true },
+        { name: 'enabled', type: 'boolean', label: 'Enabled', default: true },
+        { name: 'connectionId', type: 'select', label: 'OBS Connection', required: false }
+      ],
+      handler: 'handleOBSSetFilterState'
+    });
+
+    this.register({
+      id: 3041,
+      name: 'Refresh Browser Source',
+      category: 'OBS/Sources',
+      description: 'Refresh a browser source, bypassing cache',
+      fields: [
+        { name: 'sourceName', type: 'text', label: 'Source Name', required: true },
+        { name: 'connectionId', type: 'select', label: 'OBS Connection', required: false }
+      ],
+      handler: 'handleOBSRefreshBrowserSource'
+    });
+
+    this.register({
+      id: 3042,
+      name: 'Set FreeType Text',
+      category: 'OBS/Sources',
+      description: 'Update FreeType text source',
+      fields: [
+        { name: 'sourceName', type: 'text', label: 'Source Name', required: true },
+        { name: 'text', type: 'text', label: 'Text', required: true },
+        { name: 'connectionId', type: 'select', label: 'OBS Connection', required: false }
+      ],
+      handler: 'handleOBSSetFreeTypeText'
+    });
+
+    this.register({
+      id: 3043,
+      name: 'Save Source Screenshot',
+      category: 'OBS/Sources',
+      description: 'Save a screenshot of a source to a file',
+      fields: [
+        { name: 'sourceName', type: 'text', label: 'Source Name', required: true },
+        { name: 'filePath', type: 'text', label: 'File Path', required: true },
+        { name: 'width', type: 'number', label: 'Width', required: false, min: 1 },
+        { name: 'height', type: 'number', label: 'Height', required: false, min: 1 },
+        { name: 'connectionId', type: 'select', label: 'OBS Connection', required: false }
+      ],
+      handler: 'handleOBSSaveScreenshot'
+    });
+
     // File Operations
     this.register({
       id: 3,
