@@ -2,13 +2,13 @@ import {renderEcosystemDocs} from "./ecosystem-docs.js";
 import { renderAvatarStudioPage } from "@spmt/streamweaver/dist/avatar-studio.js";
 import { renderStreamWeaverWidget } from "@spmt/streamweaver/dist/overlay-widgets.js";
 import { renderNebulaTagOverlayHtml, NEBULA_TAG_OVERLAY_CSS, NEBULA_TAG_OVERLAY_CLIENT_JS, renderNebulaGameWidget, renderNebulaArcadeStage, NEBULA_IMPORTED_WIDGET_IDS, NEBULA_WIDGET_STAGE_JS, nebulaThreeJs } from "@spmt/nebula-arcade";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { isIP } from "node:net";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { renderSpaceMountainPage, SANDBOX_BEACON_HTML, SANDBOX_CSS, SANDBOX_POLISH_CSS } from "./page.js";
+import { renderSpaceMountainPage, SANDBOX_BEACON_HTML, SANDBOX_CSS, SANDBOX_POLISH_CSS, stampedModuleAssetPath } from "./page.js";
 import { SPLASH_GATE_CSS } from "./splash-gate.js";
 import { DEVELOPER_DOCS_CSS, DEVELOPER_MANIFEST_EXAMPLE, renderDeveloperDocsPage } from "./developer-docs.js";
 import { BOUNDED_APP_PATHS, renderBoundedAppPage } from "./bounded-app-pages.js";
@@ -100,6 +100,51 @@ const ASSETS = new Map<string, { file: string; type: string }>([
   ] as const),
 ]);
 
+// Deploy-fresh module URLs. The pages above are served no-store, but the
+// JavaScript modules they load are cacheable — and on the live road they come
+// back with a multi-hour cache lifetime this process never set, with no ETag
+// to revalidate against. A browser that loaded the shell before a deploy
+// therefore keeps executing the previous deploy's modules for hours while
+// every server-side read-back shows the new code (the PR #1163 snapshot
+// anchor failure: served bundles were post-fix, the owner's browser ran the
+// cached pre-fix shell-ui.js, and the click behaved as the old code). The
+// stamp below is a hash of the exact module bytes this process serves, so
+// every deploy produces module URLs no cache has seen; the HTML that points
+// at them is no-store, so the fresh URLs are picked up on the next load.
+const MODULE_ASSET_PATHS = [...ASSETS.entries()]
+  .filter(([, asset]) => asset.type.startsWith("text/javascript"))
+  .map(([path]) => path)
+  .sort();
+let moduleAssetStampPromise: Promise<string> | undefined;
+function moduleAssetStamp(): Promise<string> {
+  moduleAssetStampPromise ??= (async () => {
+    const hash = createHash("sha256");
+    for (const path of MODULE_ASSET_PATHS) {
+      hash.update(path);
+      try {
+        hash.update(await readFile(ASSETS.get(path)!.file));
+      } catch {
+        hash.update("unavailable");
+      }
+    }
+    return hash.digest("hex").slice(0, 16);
+  })();
+  return moduleAssetStampPromise;
+}
+// Accepts both the canonical asset path and its stamped form
+// (/assets/<group>/<stamp>/<file>); the stamp segment is ignored for lookup
+// so a URL minted by a neighbouring process during a deploy flip still
+// resolves to the bytes this process serves.
+function moduleAssetForPath(pathname: string): { file: string; type: string } | undefined {
+  const direct = ASSETS.get(pathname);
+  if (direct) return direct;
+  const parts = pathname.split("/");
+  if (parts.length === 5 && parts[1] === "assets" && /^[a-f0-9]{8,32}$/.test(parts[3] ?? "")) {
+    return ASSETS.get(`/assets/${parts[2]}/${parts[4]}`);
+  }
+  return undefined;
+}
+
 export interface SpaceMountainWebHostOptions {
   spmtOrigin: string;
   port?: number;
@@ -185,11 +230,11 @@ export function createSpaceMountainWebHost(options: SpaceMountainWebHostOptions)
       if (request.method === "GET" && url.pathname === "/simulation-rooms") {
 
         
-        return html(response, 200, `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="color-scheme" content="dark"><title>Simulation Rooms</title><style>html,body{margin:0;height:100%;background:#080d18;color:#eff4ff;font:14px system-ui}#simulation-rooms-root{box-sizing:border-box;height:100%;overflow:auto;padding:12px}</style><script type="importmap" nonce="${nonce}">{"imports":{"@spmt/contracts":"/assets/contracts/index.js","@spmt/sdk":"/assets/sdk/index.js","@spmt/spacemountain/simulation-rooms":"/assets/spacemountain/simulation-rooms-ui.js","@spmt/ui/community-calendar":"/assets/ui/community-calendar.js"}}</script><script type="module" src="/assets/web/simulation-rooms-client.js" nonce="${nonce}"></script></head><body><main id="simulation-rooms-root">Opening Simulation Rooms…</main></body></html>`);
+        return html(response, 200, `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="color-scheme" content="dark"><title>Simulation Rooms</title><style>html,body{margin:0;height:100%;background:#080d18;color:#eff4ff;font:14px system-ui}#simulation-rooms-root{box-sizing:border-box;height:100%;overflow:auto;padding:12px}</style><script type="importmap" nonce="${nonce}">{"imports":{"@spmt/contracts":"${stampedModuleAssetPath("/assets/contracts/index.js", await moduleAssetStamp())}","@spmt/sdk":"${stampedModuleAssetPath("/assets/sdk/index.js", await moduleAssetStamp())}","@spmt/spacemountain/simulation-rooms":"${stampedModuleAssetPath("/assets/spacemountain/simulation-rooms-ui.js", await moduleAssetStamp())}","@spmt/ui/community-calendar":"${stampedModuleAssetPath("/assets/ui/community-calendar.js", await moduleAssetStamp())}"}}</script><script type="module" src="${stampedModuleAssetPath("/assets/web/simulation-rooms-client.js", await moduleAssetStamp())}" nonce="${nonce}"></script></head><body><main id="simulation-rooms-root">Opening Simulation Rooms…</main></body></html>`);
       }
       if (request.method === "GET" && BOUNDED_APP_PATHS.has(url.pathname)) {
         const surface = url.searchParams.get("surface") === "shell" ? "shell" : "standalone";
-        const page = renderBoundedAppPage(url.pathname, buildSha, nonce, surface);
+        const page = renderBoundedAppPage(url.pathname, buildSha, nonce, surface, await moduleAssetStamp());
         if (!page) return textResponse(response, 404, "Not found", "text/plain; charset=utf-8", "no-store");
 
         
@@ -203,7 +248,7 @@ export function createSpaceMountainWebHost(options: SpaceMountainWebHostOptions)
       if (request.method === "GET" && url.pathname === "/workspace/overlay") {
 
         
-        return html(response, 200, `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Personal overlay</title><style>html,body{margin:0;width:100%;height:100%;background:transparent;color-scheme:only light}iframe{width:100%;height:100%;border:0;pointer-events:none;background:transparent;color-scheme:only light}iframe[hidden]{display:none}</style></head><body><iframe data-overlay-frame title="Personal overlay" hidden></iframe><script type="module" nonce="${nonce}" src="/assets/web/personal-overlay-client.js"></script></body></html>`);
+        return html(response, 200, `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Personal overlay</title><style>html,body{margin:0;width:100%;height:100%;background:transparent;color-scheme:only light}iframe{width:100%;height:100%;border:0;pointer-events:none;background:transparent;color-scheme:only light}iframe[hidden]{display:none}</style></head><body><iframe data-overlay-frame title="Personal overlay" hidden></iframe><script type="module" nonce="${nonce}" src="${stampedModuleAssetPath("/assets/web/personal-overlay-client.js", await moduleAssetStamp())}"></script></body></html>`);
       }
       if (request.method === "GET" && url.pathname === "/apps/commlink") {
         await requireVerifiedCommlinkSession(request, spmtOrigin, fetchImpl);
@@ -214,7 +259,7 @@ export function createSpaceMountainWebHost(options: SpaceMountainWebHostOptions)
 
           
         }
-        return html(response, 200, renderSpaceMountainPage(nonce, buildSha, Boolean(options.candidateManifest)));
+        return html(response, 200, renderSpaceMountainPage(nonce, buildSha, Boolean(options.candidateManifest), await moduleAssetStamp()));
       }
       if (request.method === "GET" && ["/assets/web/sandbox.css", "/assets/web/spmt-auth.css"].includes(url.pathname)) return textResponse(response, 200, SANDBOX_CSS + SANDBOX_POLISH_CSS + SPLASH_GATE_CSS, "text/css; charset=utf-8", "public, max-age=300");
       if (request.method === "GET" && url.pathname === "/assets/web/developer-docs.css") return textResponse(response, 200, DEVELOPER_DOCS_CSS, "text/css; charset=utf-8", "public, max-age=300");
@@ -222,7 +267,8 @@ export function createSpaceMountainWebHost(options: SpaceMountainWebHostOptions)
       if (request.method === "GET" && url.pathname === "/docs/developers") return html(response, 200, renderDeveloperDocsPage(buildSha));
       if (request.method === "GET" && url.pathname === "/docs/examples/app-manifest.json") return json(response, 200, DEVELOPER_MANIFEST_EXAMPLE);
       if (request.method === "GET" && url.pathname === "/sandbox/beacon") return html(response, 200, SANDBOX_BEACON_HTML);
-      if (request.method === "GET" && ASSETS.has(url.pathname)) return serveAsset(response, ASSETS.get(url.pathname)!);
+      const asset = request.method === "GET" ? moduleAssetForPath(url.pathname) : undefined;
+      if (asset) return serveAsset(response, asset);
       if (request.method === "POST" && url.pathname === "/sandbox/diagnostics/client") {
         requireSameOrigin(request);
         const now = Date.now();
