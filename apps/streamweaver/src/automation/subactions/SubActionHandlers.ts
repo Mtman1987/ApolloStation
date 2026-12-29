@@ -379,6 +379,54 @@ export class VariableHandlers {
     };
   }
 
+  static async handleCreateArray(subAction: SubAction, context: ExecutionContext): Promise<SubActionHandlerResult> {
+    // CREATE_ARRAY (7030) was registry-advertised with no handler or
+    // executor route, so it fell into the legacy default and reported
+    // success while creating nothing. It now builds the array from
+    // the comma-separated values field (variables substituted first)
+    // and stores it under the named variable for later sub-actions.
+    const arrayName = replaceVariables(String(subAction.arrayName || subAction.variableName || ''), context).trim();
+    if (!arrayName) {
+      return { success: false, error: 'Create Array: no array variable name given, so nothing was created.' };
+    }
+    const rawValues = Array.isArray(subAction.values)
+      ? subAction.values.map((value: any) => replaceVariables(String(value), context))
+      : replaceVariables(String(subAction.values ?? subAction.value ?? ''), context).split(',');
+    const items = rawValues.map((value: string) => value.trim()).filter((value: string) => value !== '');
+    if (items.length === 0) {
+      return { success: false, error: `Create Array: no values given for ${arrayName}, so nothing was created.` };
+    }
+    return {
+      success: true,
+      variables: { [arrayName]: items, [`${arrayName}Count`]: items.length },
+    };
+  }
+
+  static async handleGetRandomArrayItem(subAction: SubAction, context: ExecutionContext): Promise<SubActionHandlerResult> {
+    // GET_RANDOM_ARRAY_ITEM (7031), companion to CREATE_ARRAY: picks
+    // one item from the named array variable. A missing or empty
+    // array fails plainly instead of inventing an item.
+    const arrayName = replaceVariables(String(subAction.arrayName || ''), context).trim();
+    if (!arrayName) {
+      return { success: false, error: 'Get Random Array Item: no array variable name given, so nothing was picked.' };
+    }
+    const stored = context.variables?.[arrayName] ?? context.args?.[arrayName];
+    const items = Array.isArray(stored)
+      ? stored
+      : typeof stored === 'string'
+        ? stored.split(',').map((value: string) => value.trim()).filter((value: string) => value !== '')
+        : [];
+    if (items.length === 0) {
+      return { success: false, error: `Get Random Array Item: array ${arrayName} is missing or empty, so nothing was picked.` };
+    }
+    const index = Math.floor(Math.random() * items.length);
+    const outputVariable = String(subAction.outputVariable || subAction.variableName || 'randomItem');
+    return {
+      success: true,
+      variables: { [outputVariable]: items[index], randomItemIndex: index },
+    };
+  }
+
   static getGlobalVariables(tenantId?: string): Map<string, any> {
     return this.globalVariablesByTenant.get(this.tenantKey(tenantId)) || new Map();
   }
