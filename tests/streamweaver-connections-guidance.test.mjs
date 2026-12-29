@@ -16,7 +16,12 @@ test('Connections guides broadcaster and personal bot separately without prescri
     field: () => '', button: () => '', esc: String, encodeURIComponent,
   });
   assert.match(html, /Twitch account that owns your channel/);
-  assert.match(html, /Authorize broadcaster permissions with that same broadcaster account/);
+  // MT's 2026-12-29 ruling: there is no broadcaster permissions step.
+  // The one link authorization carries the full scope set up front, the
+  // page says so, and no permissions button exists anywhere in the flow.
+  assert.match(html, /no second permissions step later/);
+  assert.doesNotMatch(html, /Authorize broadcaster permissions/);
+  assert.doesNotMatch(html, /Broadcaster permissions/);
   assert.match(html, /authorize that separate bot account on Twitch’s own page/);
   assert.match(html, /account you authorize on Twitch is the bot that gets connected/);
   assert.match(html, /no bot username to type here/);

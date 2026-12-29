@@ -67,12 +67,29 @@ test('pinned bot deployment roles validate identities and uniqueness',()=>{
  assert.throws(()=>parseTwitchBotRoles('[{"roleId":"the-count","tenantId":"a","ownerUserId":"o","providerUserId":"999","login":"wrong"}]'),/The Count/);assert.deepEqual(parseTwitchBotRoles(undefined),[]);
 });
 
-test('broadcaster consent provides command grants without replacing its chat bot',async()=>fixture(async f=>{
- const {STREAMWEAVER_TWITCH_COMMAND_SCOPES}=await import('../apps/streamweaver/dist/index.js');
+test('the broadcaster link is the one authorization: it carries the full scope set and provides command grants without replacing its chat bot',async()=>fixture(async f=>{
  assert.equal(result(await f.callback(await f.begin())).get('botConnected'),'1');
- const p=await f.begin('owner',{role:'broadcaster',login:''});for(const scope of ['channel:manage:redemptions','channel:manage:ads','channel:read:ads','bits:read','channel:read:subscriptions','moderator:read:followers'])assert.ok(p.target.searchParams.get('scope').split(' ').includes(scope),scope);
- f.setIdentity({user_id:'100',login:'broadcaster',scopes:[...new Set(Object.values(STREAMWEAVER_TWITCH_COMMAND_SCOPES).flat())]});assert.equal(result(await f.callback(p)).get('botConnected'),'1');
- const stored=f.service.providerCredentials.get('a','twitch','100');assert.ok(stored.allowedCapabilities.includes('rewards:manage'));assert.ok(!stored.allowedCapabilities.includes('provider-chat'));
+ // The eliminated permissions step refuses by name on its old road.
+ const refused=await f.begin('owner',{role:'broadcaster',login:''});assert.equal(refused.response.status,400);assert.match((await refused.response.json()).message,/no separate permissions step/);
+ // The single link authorization asks for everything up front. The
+ // start is driven through the browser host like every other flow in
+ // this fixture; served on a non-canonical host it first re-anchors
+ // to the canonical start (the production hop), which the test then
+ // follows on the service origin.
+ let start=await fetch(f.browser+'/v1/identity/providers/twitch/start?tenantId=a&returnTo=streamweaver',{headers:{cookie:f.sessions.owner},redirect:'manual'});
+ assert.equal(start.status,302);
+ if(new URL(start.headers.get('location')).origin!=='https://id.twitch.tv'){const anchor=new URL(start.headers.get('location'));start=await fetch(f.base+anchor.pathname+anchor.search,{headers:{cookie:f.sessions.owner},redirect:'manual'});assert.equal(start.status,302);}
+ const target=new URL(start.headers.get('location'));assert.equal(target.origin,'https://id.twitch.tv');
+ const asked=target.searchParams.get('scope').split(' ');for(const scope of ['user:read:email','channel:manage:redemptions','channel:manage:ads','channel:read:ads','bits:read','channel:read:subscriptions','moderator:read:followers','moderator:manage:banned_users'])assert.ok(asked.includes(scope),scope);
+ assert.ok(!asked.includes('moderation:ban'),'the invented scope that killed the old permissions step must never be asked for');
+ const linkCookie=start.headers.get('set-cookie').split(';')[0];
+ const linked=await fetch(f.browser+'/v1/onboarding/twitch/callback?code=verified-code&state='+encodeURIComponent(target.searchParams.get('state')),{headers:{cookie:f.sessions.owner+'; '+linkCookie},redirect:'manual'});
+ assert.equal(linked.status,302);assert.equal(new URL(linked.headers.get('location')).pathname,'/apps/streamweaver');assert.equal(result(linked).get('providerLinked'),'twitch');
+ const stored=f.service.providerCredentials.get('a','twitch','100');assert.equal(stored.metadata.roleId,'broadcaster');assert.ok(stored.allowedCapabilities.includes('rewards:manage'));assert.ok(!stored.allowedCapabilities.includes('provider-chat'));assert.ok(stored.scopes.includes('moderator:manage:banned_users'));assert.ok(!stored.scopes.includes('moderation:ban'));
+ // The grant road validates the stored credential against Twitch's
+ // validate endpoint; the fixture's mock must now answer as the
+ // broadcaster with the granted set, as Twitch itself would.
+ const {STREAMWEAVER_TWITCH_BROADCASTER_SCOPES}=await import('../apps/streamweaver/dist/index.js');f.setIdentity({user_id:'100',login:'broadcaster',scopes:['user:read:email',...STREAMWEAVER_TWITCH_BROADCASTER_SCOPES]});
  const {SpmtClient}=await import('../packages/sdk/dist/index.js');const token=f.service.auth.issueServiceAccess('chat-gateway',f.gatewayCredential).accessToken,client=new SpmtClient({baseUrl:f.base,appId:'chat-gateway',getAccessToken:()=>token});
  const grant=await client.issueProviderGrant('a','twitch','100','rewards:manage',['channel:manage:redemptions'],300);assert.equal(grant.credential.accessToken,'bot-access-for-tests-only');assert.doesNotMatch(JSON.stringify(grant),/bot-refresh/);
  const fleet=await fetch(f.browser+ROOT+'?tenantId=a',{headers:{cookie:f.sessions.owner}}).then(r=>r.json());assert.equal(fleet.connections[0].botId,'200');assert.equal(fleet.broadcasters[0].providerUserId,'100');

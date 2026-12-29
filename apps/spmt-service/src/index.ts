@@ -49,7 +49,7 @@ import { PlatformApiAdapter } from "@spmt/api-adapter";
 import { HealthRegistry } from "@spmt/runtime";
 import { assertAppCatalogRegistrationV1, assertBillingManifestV1, assertNormalizedChatMessageV1, BILLING_PLAN_IDS, type AppCatalogRegistrationV1, type BillingManifestV1, type BillingPlanIdV1, type ChatProviderV1, type NormalizedChatMessageV1, type ExecutionTargetV1 } from "@spmt/contracts";
 import { STELLAR_CHAT_CAPABILITY_ID, StellarCommunityAssistantRuntime, StellarDataPrivacyService } from "@spmt/stellar-core";
-import { streamweaverCatalogRegistration } from "@spmt/streamweaver";
+import { streamweaverCatalogRegistration, STREAMWEAVER_TWITCH_BROADCASTER_SCOPES, STREAMWEAVER_TWITCH_COMMAND_SCOPES } from "@spmt/streamweaver";
 import { nebulaArcadeCatalogRegistration } from "@spmt/nebula-arcade";
 import { discordStreamHubCatalogRegistration } from "@spmt/discord-stream-hub";
 import { hearMeOutCatalogRegistration } from "@spmt/hearmeout";
@@ -517,7 +517,15 @@ export function createSpmtService(options: SpmtServiceOptions) {
         authorizationUrl.searchParams.set("client_id", client.clientId);
         authorizationUrl.searchParams.set("redirect_uri", redirectUri);
         authorizationUrl.searchParams.set("response_type", "code");
-        authorizationUrl.searchParams.set("scope", provider === "twitch" ? "user:read:email" : "identify");
+        // MT's ruling, 2026-12-29 00:54 CST (the donor's shape: one
+        // authorize per account carrying its full set up front): the
+        // Twitch link IS the broadcaster's one authorization, so it
+        // asks for the full command scope set now — there is no later
+        // permissions step. The link callback below stores the
+        // broadcaster credential the command grants draw on. Every
+        // name in the set is verified against the scopes Twitch
+        // issues (SLICE-21 audit, 2026-12-29).
+        authorizationUrl.searchParams.set("scope", provider === "twitch" ? ["user:read:email", ...STREAMWEAVER_TWITCH_BROADCASTER_SCOPES].join(" ") : "identify");
         authorizationUrl.searchParams.set("state", state);
         // Donor parity (Mtman1987/streamweaver @911595db, src/app/api/auth/twitch/route.ts):
         // every donor Twitch authorize URL carries force_verify=true, so Twitch
@@ -609,6 +617,27 @@ export function createSpmtService(options: SpmtServiceOptions) {
             if (principal.actorType !== "user" || principal.actorId !== pendingLink.userId) throw new Error("Sign in with the account that started this link request.");
             const identity = await exchangeProviderIdentity(pendingLink.provider, code, `${publicBaseUrl}/v1/onboarding/twitch/callback`, client, fetchImpl);
             authority.linkProvider(principal.actorId, pendingLink.provider, identity.id);
+            // MT's ruling, 2026-12-29 00:54 CST: this link is the
+            // broadcaster's ONE authorization and its start asked for
+            // the full scope set up front, so the tokens it returns
+            // are the broadcaster credential the command grants draw
+            // on — stored here in the exact shape the retired
+            // permissions step used to store, so nothing downstream
+            // can tell the difference. A credential another owner
+            // already manages for this Twitch account in this tenant
+            // is never overwritten (the link itself still succeeds);
+            // a token lifetime outside the accepted window skips the
+            // store rather than failing a link that already proved
+            // the identity — re-linking retries the store.
+            if (pendingLink.provider === "twitch" && providerCredentials && identity.authorization?.refreshToken) {
+              const seconds = identity.authorization.expiresIn;
+              if (typeof seconds === "number" && Number.isFinite(seconds) && seconds >= 30 && seconds <= 86400) {
+                const prior = providerCredentials.get(pendingLink.tenantId, "twitch", identity.id);
+                if (!prior || !prior.metadata.botOwner || prior.metadata.botOwner === principal.actorId) {
+                  providerCredentials.put({ schemaVersion: 1, tenantId: pendingLink.tenantId, provider: "twitch", providerUserId: identity.id, accessToken: identity.authorization.accessToken, refreshToken: identity.authorization.refreshToken, refreshMode: "oauth", metadata: { ...(identity.username ? { username: identity.username } : {}), clientId: client.clientId, botOwner: principal.actorId, roleId: "broadcaster" }, scopes: identity.authorization.scopes.length ? identity.authorization.scopes : ["user:read:email", ...STREAMWEAVER_TWITCH_BROADCASTER_SCOPES], expiresAt: new Date(Date.now() + seconds * 1000).toISOString(), allowedAppIds: ["streamweaver", "chat-gateway"], allowedCapabilities: Object.keys(STREAMWEAVER_TWITCH_COMMAND_SCOPES), ...(prior ? { expectedRevision: prior.revision } : {}) });
+                }
+              }
+            }
             authority.audit({ tenantId: pendingLink.tenantId, actorType: "user", actorId: principal.actorId, action: "identity.providers.link", target: `provider:${pendingLink.provider}:${identity.id}`, outcome: "accepted" });
             const target = pendingLink.returnTo === "streamweaver" ? new URL("/apps/streamweaver", publicBaseUrl) : new URL("/", publicBaseUrl);
             if (pendingLink.returnTo !== "streamweaver") target.searchParams.set("view", "account");
@@ -1561,16 +1590,22 @@ function accountProviderOAuthClient(options: SpmtServiceOptions, provider: "twit
 }
 async function exchangeProviderIdentity(provider: "twitch" | "discord", code: string, redirectUri: string, client: { clientId: string; clientSecret: string }, fetchImpl: typeof fetch) {
   const tokenUrl = provider === "twitch" ? "https://id.twitch.tv/oauth2/token" : "https://discord.com/api/oauth2/token";
-  const tokenResponse = await fetchImpl(tokenUrl, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ client_id: client.clientId, client_secret: client.clientSecret, code, grant_type: "authorization_code", redirect_uri: redirectUri }) });
-  const token = await tokenResponse.json().catch(() => ({})) as { access_token?: unknown };
+  const tokenResponse = await fetchImpl(tokenUrl, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ client_id: client.clientId, client_secret: client.clientSecret, code, grant_type: "authorization_code", redirect_uri: redirectUri }), redirect: "error" });
+  const token = await tokenResponse.json().catch(() => ({})) as { access_token?: unknown; refresh_token?: unknown; scope?: unknown; expires_in?: unknown };
   if (!tokenResponse.ok || typeof token.access_token !== "string") throw new Error(`${provider} could not verify this account. Try again.`);
   const identityResponse = provider === "twitch"
-    ? await fetchImpl("https://api.twitch.tv/helix/users", { headers: { "Client-Id": client.clientId, Authorization: `Bearer ${token.access_token}` } })
-    : await fetchImpl("https://discord.com/api/v10/users/@me", { headers: { Authorization: `Bearer ${token.access_token}` } });
+    ? await fetchImpl("https://api.twitch.tv/helix/users", { headers: { "Client-Id": client.clientId, Authorization: `Bearer ${token.access_token}` }, redirect: "error" })
+    : await fetchImpl("https://discord.com/api/v10/users/@me", { headers: { Authorization: `Bearer ${token.access_token}` }, redirect: "error" });
   const identityPayload = await identityResponse.json().catch(() => ({})) as Record<string, unknown>;
   const identity = provider === "twitch" && Array.isArray(identityPayload.data) ? identityPayload.data[0] as Record<string, unknown> | undefined : identityPayload;
   if (!identityResponse.ok || !identity || typeof identity.id !== "string") throw new Error(`${provider} identity verification failed. Try again.`);
-  return { id: identity.id, username: typeof identity.login === "string" ? identity.login : typeof identity.username === "string" ? identity.username : undefined };
+  // The authorization the user just granted, carried alongside the
+  // identity: the provider-link callback stores the Twitch grant as
+  // the broadcaster credential (MT's ruling, 2026-12-29 00:54 CST —
+  // the link is the one authorization). Identity-only callers (the
+  // recovery road) ignore these fields, exactly as before.
+  const grantedScopes = Array.isArray(token.scope) ? token.scope.filter((s): s is string => typeof s === "string") : typeof token.scope === "string" ? token.scope.split(" ").filter(Boolean) : [];
+  return { id: identity.id, username: typeof identity.login === "string" ? identity.login : typeof identity.username === "string" ? identity.username : undefined, authorization: { accessToken: token.access_token, ...(typeof token.refresh_token === "string" ? { refreshToken: token.refresh_token } : {}), scopes: grantedScopes, ...(typeof token.expires_in === "number" ? { expiresIn: token.expires_in } : {}) } };
 }
 function isIdentity(value: unknown): value is { id: string; username?: string } { return Boolean(value && typeof value === "object" && !Array.isArray(value) && typeof (value as { id?: unknown }).id === "string"); }
 function json(response: ServerResponse, status: number, body: unknown, headers: Record<string, string | string[]> = {}) { const encoded = JSON.stringify(body); response.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "content-length": Buffer.byteLength(encoded), ...headers }); response.end(encoded); }

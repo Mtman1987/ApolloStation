@@ -1,4 +1,4 @@
-import {STREAMWEAVER_TWITCH_COMMAND_SCOPES} from "@spmt/streamweaver";
+import {STREAMWEAVER_TWITCH_COMMAND_SCOPES,STREAMWEAVER_TWITCH_BROADCASTER_SCOPES} from "@spmt/streamweaver";
 import {DatabaseSync} from 'node:sqlite';
 import {createHash,randomBytes} from 'node:crypto';
 import type {IncomingMessage,ServerResponse} from 'node:http';
@@ -9,7 +9,7 @@ import {storePinnedProviderAuthorization,theCountTwitchPolicy,type SqliteProvide
 
 const ROOT='/v1/identity/twitch-bots',SCOPES=['chat:read','chat:edit'];
 const SHARED_CALLBACK='/v1/onboarding/twitch/callback';
-const BROADCASTER_SCOPES=[...new Set(Object.values(STREAMWEAVER_TWITCH_COMMAND_SCOPES).flat())];
+const BROADCASTER_SCOPES:string[]=[...STREAMWEAVER_TWITCH_BROADCASTER_SCOPES];
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
 export interface TwitchBotRole {roleId:string;tenantId:string;ownerUserId:string;providerUserId:string;login:string;}
 export function parseTwitchBotRoles(raw:string|undefined):TwitchBotRole[]{
@@ -96,6 +96,17 @@ export class TwitchBotApi {
    if(!this.options.enabled||!this.options.client||!this.options.credentials)return json(res,503,{message:'Twitch bot OAuth is not configured in this environment'});
    if(req.method!=='GET')return json(res,405,{message:'Use GET'});
    if(url.pathname===ROOT+'/start'){
+    // MT's ruling, 2026-12-29 00:54 CST: there is no broadcaster
+    // permissions step. The broadcaster's one authorization is the
+    // Twitch account link itself, which carries the full scope set up
+    // front and stores the broadcaster credential on its callback
+    // (see the provider-link start/callback in index.ts). This road
+    // authorizes bot accounts only; a broadcaster-role start is a
+    // leftover of the eliminated step and is refused by name. The
+    // callback below still completes broadcaster pendings created
+    // before this change (they live ten minutes), so no in-flight
+    // authorization is stranded by the removal.
+    if(url.searchParams.get('role')==='broadcaster')throw Error('Broadcaster authorization happens when you link the broadcaster — there is no separate permissions step. Link or re-link the broadcaster from the Account page.');
     const broadcaster=url.searchParams.get('broadcasterId')??'',role=url.searchParams.get('role')??'bot',pin=this.pin(role,tenant,p.actorId),hint=(url.searchParams.get('login')??'').trim().replace(/^@/,'').toLowerCase();
     if(hint&&!/^\w{1,25}$/.test(hint))throw Error('The bot login hint is not a valid Twitch login');
     // Like the broadcaster provider link, the bot flow sends the user to
