@@ -40,6 +40,8 @@ export * from "./persona-settings.js";
 export * from "./mt-permanent-seed.js";
 export * from "./sister-personas.js";
 export * from "./provider-runtime.js";
+export * from "./kill-switch.js";
+export * from "./kill-switch-listener.js";
 export * from "./bot-relay.js";
 export * from "./bot-action-runtime.js";
 export * from "./web-controls.js";

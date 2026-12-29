@@ -24,6 +24,7 @@ import { SpmtStreamWeaverTwitchGrantSource } from "./twitch-grants.js";
 import { StreamWeaverTwitchCommandAdapter } from "./twitch-command-adapter.js";
 import type { NormalizedChatMessageV1, OutboundChatMessageV1 } from "@spmt/contracts";
 import { KillSwitchCoverStore, evaluateKillSwitchTrigger, KILL_SWITCH_COVER_MS } from "./kill-switch.js";
+import { KillSwitchAnonymousListener, type KillSwitchChannelTargetV1, type KillSwitchSocketFactory } from "./kill-switch-listener.js";
 import { SqliteStreamWeaverYouTubeBanStore } from "./youtube-ban-store.js";
 import type { SpmtClient } from "@spmt/sdk";
 import {
@@ -84,6 +85,18 @@ export interface StreamWeaverProviderRuntimeOptionsV1 {
    * no REST road and no provider grant can carry it). Wired by the
    * Chat Gateway composition only in provider egress mode. */
   discordPresence?: (input: { tenantId: string; connectionId: string; status: string; activityName?: string; activityType?: number }) => Promise<void>;
+  /** Opt-in for the kill switch's ghost listener (kill-switch-listener.ts):
+   * present only in the live composition, so simulations and tests never
+   * open a real chat connection. The listener is anonymous and read-only
+   * by design — no OAuth, no credential — and hears only the switch's
+   * channels: every desired Twitch connection's channel for its tenant,
+   * each tenant's own namesake channel, plus any channels named here. */
+  killSwitchListener?: {
+    channels?: KillSwitchChannelTargetV1[];
+    socketFactory?: KillSwitchSocketFactory;
+    url?: string;
+    reconnectDelayMs?: number;
+  };
 }
 
 /** Owns StreamWeaver's app-private chat state while Chat Gateway owns sockets. */
@@ -91,6 +104,7 @@ export class StreamWeaverProviderRuntime {
   readonly consumers: StreamWeaverProviderConsumerV1[];
   readonly messageObservers: Array<{ id: string; observe(message: NormalizedChatMessageV1): void }>;
   private readonly killSwitch: KillSwitchCoverStore;
+  private readonly killSwitchListener?: KillSwitchAnonymousListener;
   private readonly youtubeBans: SqliteStreamWeaverYouTubeBanStore;
   private readonly settings: StreamWeaverPersonaSettingsStore;
   private readonly summons: SqliteStreamWeaverSummonStore;
@@ -176,8 +190,33 @@ export class StreamWeaverProviderRuntime {
     this.messageObservers = [
       { id: "streamweaver.relay-identities", observe: (message) => { this.relayStore.observe(message); } },
       { id: "streamweaver.auto-translation", observe: (message) => { this.translationRuntime.observe(message); } },
-      { id: "streamweaver.kill-switch", observe: (message) => { try { const trigger = evaluateKillSwitchTrigger(message); if (trigger === "cover") { const now = new Date(); this.killSwitch.setCover(message.tenantId, message.channelId, new Date(now.getTime() + KILL_SWITCH_COVER_MS).toISOString(), now.toISOString()); } else if (trigger === "uncover") { this.killSwitch.clearCover(message.tenantId, message.channelId); } } catch (error) { console.warn("[streamweaver] kill-switch observer failed; continuing:", error instanceof Error ? error.message : "unknown error"); } } },
     ];
+    // The kill switch is NOT an observer on the gateway fan-out anymore.
+    // Its hear side is the ghost listener (kill-switch-listener.ts):
+    // anonymous, read-only, no OAuth — the switch hears the broadcaster
+    // on its own road and no longer inherits the bot connection's
+    // failures (MT's design, restated 2026-12-29 03:25 CST). The bot is
+    // a different thing and does not cross this one (MT, 03:27 CST).
+    if (options.killSwitchListener && options.simulation !== true) {
+      const targets = new Map<string, KillSwitchChannelTargetV1>();
+      const addTarget = (tenantId: string, channelRaw: string) => {
+        const channelId = channelRaw.replace(/^#/, "").trim().toLowerCase();
+        if (tenantId && /^[a-z0-9_]{1,64}$/.test(channelId)) targets.set(channelId, { tenantId, channelId });
+      };
+      for (const connection of options.connections ?? []) {
+        if (connection.provider !== "twitch" || !connection.desired) continue;
+        addTarget(connection.tenantId, connection.channelId);
+        addTarget(connection.tenantId, connection.tenantId);
+      }
+      for (const channel of options.killSwitchListener.channels ?? []) addTarget(channel.tenantId, channel.channelId);
+      this.killSwitchListener = new KillSwitchAnonymousListener({
+        targets: [...targets.values()],
+        onMessage: (message) => this.applyKillSwitchMessage(message),
+        ...(options.killSwitchListener.socketFactory ? { socketFactory: options.killSwitchListener.socketFactory } : {}),
+        ...(options.killSwitchListener.url ? { url: options.killSwitchListener.url } : {}),
+        ...(options.killSwitchListener.reconnectDelayMs !== undefined ? { reconnectDelayMs: options.killSwitchListener.reconnectDelayMs } : {}),
+      });
+    }
     const botActionRepliesMode=options.simulation===true?"sqlite":process.env.STREAMWEAVER_BOT_ACTION_REPLIES_STORE??"sqlite";
     if(botActionRepliesMode!=="sqlite"&&botActionRepliesMode!=="turso" && botActionRepliesMode !== "dev-store")throw new Error("STREAMWEAVER_BOT_ACTION_REPLIES_STORE must be sqlite, turso or dev-store");
     if(botActionRepliesMode==="turso"&&(!process.env.STREAMWEAVER_TURSO_DATABASE_URL||!process.env.STREAMWEAVER_TURSO_AUTH_TOKEN))throw new Error("STREAMWEAVER_BOT_ACTION_REPLIES_STORE=turso requires STREAMWEAVER_TURSO_DATABASE_URL and STREAMWEAVER_TURSO_AUTH_TOKEN");
@@ -1059,6 +1098,17 @@ export class StreamWeaverProviderRuntime {
   }
   consumerIds() { return this.consumers.map((consumer) => consumer.id); }
   setBotShare(tenantId: string, enabled: boolean) { this.relayStore.setBotShare(tenantId, enabled); }
+  /** The kill switch's one write path, fed only by the ghost listener:
+   * the trigger is the broadcaster alone in their own chat, and the
+   * cover lands in the same store the switch's page polls. Degrade-
+   * don't-die: a store failure is logged, never thrown into the feed. */
+  private applyKillSwitchMessage(message: NormalizedChatMessageV1): void {
+    try {
+      const trigger = evaluateKillSwitchTrigger(message);
+      if (trigger === "cover") { const now = new Date(); this.killSwitch.setCover(message.tenantId, message.channelId, new Date(now.getTime() + KILL_SWITCH_COVER_MS).toISOString(), now.toISOString()); }
+      else if (trigger === "uncover") { this.killSwitch.clearCover(message.tenantId, message.channelId); }
+    } catch (error) { console.warn("[streamweaver] kill-switch listener failed; continuing:", error instanceof Error ? error.message : "unknown error"); }
+  }
   async reconcile(limit = 100) {
     // Batch reconciliation: every lane runs even when an earlier lane fails,
     // and all errors return together for one batch fix instead of stopping
@@ -1068,6 +1118,7 @@ export class StreamWeaverProviderRuntime {
       try { return await run(); } catch (error) { errors.push({ lane: name, error: error instanceof Error ? error.message : String(error) }); return fallback; }
     };
     await lane("bot-action-replies-ready", async () => { await this.botActionRepliesReady; }, undefined);
+    await lane("kill-switch-listener", async () => { this.killSwitchListener?.start(); }, undefined);
     if (this.options.allowProviderWrites === true && !this.options.simulation)
       await lane("bot-action-replies", () => this.botActionReplies.flush(this.options.client, message => this.options.egress.send(message), message => Boolean(this.options.connections?.some(connection => connection.desired && connection.tenantId === message.tenantId && connection.provider === message.provider && connection.channelId === message.channelId && connection.connectionId === message.connectionId)), limit, (...args) => this.options.client.publishEvent(...args)), undefined);
     await lane("provider-events", () => this.reconcileProviderEvents(), undefined);
@@ -1156,6 +1207,7 @@ export class StreamWeaverProviderRuntime {
   close():Promise<void> {
     if(this.closePromise)return this.closePromise;
     this.closePromise=(async()=>{
+      this.killSwitchListener?.stop();
       this.stellaLoungeHost?.close();
       await this.botActionReplies.close();
       this.shoutoutStore.close();this.killSwitch.close();this.youtubeBans.close();this.eventsub?.close();await this.community.close();this.pokemon.close();
