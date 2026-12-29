@@ -44,7 +44,7 @@ const APPFRAME_PRESENTATION_CSS = `
 .spmt-header-clocks{flex:0 0 auto!important;margin-left:0!important}
 .spmt-header-actions{min-width:0!important;flex:1 1 auto!important;overflow-x:auto!important;overflow-y:hidden!important;justify-content:flex-start!important;scrollbar-width:none!important}.spmt-header-actions::-webkit-scrollbar{display:none!important}
 .spmt-embedded-app-shell{box-sizing:border-box!important;border:1px solid var(--theme-border,var(--border))!important;border-radius:var(--spmt-radius-6xl)!important;background:transparent!important;box-shadow:none!important;overflow:hidden!important}
-.spmt-embedded-app-shell iframe[data-shell-app-frame]{display:block!important;width:100%!important;height:100%!important;border:0!important;border-radius:inherit!important;background:transparent!important;color-scheme:normal!important}
+.spmt-embedded-app-shell iframe[data-shell-app-frame]{display:block!important;width:100%!important;height:100%!important;border:0!important;border-radius:inherit!important;background:transparent!important;color-scheme:dark!important}
 .spmt-space-root .spmt-space-main{padding:0!important;overflow:hidden!important}
 .spmt-space-root[data-spmt-view="home"] .spmt-hero{width:100%!important;height:100%!important;box-sizing:border-box!important}
 .spmt-space-root[data-spmt-view="home"] .spmt-hero-logo-large{width:min(100%,760px)!important;height:min(58cqh,520px)!important;max-width:none!important;max-height:none!important}
@@ -339,7 +339,7 @@ export class SpaceMountainShellUi {
       shell.style.boxShadow = "none";
     }
     frame.style.background = "transparent";
-    frame.style.setProperty("color-scheme", "normal");
+    frame.style.setProperty("color-scheme", "dark");
     frame.setAttribute("allowtransparency", "true");
   }
 
