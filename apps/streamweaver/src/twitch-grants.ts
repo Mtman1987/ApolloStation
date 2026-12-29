@@ -4,6 +4,13 @@ import type { StreamWeaverTwitchGrantSourceV1, StreamWeaverTwitchGrantResultV1 }
 /** OAuth scopes belong to the shared grant authority. This map never supplies refresh tokens. */
 export const STREAMWEAVER_TWITCH_COMMAND_SCOPES:Readonly<Record<string,readonly string[]>>=Object.freeze({
   "events:read":[],"events:rewards":["channel:manage:redemptions"],"events:follow":["moderator:read:followers"],"events:subscriptions":["channel:read:subscriptions"],"events:cheer":["bits:read"],"rewards:manage":["channel:manage:redemptions"],"chatters:read":["moderator:read:chatters"],"clips:read":[],"rewards:read":["channel:read:redemptions"],
+  // The kill switch's listener (MT's settled design, 2026-12-29):
+  // an EventSub channel.chat.message subscription is created with a
+  // user token carrying user:read:chat and nothing else — the listener
+  // is receive-only by design and holds no write scope. Registering
+  // the capability here also puts user:read:chat into the broadcaster's
+  // single authorization below, per MT's one-authorize ruling.
+  "chat:listen":["user:read:chat"],
   "clips:write":["clips:edit"],"followers:read":["moderator:read:followers"],"streams:read":[],
   "channel:manage":["channel:manage:broadcast"],"ads:manage":["channel:manage:ads","channel:read:ads"],"shoutouts:manage":["moderator:manage:shoutouts"],"users:read":[],"moderation:manage":["moderator:manage:banned_users"],"chat-messages:manage":["moderator:manage:chat_messages"],"chat-settings:manage":["moderator:manage:chat_settings"],"raids:manage":["channel:manage:raids"],"polls:manage":["channel:manage:polls"],
 });
