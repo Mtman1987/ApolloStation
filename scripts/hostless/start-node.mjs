@@ -179,7 +179,7 @@ if (nebulaConfigRequested) {
     }
   })();
   const sharedBotToken = process.env.TWITCH_BOT_TOKEN?.trim();
-  const sharedBotChannel = (process.env.SPACEMOUNTAIN_TWITCH_CHANNEL || "mtman1987").trim().toLowerCase().replace(/^#/, "");
+  const sharedBotChannel = (process.env.SPACEMOUNTAIN_TWITCH_CHANNEL || "spacemountainlive").trim().toLowerCase().replace(/^#/, "");
   const sharedBotUsername = (process.env.TWITCH_BOT_USERNAME || "spacemountainlive").trim().toLowerCase();
   sharedBotChannelForServer = sharedBotChannel;
   const existingChannel = nebulaConnections.find(connection => connection?.provider === "twitch" && String(connection.channelId || "").replace(/^#/, "").toLowerCase() === sharedBotChannel);
