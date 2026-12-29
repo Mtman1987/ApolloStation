@@ -36,16 +36,14 @@ const killSwitchListenerChannels = [
   { tenantId: "spacemountainlive", channelId: "mtman1987" },
 ];
 
-/** Nebula Arcade deployment proof — DISABLED (MT ruling, 2026-12-29):
- * Nebula is owner-central on the spacemountainlive account, but the proof
- * in sendNebulaDeploymentProofOnce() still targets the first
- * desired+connected #mtman1987 connection across all tenants and speaks
- * as that tenant's bot. Until MT answers the one open question —
- * re-point the proof into #spacemountainlive as spacemountainlive, or
- * strike it outright — no automated proof post may fire. The send code
- * stays in place below; if he chooses re-pointing, flip this flag only
- * after the targeting is fenced to the owner seat. */
-const NEBULA_DEPLOYMENT_PROOF_ENABLED = false;
+/** Nebula Arcade deployment proof (MT decision, 2026-12-29): Nebula is
+ * owner-central on the spacemountainlive account, and MT chose re-point
+ * over strike — the proof posts into #spacemountainlive, as
+ * spacemountainlive. sendNebulaDeploymentProofOnce() is fenced to the
+ * one shared owner connection (apollo-shared-spacemountain-bot) in the
+ * #spacemountainlive channel and has no any-tenant fallback; if that
+ * fence is ever widened, this flag goes back off first. */
+const NEBULA_DEPLOYMENT_PROOF_ENABLED = true;
 
 export interface ChatGatewayWorkerEnvironmentV1 {
   runtimeMode: "production" | "sandbox";
@@ -76,7 +74,7 @@ export function validateChatGatewayWorkerEnvironment(environment: NodeJS.Process
   // Bootstrap the one shared SpaceMountain Twitch bot identity when
   // SPMT has not provisioned its connection record.
   const sharedTwitchToken = environment.TWITCH_BOT_TOKEN?.trim();
-  const sharedBotChannel = (environment.SPACEMOUNTAIN_TWITCH_CHANNEL || "mtman1987").trim().toLowerCase().replace(/^#/, "");
+  const sharedBotChannel = (environment.SPACEMOUNTAIN_TWITCH_CHANNEL || "spacemountainlive").trim().toLowerCase().replace(/^#/, "");
   const hasSharedBot = connections.some((connection) => connection.provider === "twitch" && connection.desired && connection.channelId.replace(/^#/, "").toLowerCase() === sharedBotChannel);
   if (sharedTwitchToken && !hasSharedBot && /^[a-z0-9_]{1,25}$/.test(sharedBotChannel)) {
     connections.push({ schemaVersion: 1, tenantId: environment.NEBULA_ARCADE_TENANT_ID || "spacemountainlive", provider: "twitch", connectionId: "apollo-shared-spacemountain-bot", channelId: sharedBotChannel, providerAccountId: environment.TWITCH_BOT_USERNAME || "spacemountainlive", desired: true });
@@ -573,7 +571,9 @@ export class SupervisedChatGatewayService {
     if(!NEBULA_DEPLOYMENT_PROOF_ENABLED||this.nebulaDeploymentProofSent||!(this.options.operationMode==="active"||this.options.liveIngressEnabled)||!this.nebulaArcade)return;
     const target=this.tenants.flatMap(tenantId=>this.connectionStore.list(tenantId))
       .find(connection=>connection.provider==="twitch"&&connection.desired&&
-        connection.channelId.toLowerCase()==="mtman1987"&&connection.state==="connected");
+        connection.connectionId==="apollo-shared-spacemountain-bot"&&
+        connection.channelId.replace(/^#/, "").toLowerCase()==="spacemountainlive"&&
+        isSharedSpaceMountainTwitchConnection(connection)&&connection.state==="connected");
     if(!target)return;
     try{
       const result=await this.gateway.send({schemaVersion:1,tenantId:target.tenantId,provider:"twitch",
@@ -581,7 +581,7 @@ export class SupervisedChatGatewayService {
         text:"Nebula Arcade deployment check: Twitch bot is connected and outbound chat is working.",
         idempotencyKey:`nebula-deployment-proof:${this.startedAt}:${target.connectionId}`});
       this.nebulaDeploymentProofSent=true;
-      console.info(`[nebula-arcade] deployment proof sent to #mtman1987 (${result.providerMessageId})`);
+      console.info(`[nebula-arcade] deployment proof sent to #${target.channelId} (${result.providerMessageId})`);
     }catch(error){
       console.warn("[nebula-arcade] deployment proof send failed; will retry:",error instanceof Error?error.message:"unknown error");
     }
@@ -743,7 +743,7 @@ export function sharedDiscordBotGrant(connection: ProviderConnectionConfigV1, to
 }
 
 function isSharedSpaceMountainTwitchConnection(connection: ProviderConnectionConfigV1) {
-  const channel = (process.env.SPACEMOUNTAIN_TWITCH_CHANNEL || "mtman1987").trim().toLowerCase().replace(/^#/, "");
+  const channel = (process.env.SPACEMOUNTAIN_TWITCH_CHANNEL || "spacemountainlive").trim().toLowerCase().replace(/^#/, "");
   const username = (process.env.TWITCH_BOT_USERNAME || "spacemountainlive").trim().toLowerCase();
   return connection.provider === "twitch" && connection.channelId.replace(/^#/, "").toLowerCase() === channel && connection.providerAccountId.trim().toLowerCase() === username;
 }
