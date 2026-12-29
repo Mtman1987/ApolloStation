@@ -152,7 +152,16 @@ export function createSpmtService(options: SpmtServiceOptions) {
       restreamControlCatalogRegistration(appUrl("restream-control")),
     ];
     for (const app of firstPartyCatalog) control.registerApp(app);
-    twitchConsolePrograms = buildTwitchConsolePrograms(firstPartyCatalog);
+    // Companion and MountainView are first-class console programs: their
+    // id + name are drawn from their package manifests
+    // (companionCatalogRegistration: id "companion", name
+    // "SpaceMountain Companion"; mountainViewCatalogRegistration: id
+    // "mountainview", name "MountainView"). They are NOT added to the
+    // production registerApp loop above — catalog registration for them
+    // is a separate open question. Chat Gateway and Restream Control stay
+    // registered in that loop but are plumbing, not console programs, and
+    // buildTwitchConsolePrograms excludes them.
+    twitchConsolePrograms = buildTwitchConsolePrograms([...firstPartyCatalog,{appId:"companion",name:"SpaceMountain Companion"},{appId:"mountainview",name:"MountainView"}]);
   }
   const billing = new MonetizationService(options.billingManifest ?? loadBillingManifest(), store, undefined, { enforceLimits: runtimeMode !== "sandbox" });
   const data = new PlatformDataService({ store: platformStore, auth, webhookKey: options.webhookKey });
