@@ -12,7 +12,7 @@ import {parseTwitchBotRoles} from '../apps/spmt-service/dist/twitch-bot-api.js';
 const ROOT='/v1/identity/twitch-bots';
 async function fixture(run){const dir=mkdtempSync(join(tmpdir(),'twitch-bot-'));let identity={user_id:'200',login:'testbot',client_id:'twitch-client',scopes:['chat:read','chat:edit','user:read:chat','user:write:chat','user:bot'],expires_in:3600},onLookup;const calls=[];
  const roles=[{roleId:'the-count',tenantId:'a',ownerUserId:'owner',providerUserId:'999',login:'thecountspmt'}];
- const service=createSpmtServiceWithProviderIdentity({databasePath:join(dir,'spmt.sqlite'),webhookKey:Buffer.alloc(32,3),providerCredentialKey:Buffer.alloc(32,4),host:'127.0.0.1',port:0,publicBaseUrl:'https://spmt.test',providerOAuthClients:{twitch:{clientId:'twitch-client',clientSecret:'twitch-secret'}},twitchBotRoles:roles,fetchImpl:async(url,init)=>{calls.push(String(url));assert.equal(init.redirect,'error');if(String(url).endsWith('/token'))return Response.json({access_token:'bot-access-for-tests-only',refresh_token:'bot-refresh-for-tests-only',expires_in:3600});if(String(url).endsWith('/validate'))return Response.json(identity);if(onLookup)onLookup();return Response.json({data:[{id:'100',login:'broadcaster'}]});}});
+ const service=createSpmtServiceWithProviderIdentity({databasePath:join(dir,'spmt.sqlite'),webhookKey:Buffer.alloc(32,3),providerCredentialKey:Buffer.alloc(32,4),host:'127.0.0.1',port:0,publicBaseUrl:'https://spmt.test',providerOAuthClients:{twitch:{clientId:'twitch-client',clientSecret:'twitch-secret'}},twitchBotRoles:roles,twitchBotSeatRoles:[{roleId:'hearmeout-bot',tenantId:'a'}],fetchImpl:async(url,init)=>{calls.push(String(url));assert.equal(init.redirect,'error');if(String(url).endsWith('/token'))return Response.json({access_token:'bot-access-for-tests-only',refresh_token:'bot-refresh-for-tests-only',expires_in:3600});if(String(url).endsWith('/validate'))return Response.json(identity);if(onLookup)onLookup();return Response.json({data:[{id:'100',login:'broadcaster'}]});}});
  let web;try{service.control.registerApp(streamweaverCatalogRegistration('https://sw.example'));service.control.registerApp(chatGatewayCatalogRegistration('https://chat.example'));for(const id of ['owner','viewer','other'])service.authority.ensureUser(id);for(const [tenantId,ownerUserId]of [['a','owner'],['b','other']]){service.control.registerTenant({tenantId,ownerUserId,displayName:tenantId});service.authority.getOrCreateWorkspace(tenantId);service.control.installApp(tenantId,'streamweaver');service.control.installApp(tenantId,'chat-gateway')}service.authority.linkProvider('owner','twitch','100');await service.listen();const base='http://127.0.0.1:'+service.server.address().port;web=createSpaceMountainWebHost({spmtOrigin:base,host:'127.0.0.1',port:0});await web.listen();const browser='http://127.0.0.1:'+web.server.address().port;
  const sessions=Object.fromEntries(['owner','viewer','other'].map(user=>[user,'spmt_token='+encodeURIComponent(service.auth.issueHumanSession({userId:user,scopes:['identity:read','identity:write'],tenantIds:['a','b']}).accessToken)]));
  const begin=async(user='owner',params={})=>{const q=new URLSearchParams({tenantId:'a',broadcasterId:'100',login:'testbot',...params});const response=await fetch(browser+ROOT+'/start?'+q,{headers:{cookie:sessions[user]},redirect:'manual'});if(response.status!==302)return {response};const target=new URL(response.headers.get('location'));return {response,target,state:target.searchParams.get('state'),cookie:response.headers.get('set-cookie').split(';')[0]}};
@@ -139,4 +139,29 @@ test('bot start needs no login at all — Twitch decides the account on its own 
  assert.equal(result(await f.callback(p)).get('botConnected'),'1');
  const list=await fetch(f.browser+ROOT+'?tenantId=a',{headers:{cookie:f.sessions.owner}}).then(r=>r.json());
  assert.equal(list.connections[0].login,'testbot');
+}));
+
+test('HearMeOut bot seat: the identical blank authorize on its own role, beside the existing bot, scoped to its tenant',async()=>fixture(async f=>{
+ const listA=await fetch(f.browser+ROOT+'?tenantId=a',{headers:{cookie:f.sessions.owner}}).then(r=>r.json());
+ assert.ok(listA.roles.some(r=>r.roleId==='hearmeout-bot'),'seat role is listed for its tenant');
+ assert.equal((await f.begin('other',{tenantId:'b',role:'hearmeout-bot'})).response.status,403,'seat refuses a tenant it is not configured for');
+ assert.equal(result(await f.callback(await f.begin())).get('botConnected'),'1');
+ const p=await f.begin('owner',{role:'hearmeout-bot',login:''});
+ assert.equal(p.target.origin,'https://id.twitch.tv');
+ assert.equal(p.target.searchParams.get('scope'),'chat:read chat:edit user:read:chat user:write:chat user:bot');
+ assert.equal(p.target.searchParams.get('force_verify'),'true');
+ assert.equal(p.target.searchParams.get('redirect_uri'),'https://spmt.test/v1/onboarding/twitch/callback');
+ f.setIdentity({user_id:'300',login:'hmobot'});
+ assert.equal(result(await f.callback(p)).get('botConnected'),'1');
+ const list=await fetch(f.browser+ROOT+'?tenantId=a',{headers:{cookie:f.sessions.owner}}).then(r=>r.json());
+ const byRole=Object.fromEntries(list.connections.map(c=>[c.role,c]));
+ assert.equal(byRole.bot.login,'testbot');assert.equal(byRole.bot.desired,true);
+ assert.equal(byRole['hearmeout-bot'].login,'hmobot');assert.equal(byRole['hearmeout-bot'].desired,true);
+ assert.notEqual(f.service.providerCredentials.get('a','twitch','200').state,'revoked','the seat authorize must not disturb the existing bot credential');
+ assert.equal((await f.discover()).connections.filter(c=>c.desired).length,2,'both desired connections are discoverable for the runner');
+ const res=await fetch(f.browser+ROOT+'?tenantId=a',{method:'POST',headers:{cookie:f.sessions.owner,origin:f.browser,'content-type':'application/json'},body:JSON.stringify({action:'disconnect',broadcasterId:'100',role:'hearmeout-bot'})});
+ assert.equal(res.status,200);
+ const after=await fetch(f.browser+ROOT+'?tenantId=a',{headers:{cookie:f.sessions.owner}}).then(r=>r.json());
+ assert.equal(after.connections.find(c=>c.role==='hearmeout-bot').desired,false);
+ assert.equal(after.connections.find(c=>c.role==='bot').desired,true,'seat disconnect leaves the generic bot desired');
 }));
