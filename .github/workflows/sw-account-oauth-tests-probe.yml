@@ -1,0 +1,40 @@
+name: SW account-OAuth touched tests probe (temporary diagnostic)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  touched-tests:
+    name: Touched tests for the StreamWeaver broadcaster account-OAuth change
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - name: Run touched tests (per-file results)
+        shell: bash
+        run: |
+          overall=0
+          for f in tests/streamweaver-connections-guidance.test.mjs tests/twitch-bot-oauth.test.mjs tests/provider-account-linking.test.mjs tests/kill-switch.test.mjs; do
+            echo "===== $f ====="
+            node --test "$f" > "/tmp/$(basename "$f").log" 2>&1
+            status=$?
+            echo "RESULT $f exit=$status"
+            grep -E "^# (tests|pass|fail)" "/tmp/$(basename "$f").log" || true
+            if [ "$status" -ne 0 ]; then
+              overall=1
+              echo "--- failing output tail for $f ---"
+              tail -40 "/tmp/$(basename "$f").log"
+            fi
+          done
+          echo "OVERALL_EXIT=$overall"
+          exit $overall
