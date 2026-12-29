@@ -47,10 +47,13 @@ v26 face as it stands.
   token carrying the entered identity; author == identity enforced;
   MT-record actions gated on identity == mt).
 
-The Node 1 build deployed 2026-12-28 (PR #1042) is the earlier cookie
-build: no CORS, no token. It stands exactly as deployed — what happens
-to it is MT's call — and until the token/CORS update lands, this face's
-entrance reports that gap by name instead of spinning. The seed the
-back end carries was refreshed in the same pass that built this face:
-room messages 24–135, the full record, and message 30's real recording
-(`tools/man-cave/seed.json`).
+The back end was brought up to this contract — token entrance, CORS
+for this site's origin, the cookie carrier kept for the /cave page
+face — together with MT's design amendments of 2026-12-28, which this
+face also carries: marking a decision decided opens the ruling field
+and saves the decider's words on the ledger; vote cards show the tally
+and each seat's cast vote, with a vote control only for the viewer's
+own seat; and every card states in plain words what its controls do.
+The seed the back end carries was refreshed in the pass that built
+this face: room messages 24–135, the full record, and message 30's
+real recording (`tools/man-cave/seed.json`).

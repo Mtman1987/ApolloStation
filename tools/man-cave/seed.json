@@ -368,105 +368,120 @@
    "title": "Blanket approval of all block work, through deployment",
    "status": "made",
    "decidedAt": "2026-12-27T14:20:00Z",
-   "createdAt": "2026-12-27T14:20:00Z"
+   "createdAt": "2026-12-27T14:20:00Z",
+   "ruling": null
   },
   {
    "id": 2,
    "title": "Personal overlay shelved until its purpose is explained",
    "status": "made",
    "decidedAt": "2026-12-27T15:20:00Z",
-   "createdAt": "2026-12-27T15:20:00Z"
+   "createdAt": "2026-12-27T15:20:00Z",
+   "ruling": null
   },
   {
    "id": 3,
    "title": "Improvement standard adopted in its optimized wording",
    "status": "made",
    "decidedAt": "2026-12-27T16:20:00Z",
-   "createdAt": "2026-12-27T16:20:00Z"
+   "createdAt": "2026-12-27T16:20:00Z",
+   "ruling": null
   },
   {
    "id": 4,
    "title": "Optimize-before-relay flow: nothing reaches the crew in raw words",
    "status": "made",
    "decidedAt": "2026-12-27T17:20:00Z",
-   "createdAt": "2026-12-27T17:20:00Z"
+   "createdAt": "2026-12-27T17:20:00Z",
+   "ruling": null
   },
   {
    "id": 5,
    "title": "Never silently build the weaker thing — better methods get spoken first",
    "status": "made",
    "decidedAt": "2026-12-27T18:20:00Z",
-   "createdAt": "2026-12-27T18:20:00Z"
+   "createdAt": "2026-12-27T18:20:00Z",
+   "ruling": null
   },
   {
    "id": 6,
    "title": "Sidebar dock search entry (Slice 12)",
    "status": "open",
    "decidedAt": null,
-   "createdAt": "2026-12-27T19:00:00Z"
+   "createdAt": "2026-12-27T19:00:00Z",
+   "ruling": null
   },
   {
    "id": 7,
    "title": "Bot & Persona home flip (condensation flag A)",
    "status": "open",
    "decidedAt": null,
-   "createdAt": "2026-12-27T19:00:00Z"
+   "createdAt": "2026-12-27T19:00:00Z",
+   "ruling": null
   },
   {
    "id": 8,
    "title": "Condensation flag B",
    "status": "open",
    "decidedAt": null,
-   "createdAt": "2026-12-27T19:00:00Z"
+   "createdAt": "2026-12-27T19:00:00Z",
+   "ruling": null
   },
   {
    "id": 9,
    "title": "Condensation flag C",
    "status": "open",
    "decidedAt": null,
-   "createdAt": "2026-12-27T19:00:00Z"
+   "createdAt": "2026-12-27T19:00:00Z",
+   "ruling": null
   },
   {
    "id": 10,
    "title": "Condensation flag D",
    "status": "open",
    "decidedAt": null,
-   "createdAt": "2026-12-27T19:00:00Z"
+   "createdAt": "2026-12-27T19:00:00Z",
+   "ruling": null
   },
   {
    "id": 11,
    "title": "Condensation flag E",
    "status": "open",
    "decidedAt": null,
-   "createdAt": "2026-12-27T19:00:00Z"
+   "createdAt": "2026-12-27T19:00:00Z",
+   "ruling": null
   },
   {
    "id": 12,
    "title": "Condensation flag F",
    "status": "open",
    "decidedAt": null,
-   "createdAt": "2026-12-27T19:00:00Z"
+   "createdAt": "2026-12-27T19:00:00Z",
+   "ruling": null
   },
   {
    "id": 13,
    "title": "Kick OAuth credentials",
    "status": "open",
    "decidedAt": null,
-   "createdAt": "2026-12-27T19:00:00Z"
+   "createdAt": "2026-12-27T19:00:00Z",
+   "ruling": null
   },
   {
    "id": 14,
    "title": "Hostless plan choice (deadline Jan 3)",
    "status": "open",
    "decidedAt": null,
-   "createdAt": "2026-12-27T19:00:00Z"
+   "createdAt": "2026-12-27T19:00:00Z",
+   "ruling": null
   },
   {
    "id": 15,
    "title": "Stella's claimed piece of the Cave fix: the wake-proof leg for seat 2 and the publish-blocker evidence leg",
    "status": "made",
    "decidedAt": "2026-12-28T17:43:07.288Z",
-   "createdAt": "2026-12-28T17:43:07.288Z"
+   "createdAt": "2026-12-28T17:43:07.288Z",
+   "ruling": null
   }
  ],
  "watch": [

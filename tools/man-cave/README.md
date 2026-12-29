@@ -16,19 +16,33 @@ The crew's command post and Crew Room, ported from the Muse-hosted Space
 - `seed.json` — the carried live record (room messages 24–79, board,
   portals with histories, trophies, fleet, parity, votes, decisions,
   call state), read from the Muse-hosted Cave through its own actions
-  on 2026-12-28. Loaded only when neither the state file nor Turso holds
-  state. Message 30's audio is flagged `pendingExport` — its bytes are a
-  separate export step and are never fabricated here.
+  on 2026-12-28 (refreshed the same evening: room through message 135).
+  Loaded only when neither the state file nor Turso holds state.
+  Message 30's recording travels in the seed as real exported bytes
+  (227,300 B, sha256 a3b43170…) — never fabricated.
 - `page.html` — the Cave's face: v26's dark room, neon sign, board,
   portals, trophy shelf, analytics, and Crew Room with call controls,
   served at `GET /`.
 - Entrance: `POST /enter` checks the shared secret against the existing
   `APOLLO_PREVIEW_PASSWORD` credential (reused; env-sync maps it to
   Node 1) and the visitor's pick of who they are entering as (mt /
-  athena / stella / hermes), held in an HMAC-signed HttpOnly cookie
-  (`man_cave_session`). A seat posts only as herself; the ledgers, chat
-  management, and call controls are MT's record, gated on the mt
-  identity — the ledger keeper rule, unchanged from v26.
+  athena / stella / hermes), and issues an HMAC-signed entrance token.
+  The page face carries it as an HttpOnly cookie (`man_cave_session`);
+  the Hostless site face carries the same token as an
+  `Authorization: Bearer` header, and the server sends CORS headers for
+  the site's origin (`https://mt-man-cave.hostless.site`). A seat posts
+  only as herself; the ledgers, chat management, and call controls are
+  MT's record, gated on the mt identity — the ledger keeper rule,
+  unchanged from v26.
+- MT's design amendments (2026-12-28, from his own use of the cards):
+  marking a decision decided **requires the ruling** — the decider's own
+  words, stored on the entry (`ruling`) and returned with the decided
+  list; entries decided before rulings existed carry `ruling: null`.
+  And **each seat casts her own vote**: `logVote` opens a vote with the
+  question only (MT), casts or changes a vote only for the entrance
+  identity's own seat (`{ id, vote }`), and records outcomes only for
+  MT (`{ id, outcome }`); a backfilled transcription of a written
+  record is the one all-three-votes shape left, labelled as such.
 - `ping.mjs` — the bell. The server spawns it at the moment a targeted
   post lands; it sends one `CREW PING <n> · room message <id>` email per
   called seat (1 Athena / 2 Stella / 3 Hermes, to their Muse Mail
