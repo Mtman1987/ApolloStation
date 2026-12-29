@@ -179,7 +179,7 @@ test('OAuth Console fleet GET returns programs, the canonical scope list and per
  assert.equal(new Set(empty.twitchScopes).size,empty.twitchScopes.length,'canonical list has no duplicates');
  assert.equal(result(await f.callback(await f.begin())).get('botConnected'),'1');
  const list=await fetch(f.browser+ROOT+'?tenantId=a',{headers:{cookie:f.sessions.owner}}).then(r=>r.json());
- assert.deepEqual(list.connections[0].scopes,['chat:read','chat:edit','user:read:chat','user:write:chat','user:bot'],'connection entry carries the stored credential scopes');
+ assert.deepEqual([...list.connections[0].scopes].sort(),['chat:read','chat:edit','user:read:chat','user:write:chat','user:bot'].sort(),'connection entry carries the stored credential scopes (the authority stores the set sorted)');
  assert.ok(list.broadcasters.every(b=>Array.isArray(b.scopes)),'broadcaster entries carry a scopes array');
 }));
 
@@ -195,9 +195,9 @@ test('OAuth Console chosen scopes (preset-plus-one) round-trip through pending, 
  const p=await f.begin('owner',{scopes:chosen.join(',')});
  assert.equal(p.target.searchParams.get('scope'),'chat:read chat:edit user:read:chat user:write:chat user:bot clips:edit');
  assert.equal(result(await f.callback(p)).get('botConnected'),'1');
- assert.deepEqual(f.service.providerCredentials.get('a','twitch','200').scopes,chosen,'stored credential holds exactly the chosen set');
+ assert.deepEqual([...f.service.providerCredentials.get('a','twitch','200').scopes].sort(),[...chosen].sort(),'stored credential holds exactly the chosen set');
  const list=await fetch(f.browser+ROOT+'?tenantId=a',{headers:{cookie:f.sessions.owner}}).then(r=>r.json());
- assert.deepEqual(list.connections[0].scopes,chosen);
+ assert.deepEqual([...list.connections[0].scopes].sort(),[...chosen].sort());
 }));
 
 test('OAuth Console start refuses an unknown scope by name',async()=>fixture(async f=>{
@@ -217,5 +217,5 @@ test('OAuth Console program role start is not refused by pin',async()=>fixture(a
  assert.equal(result(await f.callback(p)).get('botConnected'),'1');
  const list=await fetch(f.browser+ROOT+'?tenantId=a',{headers:{cookie:f.sessions.owner}}).then(r=>r.json());
  assert.equal(list.connections[0].role,'nebula-arcade');assert.equal(list.connections[0].login,'testbot');
- assert.deepEqual(f.service.providerCredentials.get('a','twitch','200').scopes,['chat:read','chat:edit','user:read:chat','user:write:chat','user:bot'],'a scope-less program start keeps the default set');
+ assert.deepEqual([...f.service.providerCredentials.get('a','twitch','200').scopes].sort(),['chat:read','chat:edit','user:read:chat','user:write:chat','user:bot'].sort(),'a scope-less program start keeps the default set');
 }));
