@@ -857,7 +857,7 @@ export function createCaveServer() {
         response.writeHead(204, {
           ...cors,
           "access-control-allow-methods": "POST, GET, OPTIONS",
-          "access-control-allow-headers": "content-type, authorization",
+          "access-control-allow-headers": "content-type, authorization, x-request-id",
           "access-control-max-age": "600",
         });
         return response.end();
