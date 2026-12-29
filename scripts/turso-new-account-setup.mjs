@@ -93,7 +93,7 @@ async function main() {
     // follow, so create the default group at the ordered location.
     const createdGroup = await platform(`/organizations/${org}/groups`, platformToken, {
       method: "POST",
-      body: JSON.stringify({ name: "default", locations: [PREFERRED_LOCATION] }),
+      body: JSON.stringify({ name: "default", location: PREFERRED_LOCATION }),
     });
     const groupObject = createdGroup.group ?? createdGroup;
     groups.push(groupObject);
