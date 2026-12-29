@@ -341,8 +341,12 @@ export function createSpmtService(options: SpmtServiceOptions) {
   // none (or an expired one). The cookie's token is an Apollo access token —
   // every road that sets it (the SPMT callback, the bridge sign-in) now mints
   // Apollo tokens — and it is re-validated against this authority in-process
-  // every time. (It used to be re-validated against the retired SPMT
-  // deployment's /api/auth/me, which no longer serves it.)
+  // every time. (It used to be re-validated against spmt.live's
+  // /api/auth/me. That sign-in is real and works — MT has used it thousands
+  // of times — but the bridge from these node addresses into it was never
+  // connected on the spmt.live side (MT, main chat 2026-12-28 ~22:14 CST),
+  // and the token this cookie now holds is Apollo's own, so the validation
+  // happens here.)
   const resumeDonorSession = async (request: IncomingMessage, allowBootstrap = true): Promise<string | undefined> => {
     const donorToken = cookie(request, "spmt_donor_session");
     if (!donorToken) return undefined;
@@ -736,9 +740,11 @@ export function createSpmtService(options: SpmtServiceOptions) {
           const bridgeToken = typeof bridgePayload.token === "string" ? bridgePayload.token.trim() : "";
           if (!bridgeToken || bridgeToken.length > 8192) return json(response, 400, { error: "missing_bridge_token", message: "The pasted JSON does not contain a valid token field." });
           // The token is validated by this authority, in-process: Apollo is
-          // the identity authority now, and the retired SPMT deployment's
-          // /api/auth/me endpoint this road used to call no longer serves
-          // it. A pasted Apollo session token resolves to the very profile
+          // the identity authority now. This road used to call spmt.live's
+          // /api/auth/me; that sign-in exists and works for its connected
+          // clients, but the node addresses were never connected to it as
+          // clients (MT, main chat 2026-12-28 ~22:13 CST), so the call went
+          // unanswered. A pasted Apollo session token resolves to the very profile
           // it was issued to; the session is minted for that profile with
           // its tenants healed, as the other sign-in roads do. No profile
           // is created here.
@@ -769,10 +775,16 @@ export function createSpmtService(options: SpmtServiceOptions) {
       if (request.method === "GET" && url.pathname === "/v1/auth/spmt/start") {
         if (runtimeMode !== "production") return json(response, 404, { error: "not_found" });
         // The authorize road lives on this authority now — Apollo's own
-        // /v1/oauth/authorize on the node address. The retired SPMT
-        // deployment this start used to point at no longer serves its
-        // authorize endpoint (it answers 404), and no sign-in road in the
-        // fixed system points off-system. The authority's authorize
+        // /v1/oauth/authorize on the node address. The spmt.live sign-in
+        // this start used to point at is real and works (MT has signed in
+        // there thousands of times); what was never built is the BRIDGE
+        // from these Hostless subdomains into it — the node addresses were
+        // never connected as clients on the spmt.live side, so this start's
+        // knock went unanswered (a 404 to an unconnected client; MT, main
+        // chat 2026-12-28 ~22:13-22:14 CST). Under MT's geography ruling
+        // the fixed system's roads live on the node addresses, so the
+        // exchange is served here rather than bridged there, and no
+        // sign-in road in the fixed system points off-system. The authority's authorize
         // endpoint answers a signed-in browser; a browser without a
         // session is sent to the shell's own sign-in surface with the
         // reason named, where every sign-in road lives.
