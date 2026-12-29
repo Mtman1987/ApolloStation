@@ -1,0 +1,44 @@
+name: Nebula proof witness (temporary)
+
+# Disposable witness for the Nebula deployment-proof re-point landing:
+# opens an owner session through MT's dev door on Node 1, restores the
+# StreamWeaver broadcaster-selection row on Node 2 through the app's own
+# control road (the row a Node 2 folder flip destroys), and reads the
+# kill-switch state. Prints statuses and the state body only — never the
+# session cookie. Removed from main after the landing.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  witness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Restore selection and read state
+        run: |
+          cat > /tmp/witness.mjs <<'EOF'
+          const door = await fetch("https://apollo-node-1.hostless.app/v1/auth/dev-door", {
+            method: "POST",
+            headers: { "content-type": "application/x-www-form-urlencoded" },
+            body: new URLSearchParams({ name: "Admin", password: "admin" }).toString(),
+            redirect: "manual",
+          });
+          console.log("dev-door status:", door.status);
+          const setCookies = typeof door.headers.getSetCookie === "function" ? door.headers.getSetCookie() : [];
+          const cookie = setCookies.map((value) => value.split(";")[0]).join("; ");
+          console.log("session cookie issued:", cookie ? "yes" : "no");
+          if (!cookie) process.exit(1);
+          const restore = await fetch("https://apollo-node-2.hostless.app/api/streamweaver/control/twitch", {
+            method: "POST",
+            headers: { "content-type": "application/json", cookie },
+            body: JSON.stringify({ broadcasterId: "94371378" }),
+          });
+          console.log("restore status:", restore.status, (await restore.text()).slice(0, 300));
+          const state = await fetch("https://apollo-node-2.hostless.app/overlay/kill-switch/state", { headers: { cookie } });
+          console.log("kill-switch state status:", state.status, (await state.text()).slice(0, 500));
+          EOF
+          node /tmp/witness.mjs
