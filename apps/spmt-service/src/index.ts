@@ -36,7 +36,7 @@ import { PlatformDataError, PlatformDataService, type OAuthClientV1 } from "@spm
 import { SqliteMediaAssetStore, SqlitePlatformDataStore } from "@spmt/platform-data-sqlite";
 import { PlatformOperations, type CoderRuntimeV1, type CommunityAssistantRuntimeV1 } from "@spmt/platform-ops";
 import { hydrateSpmtFromTurso, type TursoHydrateReport } from "./turso-hydrate.js";
-import { syncSpmtToTurso, type TursoSyncReport } from "./turso-sync.js";
+import { describeTursoSyncHealth, syncSpmtToTurso, type TursoSyncReport } from "./turso-sync.js";
 import {
   ProviderGrantBroker,
   ProviderGrantError,
@@ -1176,10 +1176,8 @@ export function createSpmtService(options: SpmtServiceOptions) {
     try {
       tursoSyncReport = await syncSpmtToTurso({ databasePath: options.databasePath, fetchImpl });
       if (tursoSyncReport.enabled) {
-        const failed = Object.entries(tursoSyncReport.tables).filter(([, stats]) => stats.error);
-        const written = Object.values(tursoSyncReport.tables).reduce((total, stats) => total + stats.written, 0);
-        const detail = `synced in ${tursoSyncReport.durationMs}ms, ${written} rows written${failed.length ? `; errors: ${failed.map(([name]) => name).join(",")}` : ""}`;
-        health.setDependency("turso-sync", failed.length ? "degraded" : "ready", detail.slice(0, 200));
+        const syncHealth = describeTursoSyncHealth(tursoSyncReport);
+        health.setDependency("turso-sync", syncHealth.state, syncHealth.detail.slice(0, 200));
       } else {
         health.setDependency("turso-sync", "degraded", tursoSyncReport.reason ?? "turso credentials not configured");
       }
