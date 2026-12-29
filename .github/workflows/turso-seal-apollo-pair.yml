@@ -45,11 +45,19 @@ jobs:
         env:
           # The account key MT sealed (spent here, never overwritten).
           TURSO_PLATFORM_TOKEN: ${{ secrets.TURSO_TOKEN }}
-          # The repo-admin road seals the pair into the existing slots.
+          # The repo-admin token the script spends directly against
+          # the GitHub API (the gh CLI failed this seal twice and is
+          # out of the road; see the script's header).
           GH_TOKEN: ${{ secrets.SPMT_GITHUB_ADMIN_TOKEN }}
         run: |
           set -o pipefail
-          node scripts/turso-seal-apollo-pair.mjs 2>&1 | tee seal-output.log
+          # The seal's sealed-box encryption needs libsodium on the
+          # runner only: installed into scripts/node_modules inside
+          # the checkout, never committed. Its output rides the same
+          # log the diagnostics post carries, so an install failure
+          # names itself there too.
+          npm install --prefix scripts --no-save --no-audit --no-fund libsodium-wrappers@0.7 2>&1 | tee seal-output.log
+          node scripts/turso-seal-apollo-pair.mjs 2>&1 | tee -a seal-output.log
       - name: Post the sealing output to the diagnostics issue
         if: ${{ always() }}
         env:

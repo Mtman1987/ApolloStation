@@ -28,11 +28,7 @@
 // behavior description (standing rule, 2026-12-28 ~21:28 CST — the
 // unrebuilt sync never touches the new account).
 
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import { TursoHttpAdapter } from "../packages/turso-http/index.mjs";
-
-const execFileAsync = promisify(execFile);
 
 const PLATFORM_API = "https://api.turso.tech/v1";
 const DATABASE_NAME = "apollo";
@@ -71,46 +67,53 @@ async function platform(path, platformToken, init = {}) {
   return text ? JSON.parse(text) : {};
 }
 
-// Direct GitHub API call (bounded, failures name their path). Used for
-// the pre-seal probe: run 52460054406 (2026-12-29T06:43Z) proved every
-// direct-API call in this road answers in seconds, while the one
-// opaque external process — the gh CLI performing the first seal —
-// stalled silently past its 60-second bound and was killed with no
-// stderr to name its reason. The probe proves (or names) the API road
-// with the admin token before any seal depends on it.
-async function githubApi(path, token) {
+// Direct GitHub API call (bounded, failures name their path and
+// status). The seal itself travels this road: runs 52460054406 and
+// 52467009288 (2026-12-29) proved every direct-API call in this road
+// answers in seconds — the second run's probe read the secrets
+// public key with this very token — while the gh CLI, the one opaque
+// external process, failed the seal twice (a silent 60-second stall,
+// then an error its own output could not state plainly). gh is out of
+// this road entirely; the seal is a sealed-box encryption plus a PUT,
+// both of which name their own failures here.
+async function githubApi(path, token, init = {}) {
+  const method = init.method ?? "GET";
   let response;
   try {
     response = await fetch(`https://api.github.com${path}`, {
+      ...init,
       signal: AbortSignal.timeout(30_000),
       headers: {
         authorization: `Bearer ${token}`,
         accept: "application/vnd.github+json",
         "x-github-api-version": "2022-11-28",
+        ...(init.body ? { "content-type": "application/json" } : {}),
+        ...(init.headers ?? {}),
       },
     });
   } catch (error) {
-    throw new Error(`GitHub API GET ${path} did not answer: ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(`GitHub API ${method} ${path} did not answer: ${error instanceof Error ? error.message : String(error)}`);
   }
   const text = await response.text();
   if (!response.ok) {
-    throw new Error(`GitHub API GET ${path} failed: HTTP ${response.status}: ${text.slice(0, 300)}`);
+    throw new Error(`GitHub API ${method} ${path} failed: HTTP ${response.status}: ${text.slice(0, 300)}`);
   }
   return text ? JSON.parse(text) : {};
 }
 
-async function sealSecret(name, value) {
-  try {
-    await execFileAsync("gh", ["secret", "set", name, "--repo", REPO], {
-      input: value,
-      timeout: 120_000,
-      env: { ...process.env, GH_PROMPT_DISABLED: "1" },
-    });
-  } catch (error) {
-    const stdout = typeof error?.stdout === "string" ? error.stdout.slice(0, 500) : "";
-    const stderr = typeof error?.stderr === "string" ? error.stderr.slice(0, 500) : "";
-    throw new Error(`gh secret set ${name} failed (code=${error?.code ?? "null"} signal=${error?.signal ?? "null"} killed=${error?.killed ?? "false"}): stdout=${stdout || "(empty)"} stderr=${stderr || "(empty)"}`);
-  }
+// Seal one value under one existing-or-mapped name, the way the
+// GitHub API requires: libsodium sealed-box encryption against the
+// repository public key, then a PUT carrying the ciphertext and the
+// key id. The plaintext exists only in this process's memory; the
+// ciphertext is what travels and it is never printed either.
+async function sealViaApi(name, value, sodium, publicKey, adminToken) {
+  const keyBytes = sodium.from_base64(publicKey.key, sodium.base64_variants.ORIGINAL);
+  const sealed = sodium.crypto_box_seal(sodium.from_string(value), keyBytes);
+  const encryptedValue = sodium.to_base64(sealed, sodium.base64_variants.ORIGINAL);
+  await githubApi(`/repos/${REPO}/actions/secrets/${name}`, adminToken, {
+    method: "PUT",
+    body: JSON.stringify({ encrypted_value: encryptedValue, key_id: publicKey.key_id }),
+  });
   console.log(`sealed: ${name}`);
 }
 
@@ -174,18 +177,23 @@ async function main() {
   if (!publicKey.key_id) throw new Error("The GitHub secrets public-key probe returned no key_id; refusing to seal against an unproven road.");
   console.log(`github secrets road probed: public-key endpoint answered (key_id ${publicKey.key_id})`);
 
-  // 4. Seal the pair under the names the deploy workflow already maps.
-  await sealSecret("TURSO_DATABASE_URL", url);
-  await sealSecret("NODE1_TURSO_AUTH_TOKEN", dbToken);
-  await sealSecret("NODE2_TURSO_AUTH_TOKEN", dbToken);
+  // 4. Seal the pair under the names the deploy workflow already
+  // maps, via the direct API (the workflow installs libsodium-wrappers
+  // into scripts/node_modules on the runner; it is never committed).
+  const sodiumModule = await import("libsodium-wrappers");
+  const sodium = sodiumModule.default ?? sodiumModule;
+  await sodium.ready;
+  await sealViaApi("TURSO_DATABASE_URL", url, sodium, publicKey, adminToken);
+  await sealViaApi("NODE1_TURSO_AUTH_TOKEN", dbToken, sodium, publicKey, adminToken);
+  await sealViaApi("NODE2_TURSO_AUTH_TOKEN", dbToken, sodium, publicKey, adminToken);
 
   // 5. Read the sealing back by name and timestamp only — including
   // TURSO_TOKEN, whose timestamp must be unchanged (it was spent, not
   // overwritten).
-  const { stdout } = await execFileAsync("gh", ["secret", "list", "--repo", REPO], { timeout: 60_000 });
-  for (const line of stdout.split("\n")) {
-    if (/^(TURSO_DATABASE_URL|NODE1_TURSO_AUTH_TOKEN|NODE2_TURSO_AUTH_TOKEN|TURSO_TOKEN)\b/.test(line)) {
-      console.log(`secret list: ${line.trim()}`);
+  const list = await githubApi(`/repos/${REPO}/actions/secrets?per_page=100`, adminToken);
+  for (const secret of list.secrets ?? []) {
+    if (["TURSO_DATABASE_URL", "NODE1_TURSO_AUTH_TOKEN", "NODE2_TURSO_AUTH_TOKEN", "TURSO_TOKEN"].includes(secret.name)) {
+      console.log(`secret list: ${secret.name} created=${secret.created_at} updated=${secret.updated_at}`);
     }
   }
   console.log(`wiring complete: database=${DATABASE_NAME} hostname=${hostname} empty=true sealed=TURSO_DATABASE_URL,NODE1_TURSO_AUTH_TOKEN,NODE2_TURSO_AUTH_TOKEN`);
