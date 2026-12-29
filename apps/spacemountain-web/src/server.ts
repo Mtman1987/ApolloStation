@@ -62,6 +62,7 @@ const ASSETS = new Map<string, { file: string; type: string }>([
   ["/assets/spacemountain/index.js", { file: resolve(REPOSITORY_ROOT, "apps/spacemountain/dist/index.js"), type: "text/javascript; charset=utf-8" }],
   ["/assets/spacemountain/shell-ui.js", { file: resolve(REPOSITORY_ROOT, "apps/spacemountain/dist/shell-ui.js"), type: "text/javascript; charset=utf-8" }],
   ["/assets/spacemountain/shell-ui-base.js", { file: resolve(REPOSITORY_ROOT, "apps/spacemountain/dist/shell-ui-base.js"), type: "text/javascript; charset=utf-8" }],
+  ["/assets/spacemountain/connections-console.js", { file: resolve(REPOSITORY_ROOT, "apps/spacemountain/dist/connections-console.js"), type: "text/javascript; charset=utf-8" }],
   ["/assets/spacemountain/overlay-bay-ui.js", { file: resolve(REPOSITORY_ROOT, "apps/spacemountain/dist/overlay-bay-ui.js"), type: "text/javascript; charset=utf-8" }],
   ["/assets/spacemountain/overlay-scenes.js", { file: resolve(REPOSITORY_ROOT, "apps/spacemountain/dist/overlay-scenes.js"), type: "text/javascript; charset=utf-8" }],
   ["/assets/spacemountain/product-shell-css.js", { file: resolve(REPOSITORY_ROOT, "apps/spacemountain/dist/product-shell-css.js"), type: "text/javascript; charset=utf-8" }],
