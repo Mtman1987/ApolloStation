@@ -1,0 +1,50 @@
+name: Turso new database setup (Slice 21 foundation)
+
+# MT's orders (main chat, 2026-12-28 ~22:02 and 22:47 CST): the Actions
+# secret TURSO_TOKEN is made from his NEW Turso account; the database
+# was not. This dispatch-only workflow opens that account with the
+# platform token and creates the Apollo database in it EMPTY — no seed,
+# no staging copy, no data carried from the old account in any step
+# (the 22:47 correction superseded the earlier staging-copy reading;
+# the old workflow file that carried it was removed in the same change,
+# which also retires its stuck queued run 52451333600 — that run pinned
+# the seeding script and must never execute).
+#
+# The run seals the database URL + token under the names the deploy
+# workflow already maps (TURSO_DATABASE_URL, NODE1_TURSO_AUTH_TOKEN,
+# NODE2_TURSO_AUTH_TOKEN). TURSO_TOKEN itself is the account key and is
+# never overwritten. Values never appear in logs: the run prints names,
+# org, group, location, and the new database's table list only.
+#
+# Sealing the pair does NOT wire a node to the new account: no node
+# deploy may dispatch until the rebuilt sync is merged (MT's standing
+# rule, 2026-12-28 ~21:28 CST — the current sync never touches the new
+# account).
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: turso-new-db-setup
+  cancel-in-progress: false
+
+jobs:
+  setup:
+    name: Open the new Turso account and create the Apollo database EMPTY
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Create the database EMPTY and seal the pair
+        env:
+          # The account key MT made (name kept exactly as he made it).
+          TURSO_PLATFORM_TOKEN: ${{ secrets.TURSO_TOKEN }}
+          # The repo-admin road seals the pair into the existing slots.
+          GH_TOKEN: ${{ secrets.SPMT_GITHUB_ADMIN_TOKEN }}
+        run: node scripts/turso-new-account-setup.mjs
