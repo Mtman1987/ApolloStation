@@ -29,6 +29,7 @@ export interface ExecutionContext {
   args?: Record<string, any>;
   variables?: Record<string, any>;
   breakRequested?: boolean;
+  loopDepth?: number;
   runActionById?: (actionId: string) => Promise<boolean>;
   actionStack?: string[];
 }
@@ -126,6 +127,8 @@ export class SubActionExecutor {
             }
           }
         }
+      } else if (subAction.type === SubActionType.FOR_LOOP) {
+        result = await this.handleForLoop(subAction, context);
       } else if (subAction.type === SubActionType.RANDOM_NUMBER) {
         result = await SubActionHandlers.Core.handleRandomNumber(subAction, context);
       } else if (subAction.type === SubActionType.GET_COMMANDS) {
@@ -291,6 +294,76 @@ export class SubActionExecutor {
       console.error(`Error executing sub-action ${subAction.id}:`, error);
       return false;
     }
+  }
+
+  /**
+   * For Loop (registry id 7020): execute the nested sub-actions
+   * `iterations` times (registry shape: default 5, min 1, max 1000),
+   * setting the index variable (default loopIndex, 0-based) before
+   * each pass so nested steps can read it as %loopIndex%. Nested
+   * steps run through executeSubAction, so disabled steps are
+   * skipped, a failing step fails the loop, and BREAK stops the
+   * loop and propagates via context.breakRequested. A missing or
+   * empty nested list, an out-of-range count, or nesting deeper
+   * than 5 loops fails plainly instead of silently doing nothing
+   * or spinning unbounded.
+   */
+  private async handleForLoop(
+    subAction: SubAction,
+    context: ExecutionContext,
+  ): Promise<{ success: boolean; error?: string; variables?: Record<string, any> }> {
+    const children = Array.isArray(subAction.subActions) ? subAction.subActions : [];
+    if (children.length === 0) {
+      return { success: false, error: 'For loop has no nested sub-actions to execute.' };
+    }
+    const depth = context.loopDepth ?? 0;
+    if (depth >= 5) {
+      return { success: false, error: 'For loops nested deeper than 5 levels are not executed.' };
+    }
+    const rawIterations = subAction.iterations ?? subAction.value ?? 5;
+    const iterationsText = String(rawIterations).replace(/%(\w+)%/g, (match, name) =>
+      context.variables?.[name] !== undefined ? String(context.variables[name]) : match,
+    );
+    const iterations = Math.floor(
+      Number(this.replaceVariables(iterationsText, context)),
+    );
+    if (!Number.isFinite(iterations) || iterations < 1 || iterations > 1000) {
+      return {
+        success: false,
+        error: `For loop iterations must be between 1 and 1000, got: ${String(rawIterations)}`,
+      };
+    }
+    const indexVariable =
+      typeof subAction.indexVariable === 'string' && subAction.indexVariable.trim()
+        ? subAction.indexVariable.trim()
+        : 'loopIndex';
+    const ordered = [...children].sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
+    context.variables = context.variables ?? {};
+    context.loopDepth = depth + 1;
+    try {
+      for (let i = 0; i < iterations; i++) {
+        if (context.breakRequested) break;
+        context.variables[indexVariable] = i;
+        context.args = { ...context.args, [indexVariable]: i };
+        for (const child of ordered) {
+          if (context.breakRequested) break;
+          const ok = await this.executeSubAction(child, context);
+          if (!ok) {
+            return {
+              success: false,
+              error: `For loop step ${child.id} failed on iteration ${i}.`,
+              variables: { [indexVariable]: i },
+            };
+          }
+        }
+      }
+    } finally {
+      context.loopDepth = depth;
+    }
+    return {
+      success: true,
+      variables: { [indexVariable]: context.variables[indexVariable] },
+    };
   }
 
   /**
