@@ -1,0 +1,71 @@
+name: Grant listen probe (temporary diagnostic, Slice 21)
+
+# Summaries-only probe of the broadcaster grant road after the 19:25Z
+# Node 2 restart: exchanges the streamweaver and chat-gateway worker
+# credentials at Node 1's /v1/auth/service-token, then attempts the
+# listener's exact grant (broadcaster row, chat:listen) plus two
+# controls (broadcaster streams:read; bot provider-chat) with each
+# token. Prints ONLY HTTP statuses and JSON error/message fields plus
+# grant metadata (capability, granted scopes, expiry). Granted access
+# tokens and credential values never leave the runner.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      CRED_CHAT_GATEWAY: ${{ secrets.CHAT_GATEWAY_WORKER_CREDENTIAL }}
+      CRED_STREAMWEAVER: ${{ secrets.STREAMWEAVER_WORKER_CREDENTIAL }}
+    steps:
+      - name: Probe broadcaster chat:listen grant with both service identities
+        run: |
+          set +e
+          ORIGIN="https://apollo-node-1.hostless.app"
+          OUT=/tmp/probe-results.md
+          {
+            echo "## grant listen probe (Slice 21, Defect One) — $(date -u +%FT%TZ)"
+            echo "| caller | exchange | grant | capability | providerUserId | status | error | message | grantedScopes | expiresAt |"
+            echo "|---|---|---|---|---|---|---|---|---|---|"
+          } > "$OUT"
+          grant() {
+            local caller="$1" token="$2" exch="$3" cap="$4" puid="$5" scopes="$6"
+            local code err msg gs exp
+            code=$(curl -s -o /tmp/g.json -w '%{http_code}' -X POST "$ORIGIN/v1/provider-grants" \
+              -H "Authorization: Bearer $token" -H 'x-spmt-tenant: spacemountainlive' -H 'content-type: application/json' \
+              -d "{\"provider\":\"twitch\",\"providerUserId\":\"$puid\",\"capabilityId\":\"$cap\",\"requiredScopes\":$scopes}")
+            err=$(jq -r '.error // "none"' /tmp/g.json 2>/dev/null)
+            msg=$(jq -r '.message // "none"' /tmp/g.json 2>/dev/null | head -c 160)
+            gs=$(jq -r 'if .grantedScopes then (.grantedScopes | join(",")) else "none" end' /tmp/g.json 2>/dev/null)
+            exp=$(jq -r '.expiresAt // "none"' /tmp/g.json 2>/dev/null)
+            echo "| $caller | $exch | grant | $cap | $puid | $code | $err | $msg | $gs | $exp |" >> "$OUT"
+          }
+          run_for() {
+            local service="$1" cred="$2"
+            local body token exch
+            body=$(jq -n --arg s "$service" --arg c "$cred" '{serviceId: $s, credential: $c}')
+            exch=$(curl -s -o /tmp/ex.json -w '%{http_code}' -X POST "$ORIGIN/v1/auth/service-token" -H 'content-type: application/json' -d "$body")
+            token=$(jq -r '.accessToken // .token // empty' /tmp/ex.json 2>/dev/null)
+            if [ -z "$token" ]; then
+              echo "| $service | $exch | exchange failed; grants skipped | - | - | - | - | - | - | - |" >> "$OUT"
+              return
+            fi
+            grant "$service" "$token" "$exch" "chat:listen" "94371378" '["user:read:chat"]'
+            grant "$service" "$token" "$exch" "streams:read" "94371378" '[]'
+            grant "$service" "$token" "$exch" "provider-chat" "1213513185" '["chat:edit","chat:read"]'
+          }
+          run_for streamweaver "$CRED_STREAMWEAVER"
+          run_for chat-gateway "$CRED_CHAT_GATEWAY"
+          cat "$OUT"
+      - name: Post results to the diagnostics inbox
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh issue comment 775 --repo "${{ github.repository }}" --body-file /tmp/probe-results.md || true
