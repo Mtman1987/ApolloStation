@@ -799,3 +799,86 @@ test("registerProfileOnly creates a profile with no credential; the holder-set p
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("commlink conversations, messages and the live-chat window survive a local wipe through the Turso write-back and hydrate (Foundation Batch 2)", async () => {
+  const root = mkdtempSync(join(tmpdir(), "spmt-turso-commlink-roundtrip-"));
+  const databasePath = join(root, "apollo.sqlite");
+  const fake = createFakeTurso();
+  const previousUrl = process.env.TURSO_DATABASE_URL, previousToken = process.env.TURSO_AUTH_TOKEN;
+  process.env.TURSO_DATABASE_URL = "https://fake-turso.invalid";
+  process.env.TURSO_AUTH_TOKEN = "fake-token";
+  let authority, platform, authority2, platform2;
+  try {
+    authority = new SqliteAuthorityStore(databasePath);
+    platform = new SqlitePlatformDataStore(databasePath);
+    const local = new DatabaseSync(databasePath, { timeout: 5000 });
+    // The live-chat table is commlink-core's own DDL, verbatim; the
+    // store that owns it in production is constructed on this same
+    // file by the service composition.
+    local.exec(`CREATE TABLE IF NOT EXISTS commlink_live_chat (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      provider TEXT NOT NULL,
+      connection_id TEXT NOT NULL,
+      channel_id TEXT NOT NULL,
+      message_id TEXT NOT NULL,
+      occurred_at TEXT NOT NULL,
+      text TEXT NOT NULL,
+      provider_user_id TEXT NOT NULL,
+      canonical_user_id TEXT,
+      username TEXT NOT NULL,
+      body TEXT NOT NULL
+    ) STRICT;`);
+    prepareTursoSyncTracking({ databasePath });
+    const conversation = {
+      id: "conv_batch2", tenantId: "tenant_probe", participantUserIds: ["user_probe", "user_other"],
+      createdAt: NOW, updatedAt: NOW,
+    };
+    platform.putConversation(conversation);
+    platform.putMessage({
+      id: "msg_batch2", tenantId: "tenant_probe", conversationId: "conv_batch2",
+      senderUserId: "user_probe", recipientUserIds: ["user_other"], text: "the mail must survive the flip",
+      createdAt: NOW,
+    });
+    local.prepare("INSERT INTO commlink_live_chat(id, tenant_id, provider, connection_id, channel_id, message_id, occurred_at, text, provider_user_id, canonical_user_id, username, body) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)")
+      .run("live_batch2", "tenant_probe", "twitch", "conn-1", "mtman1987", "tw-msg-1", NOW, "!cover", "94371378", null, "streamweaverbot", JSON.stringify({ id: "live_batch2", text: "!cover" }));
+    local.close();
+    const syncReport = await syncSpmtToTurso({ databasePath, fetchImpl: fake.fetchImpl });
+    assert.equal(syncReport.tables.spmt_commlink_conversations.error, undefined, syncReport.tables.spmt_commlink_conversations.error);
+    assert.equal(syncReport.tables.spmt_commlink_conversations.written, 1, "the conversation drains to Turso");
+    assert.equal(syncReport.tables.spmt_commlink_messages.error, undefined, syncReport.tables.spmt_commlink_messages.error);
+    assert.equal(syncReport.tables.spmt_commlink_messages.written, 1, "the message drains to Turso");
+    assert.equal(syncReport.tables.spmt_commlink_live_chat.error, undefined, syncReport.tables.spmt_commlink_live_chat.error);
+    assert.equal(syncReport.tables.spmt_commlink_live_chat.written, 1, "the live-chat window drains to Turso (continuity, not archive)");
+
+    // Simulate the Hostless redeploy: the local database file is wiped.
+    authority.close(); platform.close(); authority = platform = undefined;
+    rmSync(databasePath, { force: true });
+    rmSync(`${databasePath}-wal`, { force: true });
+    rmSync(`${databasePath}-shm`, { force: true });
+
+    authority2 = new SqliteAuthorityStore(databasePath);
+    platform2 = new SqlitePlatformDataStore(databasePath);
+    const hydrateReport = await hydrateSpmtFromTurso({ authority: authority2, platform: platform2, databasePath, fetchImpl: fake.fetchImpl });
+    await hydrateReport.xpFill;
+    assert.equal(hydrateReport.tables.spmt_commlink_conversations.error, undefined, hydrateReport.tables.spmt_commlink_conversations.error);
+    assert.equal(hydrateReport.tables.spmt_commlink_conversations.inserted, 1, "the conversation restores from Turso");
+    assert.equal(hydrateReport.tables.spmt_commlink_messages.inserted, 1, "the message restores from Turso");
+    assert.equal(hydrateReport.tables.spmt_commlink_live_chat.inserted, 1, "the live-chat window restores from Turso");
+    const restoredConversation = platform2.getConversation("conv_batch2");
+    assert.equal(restoredConversation?.tenantId, "tenant_probe");
+    const restoredMessages = platform2.listMessages("tenant_probe", "conv_batch2");
+    assert.equal(restoredMessages.length, 1);
+    assert.equal(restoredMessages[0].text, "the mail must survive the flip");
+    const check = new DatabaseSync(databasePath, { timeout: 5000, readOnly: true });
+    const liveRow = check.prepare("SELECT text, username FROM commlink_live_chat WHERE id = ?").get("live_batch2");
+    check.close();
+    assert.equal(liveRow?.text, "!cover", "the window's rows are back for the live lane to read");
+    assert.equal(liveRow?.username, "streamweaverbot");
+  } finally {
+    authority?.close(); platform?.close(); authority2?.close(); platform2?.close();
+    if (previousUrl === undefined) delete process.env.TURSO_DATABASE_URL; else process.env.TURSO_DATABASE_URL = previousUrl;
+    if (previousToken === undefined) delete process.env.TURSO_AUTH_TOKEN; else process.env.TURSO_AUTH_TOKEN = previousToken;
+    rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -82,10 +82,35 @@ export interface KillSwitchTrailEntryV1 {
   heardAt: string;
 }
 
+// The cover's durable twin (Defect Two's fix; MT's change-back ruling,
+// 2026-12-29): the local kill_switch_cover row is the synchronous
+// working copy the page's state road reads, but the cover's home is
+// the durable store. A restart used to restore the runtime database's
+// last whole-file snapshot, so a cover cleared after that snapshot
+// resurrected until its original expiry — the snapshot's copy was
+// simply older than the clear and nothing outranked it. Now a set
+// writes the durable record first and a clear writes a durable
+// tombstone (never a bare delete: the clear is itself state), and the
+// boot restore merges by stamp before the listener subscribes, so a
+// snapshot can never resurrect what the durable record shows was
+// superseded. The seam is optional: without it the store is exactly
+// the local tables it has always been.
+export interface KillSwitchCoverDurable {
+  readCoverState(tenantId: string, channelId: string): Promise<
+    | { kind: "covered"; coveredUntil: string; updatedAt: string }
+    | { kind: "cleared"; clearedAt: string }
+    | { kind: "none" }
+  >;
+  writeCover(record: { tenantId: string; channelId: string; coveredUntil: string; updatedAt: string }): Promise<void>;
+  writeCleared(record: { tenantId: string; channelId: string; clearedAt: string }): Promise<void>;
+}
+
 export class KillSwitchCoverStore {
   private readonly db: DatabaseSync;
-  constructor(path: string) {
+  private readonly durable: KillSwitchCoverDurable | undefined;
+  constructor(path: string, durable?: KillSwitchCoverDurable) {
     if (!path) throw new Error("Kill switch cover database path is required");
+    this.durable = durable;
     this.db = new DatabaseSync(path, { timeout: 5_000 });
     this.db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
     this.db.exec("CREATE TABLE IF NOT EXISTS kill_switch_cover(tenant_id TEXT NOT NULL, channel_id TEXT NOT NULL, covered_until TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(tenant_id, channel_id)) STRICT;");
@@ -109,12 +134,63 @@ export class KillSwitchCoverStore {
     return rows.reverse();
   }
   setCover(tenantId: string, channelId: string, coveredUntil: string, updatedAt: string): void {
+    const channel = channelId.trim().toLowerCase();
+    // The durable write is kicked first and its failure is logged, not
+    // swallowed: the local write cannot wait on the network (the
+    // listener's message road is synchronous), so durability is
+    // enforced at the boot restore's merge — and a durable write that
+    // failed is named in the log instead of stranding the newest state
+    // in the snapshot chain silently.
+    if (this.durable) void this.durable.writeCover({ tenantId, channelId: channel, coveredUntil, updatedAt }).catch((error: unknown) => console.warn("[streamweaver] kill-switch cover durable write failed; the local row stands and the failure is named:", error instanceof Error ? error.message : "unknown error"));
     this.db.prepare("INSERT INTO kill_switch_cover(tenant_id, channel_id, covered_until, updated_at) VALUES(?, ?, ?, ?) ON CONFLICT(tenant_id, channel_id) DO UPDATE SET covered_until = excluded.covered_until, updated_at = excluded.updated_at")
-      .run(tenantId, channelId.trim().toLowerCase(), coveredUntil, updatedAt);
+      .run(tenantId, channel, coveredUntil, updatedAt);
   }
   clearCover(tenantId: string, channelId: string): void {
+    const channel = channelId.trim().toLowerCase();
+    // The tombstone write is kicked before the local delete for the
+    // same reason, with the same honesty: after a restart, the durable
+    // clear must outrank any snapshot copy of the cover it cleared,
+    // and a tombstone write that failed is named in the log.
+    if (this.durable) void this.durable.writeCleared({ tenantId, channelId: channel, clearedAt: new Date().toISOString() }).catch((error: unknown) => console.warn("[streamweaver] kill-switch cover durable tombstone failed; the local clear stands and the failure is named:", error instanceof Error ? error.message : "unknown error"));
     this.db.prepare("DELETE FROM kill_switch_cover WHERE tenant_id = ? AND channel_id = ?")
-      .run(tenantId, channelId.trim().toLowerCase());
+      .run(tenantId, channel);
+  }
+  /** Boot restore for one enrolled channel, run before the listener
+   * subscribes: the durable record wins when its stamp is newer than
+   * the local row's; a durable tombstone newer than the local row
+   * deletes it (a cleared cover stays cleared across any restart —
+   * that sentence is Defect Two's acceptance test); a local row the
+   * durable store has never seen is adopted upward. Degrades to a
+   * named warning — a durable outage must not block the listener. */
+  async restoreCover(tenantId: string, channelId: string): Promise<void> {
+    if (!this.durable) return;
+    const channel = channelId.trim().toLowerCase();
+    try {
+      const state = await this.durable.readCoverState(tenantId, channel);
+      const local = this.db.prepare("SELECT covered_until AS coveredUntil, updated_at AS updatedAt FROM kill_switch_cover WHERE tenant_id = ? AND channel_id = ?")
+        .get(tenantId, channel) as { coveredUntil: string; updatedAt: string } | undefined;
+      if (state.kind === "covered") {
+        if (!local || state.updatedAt > local.updatedAt) {
+          this.db.prepare("INSERT INTO kill_switch_cover(tenant_id, channel_id, covered_until, updated_at) VALUES(?, ?, ?, ?) ON CONFLICT(tenant_id, channel_id) DO UPDATE SET covered_until = excluded.covered_until, updated_at = excluded.updated_at")
+            .run(tenantId, channel, state.coveredUntil, state.updatedAt);
+        }
+      } else if (state.kind === "cleared") {
+        if (local && state.clearedAt > local.updatedAt) {
+          this.db.prepare("DELETE FROM kill_switch_cover WHERE tenant_id = ? AND channel_id = ?").run(tenantId, channel);
+        } else if (!local) {
+          // Already clear locally; nothing to reconcile.
+        } else {
+          // The local row is newer than the tombstone: a cover set
+          // after the clear. It stands, and the durable record is
+          // refreshed so the two agree again.
+          await this.durable.writeCover({ tenantId, channelId: channel, coveredUntil: local.coveredUntil, updatedAt: local.updatedAt });
+        }
+      } else if (local) {
+        await this.durable.writeCover({ tenantId, channelId: channel, coveredUntil: local.coveredUntil, updatedAt: local.updatedAt });
+      }
+    } catch (error) {
+      console.warn(`[streamweaver] kill-switch cover durable restore failed for #${channel}; the local state stands:`, error instanceof Error ? error.message : "unknown error");
+    }
   }
   readCover(channelId: string, nowIso: string): { covered: boolean; coveredUntil?: string } {
     const row = this.db.prepare("SELECT covered_until AS coveredUntil FROM kill_switch_cover WHERE channel_id = ? ORDER BY updated_at DESC")

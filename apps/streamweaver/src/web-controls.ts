@@ -34,6 +34,7 @@ import { StreamWeaverFlowPackageStore, assertStreamWeaverFlowRunnable, normalize
 import { assertFlowCodeValue } from "./flow-code.js";
 import { buildStreamWeaverAiFlowPrompt, buildStreamWeaverAiFlowRepairPrompt, STREAMWEAVER_AI_FLOW_IDEA_LIMIT, STREAMWEAVER_AI_FLOW_REPAIR_LIMIT } from "./flow-ai-builder.js";
 import { StreamWeaverRuntimeSettingsStore } from "./runtime-settings.js";
+import { KillSwitchDurableStore, resolveKillSwitchDurableOptions } from "./kill-switch-durable.js";
 import { SqliteStreamWeaverBotRelayStore } from "./bot-relay.js";
 import { STREAMWEAVER_AVATAR_BUILD_CAPABILITY } from "./avatar-worker.js";
 
@@ -73,7 +74,7 @@ export class StreamWeaverWebControls {
     }
     if (options.databasePath) this.pokemon=new StreamWeaverPokemonStore(options.databasePath);
     if (options.databasePath) { this.persona = new StreamWeaverPersonaSettingsStore(options.databasePath); this.economy = new SqliteStreamWeaverEconomyStore(options.databasePath); this.flows = new StreamWeaverFlowPackageStore(options.databasePath); }
-    if (options.databasePath) { this.runtimeSettings=new StreamWeaverRuntimeSettingsStore(options.databasePath); this.relay=new SqliteStreamWeaverBotRelayStore(options.databasePath); }
+    if (options.databasePath) { const durable=new KillSwitchDurableStore(resolveKillSwitchDurableOptions(options.databasePath,this.operationMode!=="active")); this.runtimeSettings=new StreamWeaverRuntimeSettingsStore(options.databasePath,{readSelection:async(tenantId)=>{const record=await durable.readTwitchSelection(tenantId);return record?{broadcasterId:record.broadcasterId,updatedAt:record.updatedAt}:undefined;},writeSelection:(record)=>durable.writeTwitchSelection(record)}); this.relay=new SqliteStreamWeaverBotRelayStore(options.databasePath); }
     if (options.credential) {
       const getAccessToken = serviceTokenProvider(options);
       this.client = new SpmtClient({ baseUrl: options.spmtOrigin, appId: "streamweaver", getAccessToken, ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}) });
@@ -289,6 +290,12 @@ export class StreamWeaverWebControls {
       }
       if(url.pathname==="/api/streamweaver/control/twitch"){
         if(!this.runtimeSettings)throw new Error("StreamWeaver runtime is not configured");
+        // The boot restore for the selection: the durable record
+        // merges into the local row before the save below is served,
+        // so a fresh instance never answers from a snapshot-stale row
+        // (the 19:37Z / 20:43Z rollbacks). Deterministic, per request,
+        // and a no-op once the two agree.
+        await this.runtimeSettings.restoreTwitchBroadcaster(context.tenantId);
         const id=String(body.broadcasterId??''),snapshot=await fetchAppPlatformSnapshot({appId:"streamweaver",spmtOrigin:this.options.spmtOrigin,request,sources:["providerLinks"]});
         const links=Array.isArray(snapshot.providerLinks)?snapshot.providerLinks as Array<Record<string,unknown>>:[];
         if(id&&!links.some(link=>link.provider==='twitch'&&link.providerUserId===id&&!link.revokedAt))throw new Error("Choose one of your active linked Twitch identities");

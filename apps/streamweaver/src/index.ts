@@ -43,6 +43,7 @@ export * from "./provider-runtime.js";
 export * from "./kill-switch.js";
 export * from "./kill-switch-eventsub-listener.js";
 export * from "./kill-switch-switch-list.js";
+export * from "./kill-switch-durable.js";
 export * from "./bot-relay.js";
 export * from "./bot-action-runtime.js";
 export * from "./web-controls.js";
