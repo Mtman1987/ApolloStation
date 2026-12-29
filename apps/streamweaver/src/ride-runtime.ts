@@ -10,6 +10,11 @@ import {STREAMWEAVER_KNOWN_BOTS} from './shoutout-store.js';
 export type StreamRideLookup=(tenant:string)=>Promise<StreamRideRider[]>;
 export interface StreamRideRequest {tenantId:string;actorId:string;displayName:string;source:string;requestId:string;currency:'streamer'|'spmt';maxSpmtCost?:number;rewardId?:string;channel?:string;}
 export type NebulaCheckinBonusAwarder=(input:{tenantId:string;awardId:string;channel:string;userId:string;username:string;displayName:string})=>Promise<{amount:number;balance:number;duplicate:boolean}>;
+/** Nebula Arcade is owner-central (MT ruling, 2026-12-29): the ride's
+ * Nebula check-in bonus exists only inside the owner's own tenant. Any
+ * other tenant's rides never call the awarder and never queue a
+ * nebula-checkin-bonus retry task. */
+const NEBULA_ARCADE_OWNER_TENANT_ID = "spacemountainlive";
 const hash=(value:string)=>createHash('sha256').update(value).digest('hex');
 /** Intersection uses existing canonical links, never matching display names or minting identities. */
 export function activeRideLookup(store:StreamWeaverCommunityStore,twitch:Pick<StreamWeaverTwitchCommandAdapter,'chatters'>,client:SpmtClient):StreamRideLookup{return async tenant=>{
@@ -33,7 +38,7 @@ export async function runStreamRide(store:StreamWeaverCommunityStore,economy:Sql
  const channel=String(input.channel||input.tenantId),awardId="streamweaver-ride:"+id,username=winner.displayName.toLowerCase().replace(/[^a-z0-9_]/g,"").slice(0,25)||"member";
  let nebulaBonusStatus:'awarded'|'pending'|'not-configured'='not-configured',nebulaBonusPoints=0;
  const bonusInput={tenantId:input.tenantId,awardId,channel,userId:winner.userId,username,displayName:winner.displayName};
- if(awardNebulaCheckinBonus){try{const awarded=await awardNebulaCheckinBonus(bonusInput);if(awarded.amount!==100)throw new Error('Nebula Arcade did not confirm the full front-seat bonus');nebulaBonusStatus='awarded';nebulaBonusPoints=awarded.amount;}catch{nebulaBonusStatus='pending';store.requestTask(input.tenantId,"nebula-checkin-bonus:"+id,{action:'nebula-checkin-bonus',rideId:id,...bonusInput});}}
+ if(awardNebulaCheckinBonus&&input.tenantId===NEBULA_ARCADE_OWNER_TENANT_ID){try{const awarded=await awardNebulaCheckinBonus(bonusInput);if(awarded.amount!==100)throw new Error('Nebula Arcade did not confirm the full front-seat bonus');nebulaBonusStatus='awarded';nebulaBonusPoints=awarded.amount;}catch{nebulaBonusStatus='pending';store.requestTask(input.tenantId,"nebula-checkin-bonus:"+id,{action:'nebula-checkin-bonus',rideId:id,...bonusInput});}}
  const nebulaText=nebulaBonusStatus==='awarded'?' +100 Nebula Arcade points':nebulaBonusStatus==='pending'?' · Nebula Arcade bonus pending retry':'';
  const text=attempt.displayName+" launched Space Mountain with "+attempt.riders.length+" riders. Front seat: "+winner.displayName+" (+100 streamer points"+nebulaText+")!";
  const result={state:'complete' as const,text,count:attempt.riders.length,frontSeat:winner.displayName,frontSeatUserId:winner.userId,rideId:id,bonus:100,nebulaBonusPoints,nebulaBonusStatus};
