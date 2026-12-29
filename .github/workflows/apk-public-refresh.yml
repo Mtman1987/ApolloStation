@@ -1,0 +1,28 @@
+name: APK public refresh
+
+# Brings the public Companion APK (streamweaver repo, release
+# companion-android) current with the private build release
+# (fly-machine-rotator, mountainview-latest). The download button in
+# spacemountain-web points at the public copy because the build repo is
+# private and GitHub 404s its release downloads to signed-out users.
+# Dispatch this after any APK publish; it is idempotent and verifies by
+# size and sha256 digest. See scripts/apk-public-refresh.mjs.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Refresh the public APK from the build release
+        run: node scripts/apk-public-refresh.mjs
+        env:
+          GH_TOKEN: ${{ secrets.SPMT_GITHUB_ADMIN_TOKEN }}

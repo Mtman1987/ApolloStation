@@ -117,7 +117,7 @@ export function createSpaceMountainWebHost(options: SpaceMountainWebHostOptions)
       const companionDownloads: Record<string, string> = {
         "/downloads/companion": "https://github.com/Mtman1987/streamweaver/releases/latest/download/SpaceMountain-Companion-Setup.exe",
         "/downloads/companion/windows": "https://github.com/Mtman1987/streamweaver/releases/latest/download/SpaceMountain-Companion-Setup.exe",
-        "/downloads/mountainview": "https://github.com/Mtman1987/fly-machine-rotator/releases/download/mountainview-latest/MountainView-Android.apk",
+        "/downloads/mountainview": "https://github.com/Mtman1987/streamweaver/releases/download/companion-android/SpaceMountain-Companion.apk",
       };
       if (request.method === "GET" && companionDownloads[url.pathname]) { response.writeHead(302, { location: companionDownloads[url.pathname]!, "cache-control": "no-store" }); response.end(); return; }
       if (request.method === "GET" && url.pathname === "/api/platform/surfaces") return json(response, 200, { schemaVersion: 1, surfaces: [{ id: "worktray", path: "/?surface=workspace-popout" }, { id: "commlink", path: "/apps/commlink?surface=workspace-service" }, { id: "overlays", path: "/?view=workspace&surface=workspace-service" }] });
