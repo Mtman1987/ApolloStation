@@ -178,7 +178,7 @@ test("Overlay Bay retains donor editor controls and all source families", () => 
   assert.match(overlay, /Copy Personal URL/);
 });
 
-test("SpaceMountain keeps the account identity in the one dock account home (S5)", () => {
+test("SpaceMountain carries account identity in the header (D7) and the dock pod descendant (Slice 19)", () => {
   assert.match(base, /@\$\{escapeHtml\(username\)\}/);
   assert.match(base, /this\.snapshot\.xp\?\.balance/);
   assert.match(base, /class="spmt-dock-profile"/);
@@ -186,6 +186,8 @@ test("SpaceMountain keeps the account identity in the one dock account home (S5)
   assert.match(base, /href="https:\/\/spmt\.live\//);
   assert.match(base, /spmt-account-link/);
   assert.match(base, /\.spmt-dock-profile-menu\{position:fixed/);
+  assert.match(base, /spmt-header-account-button/);
+  assert.match(base, /astronaut-avatar\.jpg/);
   assert.doesNotMatch(base, /spmt-account-summary/);
 });
 
