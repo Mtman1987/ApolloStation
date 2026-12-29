@@ -3,9 +3,12 @@
 // moment a targeted room post lands — the same spawned-command pattern as
 // the original Muse-hosted bell, except nothing jails it here. It sends
 // one email per called seat and reports the outcome as one JSON line on
-// stdout: { sent: [seat...], failures: [{ seat, error }] }. The server
-// stamps belledAt only when failures is empty, and records the failures
-// as the ping's bellError otherwise. A ring never blocks the post.
+// stdout: { sent: [seat...], failures: [{ seat, error }],
+// detail: [{ seat, road, id?, fellBack?, primaryError? }] }. The server
+// stamps belledAt only when failures is empty, records the failures as
+// the ping's bellError otherwise, and records the detail's road story as
+// the ping's bellRoad — so a fallback firing is on the record, never
+// silent. A ring never blocks the post.
 //
 // Input: one JSON document on stdin —
 //   { author, body, messageId, targets: ["athena"|"stella"|"hermes", ...] }
@@ -15,15 +18,26 @@
 // v26's bell body carried it. Per MT's answering rule (2026-12-28), the
 // rung seat answers in the room, never by email reply.
 //
-// Sending credential: NONE is configured by default, by MT's ruling
-// (2026-12-28): the credential choice is his, brought to him as a prepared
-// options sheet when the build reaches the bell. The transport is
-// pluggable and reads its credential from the server environment
-// (MAN_CAVE_PING_*): MAN_CAVE_PING_TRANSPORT selects "smtp" (Gmail SMTP
-// app password), "resend" or "brevo" (API key in MAN_CAVE_PING_API_KEY).
-// With nothing configured the script reports "no sending credential
-// configured" as every seat's failure — it never invents a sender and
-// never pretends a ring went out.
+// Sending credential: MT picked it himself (main chat, 2026-12-28
+// 19:31 CST): PRIMARY is Option B — Resend free, sending from
+// ping.spmt.live (MAN_CAVE_PING_TRANSPORT=resend, the API key in
+// MAN_CAVE_PING_API_KEY, MAN_CAVE_PING_FROM=cave@ping.spmt.live; caps on
+// the record: 3,000 sends/month, 100/day, $0, hard stops never charges).
+// FALLBACK is Option A — Gmail SMTP with an app password, sending as
+// manmt8968@gmail.com, the proven sender all three mailboxes already
+// handle (MT's addition, 2026-12-28 19:32 CST: "MAKE A FALLBACK").
+// Routing is per ring, per seat: any primary-road failure — error, cap,
+// validation or domain trouble — routes that seat's ring to the Gmail
+// road automatically when the Gmail credential is present on the node.
+// A ring that fails on both roads is reported as a failure naming both
+// causes, and the server stamps it owed. A fallback firing is never
+// silent: the result JSON carries a per-seat detail list naming the road
+// that delivered and, when the fallback fired, the primary's failure —
+// the server records it on the ping as bellRoad. With no road configured
+// the script reports "no sending credential configured" as every seat's
+// failure — it never invents a sender and never pretends a ring went
+// out. Both credentials are sealed server-side only (Actions secrets →
+// Node 1 env via hostless-env-sync); neither ever reaches the face.
 import net from "node:net";
 import tls from "node:tls";
 
@@ -36,7 +50,7 @@ const SEAT_MAILBOX = {
 const AUTHOR_DISPLAY = { mt: "MT", athena: "Athena", stella: "Stella", hermes: "Hermes" };
 const CAVE_URL = "https://apollo-node-1.hostless.app/cave";
 const NOT_CONFIGURED =
-  "no sending credential configured — the bell's credential choice is MT's and has not been made yet (MAN_CAVE_PING_* unset on Node 1)";
+  "no sending credential configured on this node yet — MT picked Resend (ping.spmt.live) primary + Gmail fallback on 2026-12-28, but the sealed values have not reached Node 1 (MAN_CAVE_PING_* unset)";
 
 function buildEmail({ author, body, messageId }, seat) {
   const authorName = AUTHOR_DISPLAY[author] ?? author;
@@ -155,6 +169,11 @@ async function sendViaApi({ url, apiKey, from, to, subject, text, provider, brev
     : { from, to: [to], subject, text };
   const response = await fetch(url, { method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(20000) });
   if (!response.ok) throw new Error(`${provider} send failed (${response.status}): ${(await response.text()).slice(0, 200)}`);
+  // Return the provider's message id as send evidence (Resend: { id }).
+  try {
+    const parsed = await response.json();
+    return parsed?.id ?? parsed?.messageId ?? null;
+  } catch { return null; }
 }
 
 async function main() {
@@ -170,31 +189,67 @@ async function main() {
   const secure = process.env.MAN_CAVE_PING_SMTP_SECURE !== "0";
   const apiKey = process.env.MAN_CAVE_PING_API_KEY?.trim();
   const fromAddress = process.env.MAN_CAVE_PING_FROM?.trim() || user;
-  const configured = transport === "smtp" ? Boolean(user && pass) : Boolean(apiKey && fromAddress);
+
+  // The roads, in MT's order: the MAN_CAVE_PING_TRANSPORT road is primary
+  // (Resend, per his 2026-12-28 pick); the Gmail SMTP road is the fallback
+  // whenever the primary is not itself SMTP and its credential is present.
+  // A road whose credential is absent is skipped, never faked.
+  const smtpConfigured = Boolean(user && pass);
+  const apiConfigured = Boolean(apiKey && fromAddress);
+  const sendOnRoad = async (road, seat, subject, text) => {
+    if (road === "smtp") {
+      await sendOne({ host, port, secure, user, pass, from: user, to: SEAT_MAILBOX[seat], subject, text });
+      return null;
+    }
+    if (road === "resend") {
+      return sendViaApi({ url: "https://api.resend.com/emails", apiKey, from: fromAddress, to: SEAT_MAILBOX[seat], subject, text, provider: "Resend" });
+    }
+    if (road === "brevo") {
+      return sendViaApi({ url: "https://api.brevo.com/v3/smtp/email", apiKey, from: fromAddress, to: SEAT_MAILBOX[seat], subject, text, provider: "Brevo", brevo: true });
+    }
+    throw new Error(`unknown MAN_CAVE_PING_TRANSPORT: ${transport}`);
+  };
+  const roadConfigured = (road) => (road === "smtp" ? smtpConfigured : apiConfigured);
+  const roads = [];
+  if (roadConfigured(transport)) roads.push(transport);
+  if (transport !== "smtp" && smtpConfigured) roads.push("smtp");
+
   const sent = [];
   const failures = [];
+  const detail = [];
   for (const seat of targets) {
-    if (!configured) {
+    if (roads.length === 0) {
       failures.push({ seat, error: NOT_CONFIGURED });
+      detail.push({ seat, road: null, error: NOT_CONFIGURED });
       continue;
     }
     const { subject, text } = buildEmail(input, seat);
-    try {
-      if (transport === "smtp") {
-        await sendOne({ host, port, secure, user, pass, from: user, to: SEAT_MAILBOX[seat], subject, text });
-      } else if (transport === "resend") {
-        await sendViaApi({ url: "https://api.resend.com/emails", apiKey, from: fromAddress, to: SEAT_MAILBOX[seat], subject, text, provider: "Resend" });
-      } else if (transport === "brevo") {
-        await sendViaApi({ url: "https://api.brevo.com/v3/smtp/email", apiKey, from: fromAddress, to: SEAT_MAILBOX[seat], subject, text, provider: "Brevo", brevo: true });
-      } else {
-        throw new Error(`unknown MAN_CAVE_PING_TRANSPORT: ${transport}`);
+    const causes = [];
+    let delivered = null;
+    for (const road of roads) {
+      try {
+        const id = await sendOnRoad(road, seat, subject, text);
+        delivered = { road, id };
+        break;
+      } catch (error) {
+        causes.push(`${road === "smtp" ? "Gmail SMTP" : road[0].toUpperCase() + road.slice(1)}: ${String(error?.message || error).slice(0, 200)}`);
       }
+    }
+    if (delivered) {
       sent.push(seat);
-    } catch (error) {
-      failures.push({ seat, error: String(error?.message || error).slice(0, 300) });
+      detail.push({
+        seat,
+        road: delivered.road,
+        ...(delivered.id ? { id: delivered.id } : {}),
+        ...(causes.length ? { fellBack: true, primaryError: causes[0] } : {}),
+      });
+    } else {
+      const error = causes.join("; ").slice(0, 300);
+      failures.push({ seat, error });
+      detail.push({ seat, road: null, error });
     }
   }
-  process.stdout.write(JSON.stringify({ sent, failures }) + "\n");
+  process.stdout.write(JSON.stringify({ sent, failures, detail }) + "\n");
   process.exit(failures.length ? 2 : 0);
 }
 
