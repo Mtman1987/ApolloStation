@@ -79,12 +79,13 @@ export interface TwitchConsoleProgram {id:string; label:string; roleId:string; p
 // app id with an empty preset.
 const TWITCH_CONSOLE_PROGRAM_ORDER=['streamweaver','hearmeout','nebula-arcade','discord-stream-hub','stellar-core','companion','mountainview'] as const;
 export function buildTwitchConsolePrograms(catalog:readonly {appId:string;name:string}[]):TwitchConsoleProgram[]{
- const byId=new Map(catalog.map(app=>[app.appId,app]));
- return TWITCH_CONSOLE_PROGRAM_ORDER.flatMap(appId=>{const app=byId.get(appId);if(!app)return [];
-  if(app.appId==='streamweaver')return [{id:app.appId,label:app.name,roleId:'bot',presetScopes:SCOPES,needsBot:true,broadcasterPresetScopes:STREAMWEAVER_TWITCH_BROADCASTER_SCOPES}];
-  if(app.appId==='hearmeout')return [{id:app.appId,label:app.name,roleId:'hearmeout-bot',presetScopes:SCOPES,needsBot:true}];
-  return [{id:app.appId,label:app.name,roleId:app.appId,presetScopes:[],needsBot:false}];
- });
+ const byId=new Map(catalog.map(app=>[app.appId,app]));const out:TwitchConsoleProgram[]=[];
+ for(const appId of TWITCH_CONSOLE_PROGRAM_ORDER){const app=byId.get(appId);if(!app)continue;
+  if(app.appId==='streamweaver')out.push({id:app.appId,label:app.name,roleId:'bot',presetScopes:SCOPES,needsBot:true,broadcasterPresetScopes:STREAMWEAVER_TWITCH_BROADCASTER_SCOPES});
+  else if(app.appId==='hearmeout')out.push({id:app.appId,label:app.name,roleId:'hearmeout-bot',presetScopes:SCOPES,needsBot:true});
+  else out.push({id:app.appId,label:app.name,roleId:app.appId,presetScopes:[],needsBot:false});
+ }
+ return out;
 }
 type Pending={tenant:string;owner:string;broadcaster:string;login:string;role:string;expires:number;redirectUri?:string;scopes?:string[]};
 type Connection={tenant:string;owner:string;broadcaster:string;channel:string;account:string;login:string;role:string;desired:number};
