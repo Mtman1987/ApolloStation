@@ -168,6 +168,8 @@ export class SubActionExecutor {
         result = await SubActionHandlers.Media.handlePlaySound(subAction, context);
       } else if (subAction.type === SubActionType.VOICE_REPLY_PROMPT) {
         result = await this.handleVoiceReplyPrompt(subAction, context);
+      } else if (subAction.type === SubActionType.ADD_ACTIVE_CHATTER) {
+        result = await SubActionHandlers.Variables.handleAddActiveChatter(subAction, context);
       }
       
       // Network Handlers
