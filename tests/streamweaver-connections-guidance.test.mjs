@@ -412,25 +412,29 @@ test('A populated add box survives fleet refreshes: only its note and authorize 
     setPage: () => {}, field: () => '', button: () => '',
     esc: String, encodeURIComponent, api: async () => ({}), status: () => {},
   });
+  // The staged results were built inside the VM realm; compare a
+  // host-realm copy so deepEqual judges the values, not the prototypes.
+  const stageOut = JSON.parse(JSON.stringify(stage));
   // First sync populates the box from the fleet; the note follows the
   // linked broadcaster (hidden) and Authorize enables with a scope
   // checked and a broadcaster resolved.
-  assert.deepEqual(stage.afterPopulate, { assignments: 1, noteHidden: true, btnDisabled: false });
+  assert.deepEqual(stageOut.afterPopulate, { assignments: 1, noteHidden: true, btnDisabled: false });
   assert.match(slotHtml, /data-twitch-add-ready/);
   // A later refresh — even with a changed fleet payload — must not
   // rebuild the box: the owner's program pick, open scopes panel and
   // checked scopes live only in that DOM.
-  assert.deepEqual(stage.afterSecond, { assignments: 1, noteHidden: true, btnDisabled: false });
+  assert.deepEqual(stageOut.afterSecond, { assignments: 1, noteHidden: true, btnDisabled: false });
   // When the broadcaster link goes away, only the note follows.
-  assert.deepEqual(stage.afterUnlink, { assignments: 1, noteHidden: false });
+  assert.deepEqual(stageOut.afterUnlink, { assignments: 1, noteHidden: false });
 });
 
 test('The fleet refresh redraws rows only when the payload changed, and never writes the add box', () => {
   const js = streamWeaverBrowserJs();
   const start = js.indexOf('async function twitchBotFleet()');
-  const end = js.indexOf('async function youtubeConnections()', start);
+  const endMark = 'if(!fleetState)node.textContent=e.message}}';
+  const end = js.indexOf(endMark, start);
   assert.ok(start >= 0 && end > start);
-  const body = js.slice(start, end);
+  const body = js.slice(start, end + endMark.length);
   // The redraw is guarded on the serialized fleet: an unchanged poll
   // leaves the rows, the corner and the scroll position untouched.
   assert.match(body, /JSON\.stringify\(value\)/);
@@ -438,4 +442,5 @@ test('The fleet refresh redraws rows only when the payload changed, and never wr
   // The add box is serviced by its own preserving sync, not by the redraw.
   assert.match(body, /syncTwitchAddBox\(value\)/);
   assert.doesNotMatch(body, /data-twitch-add/);
+  assert.doesNotMatch(body, /twitchAddHtml/);
 });
