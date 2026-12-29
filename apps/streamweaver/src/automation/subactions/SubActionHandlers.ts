@@ -229,6 +229,59 @@ export class VariableHandlers {
     };
   }
 
+  /**
+   * Add Active Chatter (registry id 7002): keep the tenant's
+   * active-chatters list current for voice matching. The list lives
+   * in the `activeChatters` global variable (comma-joined, the same
+   * persisted tenant store as other global variables) so a later
+   * automation -- the voice-command handler reads an
+   * `activeChatters` variable -- sees who has been chatting.
+   * Matching is case-insensitive, a leading @ is dropped, a repeat
+   * chatter moves to the end (most recently active), and the list
+   * keeps only the 100 most recent names so the persisted variable
+   * cannot grow without bound.
+   */
+  static async handleAddActiveChatter(subAction: SubAction, context: ExecutionContext): Promise<SubActionHandlerResult> {
+    let username = replaceVariables(String(subAction.username ?? subAction.userName ?? ''), context).trim();
+    // The registry placeholder is %user%, which replaceVariables does
+    // not resolve from the context itself; fall back to the chatter
+    // who triggered this automation.
+    if (!username || username === '%user%' || username === '%userName%') {
+      username = String(context.userName || context.user || '').trim();
+    }
+    username = username.replace(/^@+/, '').trim();
+    if (!username || username.includes('%')) {
+      return { success: false, error: 'Add Active Chatter: no username was given, so nobody was added.' };
+    }
+
+    await this.ensureStoreLoaded(context.tenantId);
+    const globalVariables = this.globalVariablesByTenant.get(this.tenantKey(context.tenantId))!;
+    const stored = globalVariables.get('activeChatters');
+    const existing: string[] = (Array.isArray(stored) ? stored : String(stored ?? '').split(','))
+      .map((name: any) => String(name).trim().replace(/^@+/, ''))
+      .filter(Boolean);
+
+    const activeChatters = existing
+      .filter(name => name.toLowerCase() !== username.toLowerCase())
+      .concat(username)
+      .slice(-100);
+
+    globalVariables.set('activeChatters', activeChatters.join(','));
+    if (typeof window === 'undefined') {
+      const { setGlobalVariable } = await import('../automation-variables-store.js');
+      await setGlobalVariable('activeChatters', activeChatters.join(','), context.tenantId);
+    }
+
+    return {
+      success: true,
+      variables: {
+        activeChatters,
+        activeChatterCount: activeChatters.length,
+        activeChatter: username,
+      },
+    };
+  }
+
   static async handleSetArgument(subAction: SubAction, context: ExecutionContext): Promise<SubActionHandlerResult> {
     const variableName = subAction.variableName!;
     const value = replaceVariables(subAction.value || '', context);

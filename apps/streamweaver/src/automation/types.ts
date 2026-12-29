@@ -251,7 +251,10 @@ export enum SubActionType {
   EXECUTE_CODE = 99999,
 
   // StreamWeaver browser-assisted actions
-  VOICE_REPLY_PROMPT = 9101
+  VOICE_REPLY_PROMPT = 9101,
+
+  // Voice control (id already advertised in SubActionRegistry)
+  ADD_ACTIVE_CHATTER = 7002
 }
 
 export interface ActionQueue {
