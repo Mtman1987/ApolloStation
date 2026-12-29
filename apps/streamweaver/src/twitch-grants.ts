@@ -5,8 +5,21 @@ import type { StreamWeaverTwitchGrantSourceV1, StreamWeaverTwitchGrantResultV1 }
 export const STREAMWEAVER_TWITCH_COMMAND_SCOPES:Readonly<Record<string,readonly string[]>>=Object.freeze({
   "events:read":[],"events:rewards":["channel:manage:redemptions"],"events:follow":["moderator:read:followers"],"events:subscriptions":["channel:read:subscriptions"],"events:cheer":["bits:read"],"rewards:manage":["channel:manage:redemptions"],"chatters:read":["moderator:read:chatters"],"clips:read":[],"rewards:read":["channel:read:redemptions"],
   "clips:write":["clips:edit"],"followers:read":["moderator:read:followers"],"streams:read":[],
-  "channel:manage":["channel:manage:broadcast"],"ads:manage":["channel:manage:ads","channel:read:ads"],"shoutouts:manage":["moderator:manage:shoutouts"],"users:read":[],"moderation:manage":["moderation:ban","moderator:manage:banned_users"],"chat-messages:manage":["moderator:manage:chat_messages"],"chat-settings:manage":["moderator:manage:chat_settings"],"raids:manage":["channel:manage:raids"],"polls:manage":["channel:manage:polls"],
+  "channel:manage":["channel:manage:broadcast"],"ads:manage":["channel:manage:ads","channel:read:ads"],"shoutouts:manage":["moderator:manage:shoutouts"],"users:read":[],"moderation:manage":["moderator:manage:banned_users"],"chat-messages:manage":["moderator:manage:chat_messages"],"chat-settings:manage":["moderator:manage:chat_settings"],"raids:manage":["channel:manage:raids"],"polls:manage":["channel:manage:polls"],
 });
+/** The full scope set the broadcaster's single authorization asks for
+ * up front: the union of every command capability's scopes. MT's
+ * ruling, 2026-12-29 00:54 CST: linking the broadcaster is the one
+ * authorization and it carries everything — there is no second
+ * permissions step. Every name in this set is verified against the
+ * scopes Twitch actually issues (audit filed in SLICE-21, 2026-12-29,
+ * and enforced by tests/streamweaver-twitch-grants.test.mjs): a name
+ * Twitch does not issue fails the ENTIRE authorization at
+ * id.twitch.tv, which is how the invented "moderation:ban" — removed
+ * from the moderation:manage entry above, where the real scope
+ * moderator:manage:banned_users already stood — killed the old
+ * permissions step on 2026-12-29. */
+export const STREAMWEAVER_TWITCH_BROADCASTER_SCOPES:readonly string[]=Object.freeze([...new Set(Object.values(STREAMWEAVER_TWITCH_COMMAND_SCOPES).flat())]);
 export class SpmtStreamWeaverTwitchGrantSource implements StreamWeaverTwitchGrantSourceV1 {
   constructor(private readonly broker:Pick<SpmtClient,"issueProviderGrant">,private readonly broadcaster:(tenantId:string)=>string|undefined,private readonly allowWrites:boolean){}
   async getGrant(input:{tenantId:string;capability:string}):Promise<StreamWeaverTwitchGrantResultV1>{

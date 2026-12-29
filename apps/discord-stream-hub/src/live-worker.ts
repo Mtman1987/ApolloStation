@@ -152,7 +152,13 @@ export class SpmtDshTwitchGrantSource implements DshTwitchGrantSourceV1 {
   async getClipGrant(tenantId:string){
     if(!this.directory.providerUserId(tenantId,"twitch"))return {status:"unavailable" as const,reason:"Twitch is not connected for Discord Stream Hub"};
     try{
-      const grant=await this.client.issueProviderGrant(tenantId,"twitch",this.directory.providerUserId(tenantId,"twitch"),"dsh-clip-media",["clips:read"],300);
+      // Helix clip reads are scope-free and Twitch issues no
+      // "clips:read" scope — demanding it made this grant unissuable
+      // by any real Twitch credential, so the clip road reported
+      // reauthorization-required forever (SLICE-21 scope audit,
+      // 2026-12-29; the StreamWeaver clips:read capability is
+      // scope-free in its map for the same reason).
+      const grant=await this.client.issueProviderGrant(tenantId,"twitch",this.directory.providerUserId(tenantId,"twitch"),"dsh-clip-media",[],300);
       const clientId=grant.credential.metadata.clientId;
       if(!clientId)return {status:"reauthorization-required" as const,reason:"Twitch grant does not include its public client id"};
       return {status:"ready" as const,clientId,accessToken:grant.credential.accessToken,expiresAt:grant.expiresAt};
