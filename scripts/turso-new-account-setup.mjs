@@ -108,9 +108,20 @@ async function main() {
   // first location — the choice is printed either way. This reads only
   // the NEW account's own metadata; nothing is read from the old account.
   const locationsRaw = await platform("/locations", platformToken);
-  const locationCodes = (Array.isArray(locationsRaw) ? locationsRaw : locationsRaw.locations ?? []).map((entry) =>
-    typeof entry === "string" ? entry : entry.code ?? entry.name ?? "",
-  ).filter(Boolean);
+  // The platform's answer shape is its own: run 52453508004 proved the
+  // /v1/locations response is neither a bare array nor an object with an
+  // array under .locations — the value under .locations is an OBJECT
+  // keyed by location code, and the inherited parser died on .map.
+  // Normalize all three shapes (bare array, array under .locations,
+  // object keyed by code) instead of assuming one.
+  const locationsValue = locationsRaw?.locations ?? locationsRaw;
+  const locationCodes = Array.isArray(locationsValue)
+    ? locationsValue
+        .map((entry) => (typeof entry === "string" ? entry : (entry?.code ?? entry?.name ?? "")))
+        .filter(Boolean)
+    : locationsValue && typeof locationsValue === "object"
+      ? Object.keys(locationsValue)
+      : [];
   console.log(`account locations: ${locationCodes.join(", ")}`);
   const chosenLocation =
     locationCodes.find((code) => code === PREFERRED_LOCATION) ??
