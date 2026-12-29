@@ -85,31 +85,49 @@ async function main() {
   const org = orgs[0].slug;
   console.log(`organization: ${org} (${orgs.length} listed)`);
 
+  // Location naming is the account's own: MT ordered iad to match the old
+  // database, but the platform's location keys are its cloud-region codes
+  // (the old database's hostname carries aws-us-east-1, and a literal
+  // "iad" is refused as an invalid location — run 52451129109). Ask the
+  // account for its location list and reconcile: a literal iad if the
+  // account offers one, else the old database's own region code, else
+  // the account's first location — the choice is printed either way.
+  const locationsRaw = await platform("/locations", platformToken);
+  const locationCodes = (Array.isArray(locationsRaw) ? locationsRaw : locationsRaw.locations ?? []).map((entry) =>
+    typeof entry === "string" ? entry : entry.code ?? entry.name ?? "",
+  ).filter(Boolean);
+  console.log(`account locations: ${locationCodes.join(", ")}`);
+  const oldRegion = /libsql:\/\/[^/]*?\.([a-z]{3}-[a-z]+-\d)\.turso\.io/.exec(oldUrl)?.[1] ?? null;
+  const chosenLocation =
+    locationCodes.find((code) => code === PREFERRED_LOCATION) ??
+    locationCodes.find((code) => code === oldRegion) ??
+    locationCodes.find((code) => code.endsWith("us-east-1")) ??
+    locationCodes[0];
+  if (!chosenLocation) throw new Error("The account lists no locations to create a group in");
+  console.log(`chosen location: ${chosenLocation} (ordered: ${PREFERRED_LOCATION}; old database region: ${oldRegion ?? "unknown"})`);
+
   const groupsRaw = await platform(`/organizations/${org}/groups`, platformToken);
   const groups = Array.isArray(groupsRaw) ? groupsRaw : groupsRaw.groups ?? [];
   if (groups.length === 0) {
     // A fresh account can have no groups at all (first run of this setup,
     // 2026-12-29: org listed, zero groups). The account has no default to
-    // follow, so create the default group at the ordered location.
+    // follow, so create the default group at the reconciled location.
     const createdGroup = await platform(`/organizations/${org}/groups`, platformToken, {
       method: "POST",
-      body: JSON.stringify({ name: "default", location: PREFERRED_LOCATION }),
+      body: JSON.stringify({ name: "default", location: chosenLocation }),
     });
     const groupObject = createdGroup.group ?? createdGroup;
     groups.push(groupObject);
-    console.log(`group created: default (locations ${PREFERRED_LOCATION})`);
+    console.log(`group created: default (location ${chosenLocation})`);
   }
   for (const group of groups) {
     console.log(`group: ${group.name} primary=${group.primary ?? "unknown"} locations=${(group.locations ?? []).join(",")}`);
   }
   const group =
-    groups.find((candidate) => candidate.primary === PREFERRED_LOCATION) ??
+    groups.find((candidate) => candidate.primary === chosenLocation) ??
     groups.find((candidate) => candidate.name === "default") ??
     groups[0];
   console.log(`chosen group: ${group.name} (primary location ${group.primary ?? "unknown"})`);
-  if (group.primary !== PREFERRED_LOCATION) {
-    console.log(`note: no group with primary location ${PREFERRED_LOCATION}; following the account's own group as instructed`);
-  }
 
   // 2. The database: reuse if present, else create in the chosen group.
   const databases = await platform(`/organizations/${org}/databases`, platformToken);
@@ -207,7 +225,7 @@ async function main() {
   await sealSecret("TURSO_DATABASE_URL", newUrl);
   await sealSecret("NODE1_TURSO_AUTH_TOKEN", newToken);
   await sealSecret("NODE2_TURSO_AUTH_TOKEN", newToken);
-  console.log(`setup complete: database=${DATABASE_NAME} group=${group.name} location=${group.primary ?? "unknown"}`);
+  console.log(`setup complete: database=${DATABASE_NAME} group=${group.name} location=${group.primary ?? chosenLocation}`);
 }
 
 await main();
