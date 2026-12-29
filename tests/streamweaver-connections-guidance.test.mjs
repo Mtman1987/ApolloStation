@@ -3,77 +3,136 @@ import test from 'node:test';
 import vm from 'node:vm';
 import { streamWeaverBrowserJs } from '../apps/streamweaver/dist/web-client.js';
 
-test('Connections guides broadcaster and personal bot separately without prescribing another account', () => {
-  const js = streamWeaverBrowserJs();
-  const start = js.indexOf('function drawIntegrations()');
+// MT's connections page, ported from his donor repo (Mtman1987/streamweaver,
+// src/app/(app)/integrations/page.tsx) under his rulings of 2026-12-29
+// 01:52/02:04/02:08/02:09 CST: one card per service; inside a card each
+// connection is one row — state mark, name (+ @handle), one short line, and
+// the row's button. No dropdown pickers, no account selections, no
+// explanatory paragraphs. The account is chosen on Twitch's own page
+// (the PR #999 road); the single link authorization carries the full scope
+// set up front (PR #1073), so no permissions step exists anywhere.
+function integrationsSlice(js) {
+  const start = js.indexOf('function accountRow');
   const end = js.indexOf('function drawEconomy()', start);
   assert.ok(start >= 0 && end > start);
-  let html;
-  vm.runInNewContext(js.slice(start, end) + ';drawIntegrations();', {
-    owner: () => true,
-    control: { tenantId: 'owner-workspace', providerLinks: [], connections: [] },
-    setPage: (id, value) => { assert.equal(id, 'integrations'); html = value; },
-    field: () => '', button: () => '', esc: String, encodeURIComponent,
-  });
-  assert.match(html, /Twitch account that owns your channel/);
-  // MT's 2026-12-29 ruling: there is no broadcaster permissions step.
-  // The one link authorization carries the full scope set up front, the
-  // page says so, and no permissions button exists anywhere in the flow.
-  assert.match(html, /no second permissions step later/);
-  assert.doesNotMatch(html, /Authorize broadcaster permissions/);
-  assert.doesNotMatch(html, /Broadcaster permissions/);
-  assert.match(html, /authorize that separate bot account on Twitch’s own page/);
-  assert.match(html, /account you authorize on Twitch is the bot that gets connected/);
-  assert.match(html, /no bot username to type here/);
-  // MT's 2026-12-27 ruling: the bot authorization takes the broadcaster
-  // authorization's shape — an account picker first, then one Authorize —
-  // and the old Bot role dropdown parallel path is gone.
-  assert.match(html, /Bot account<select name="botAccount" data-twitch-bot-accounts/);
-  assert.match(html, /New bot account/);
-  assert.match(html, /same choose-then-authorize shape as your broadcaster/);
-  assert.doesNotMatch(html, /Bot role/);
-  assert.doesNotMatch(html, /data-twitch-bot-roles/);
-  assert.doesNotMatch(html, /<strong>mtman1987<\/strong>|<strong>spacemountainlive<\/strong>/);
-});
+  return js.slice(start, end);
+}
 
-test('Connections reads the Account provider links instead of asking to link again', () => {
+function drawPage(control) {
   const js = streamWeaverBrowserJs();
-  const start = js.indexOf('function drawIntegrations()');
-  const end = js.indexOf('function drawEconomy()', start);
-  assert.ok(start >= 0 && end > start);
   let html;
-  vm.runInNewContext(js.slice(start, end) + ';drawIntegrations();', {
+  vm.runInNewContext(integrationsSlice(js) + ';drawIntegrations();', {
     owner: () => true,
-    control: { tenantId: 'owner-workspace', connections: [], twitch: { broadcasterId: '' },
-      providerLinks: [
-        { provider: 'twitch', providerUserId: '111', displayName: 'CaptainLive', revokedAt: null },
-        { provider: 'discord', providerUserId: '222', displayName: 'CaptainDiscord', revokedAt: null },
-      ] },
+    control,
     setPage: (id, value) => { assert.equal(id, 'integrations'); html = value; },
-    field: () => '', button: () => '', esc: String, encodeURIComponent,
+    field: () => '', button: (label) => '<button>' + label + '</button>',
+    esc: String, encodeURIComponent, api: async () => ({}), status: () => {},
   });
-  assert.match(html, /Twitch already linked/);
-  assert.match(html, /same linked accounts as your Apollo Account page/);
-  assert.match(html, /CaptainLive/);
-  assert.match(html, /Discord is already linked as/);
-  assert.match(html, /CaptainDiscord/);
-  assert.match(html, /command broadcaster/);
+  return html;
+}
+
+test('Connections is MT\u2019s donor page shape: service cards, one row per connection, one button per row', () => {
+  const html = drawPage({ tenantId: 'owner-workspace', providerLinks: [], connections: [] });
+  // Twitch card, donor subtitle and rows, donor words.
+  assert.match(html, /<h3>Twitch<\/h3><p>Stream to Twitch and interact with your chat<\/p>/);
+  assert.match(html, /Broadcaster/);
+  assert.match(html, /Your main Twitch account — connected when you sign in/);
+  assert.match(html, /\/v1\/identity\/providers\/twitch\/start\?tenantId=owner-workspace&amp;returnTo=streamweaver">Connect<\/a>/);
+  assert.match(html, /Stream Bot/);
+  assert.match(html, /Optional\. Must be a different account than Broadcaster if you connect one/);
+  assert.match(html, /data-twitch-bot-start="bot"[^>]*>Connect Optional Bot<\/button>/);
+  // YouTube card, donor row.
+  assert.match(html, /<h3>YouTube<\/h3><p>Stream to YouTube and manage live chat<\/p>/);
+  assert.match(html, /Connect your YouTube channel for live chat integration/);
+  assert.match(html, /\/v1\/identity\/providers\/youtube\/start\?purpose=chat&amp;tenantId=owner-workspace">Connect<\/a>/);
+  // OBS card: Apollo's road is the Companion pairing (Devices page button).
+  assert.match(html, /<h3>OBS Studio<\/h3>/);
+  assert.match(html, /Pair a device in Companion/);
+  // The overcomplicated shape is gone: no pickers, no selections, no
+  // paragraphs of explanation, no permissions step.
+  assert.doesNotMatch(html, /<select/);
+  assert.doesNotMatch(html, /Choose a linked Twitch account/);
+  assert.doesNotMatch(html, /New bot account/);
+  assert.doesNotMatch(html, /Authorize bot account/);
+  assert.doesNotMatch(html, /Twitch bot accounts/);
+  assert.doesNotMatch(html, /same choose-then-authorize shape/);
   assert.doesNotMatch(html, /First link the Twitch account/);
-  assert.doesNotMatch(html, /Sign in with Twitch &amp; link broadcaster/);
+  assert.doesNotMatch(html, /Broadcaster permissions/);
+  assert.doesNotMatch(html, /data-twitch-bot-accounts/);
+  assert.doesNotMatch(html, /data-sw-form="twitch"/);
 });
 
-test('Unlinked Connections link starts return to StreamWeaver', () => {
-  const js = streamWeaverBrowserJs();
-  const start = js.indexOf('function drawIntegrations()');
-  const end = js.indexOf('function drawEconomy()', start);
-  let html;
-  vm.runInNewContext(js.slice(start, end) + ';drawIntegrations();', {
-    owner: () => true,
-    control: { tenantId: 'owner-workspace', providerLinks: [], connections: [] },
-    setPage: (id, value) => { html = value; },
-    field: () => '', button: () => '', esc: String, encodeURIComponent,
+test('Linked broadcaster renders as a connected row with its handle, not a picker', () => {
+  const html = drawPage({
+    tenantId: 'owner-workspace', connections: [], twitch: { broadcasterId: '111' },
+    providerLinks: [
+      { provider: 'twitch', providerUserId: '111', displayName: 'CaptainLive', revokedAt: null },
+      { provider: 'discord', providerUserId: '222', displayName: 'CaptainDiscord', revokedAt: null },
+    ],
   });
-  assert.match(html, /returnTo=streamweaver/);
+  assert.match(html, /@CaptainLive/);
+  assert.doesNotMatch(html, /Twitch already linked/);
+  assert.doesNotMatch(html, /<select/);
+  assert.doesNotMatch(html, /Save broadcaster/);
+});
+
+test('Fleet state drives the rows: credential, bot connection, pinned roles, configured pill state', () => {
+  const js = streamWeaverBrowserJs();
+  let rows;
+  vm.runInNewContext(integrationsSlice(js) + ';capture(twitchRowsHtml(fleetIn));', {
+    owner: () => true,
+    control: {
+      tenantId: 'owner-workspace', twitch: { broadcasterId: '111' },
+      providerLinks: [{ provider: 'twitch', providerUserId: '111', displayName: 'CaptainLive', revokedAt: null }],
+    },
+    setPage: () => {}, field: () => '', button: () => '',
+    esc: String, encodeURIComponent, api: async () => ({}), status: () => {},
+    fleetIn: {
+      configured: true, authorizationOrigin: 'https://spmt.example',
+      broadcasters: [{ providerUserId: '111', login: 'captainlive', state: 'active' }],
+      roles: [
+        { roleId: 'the-count', login: 'thecountspmt' },
+        { roleId: 'space-mountain-bot', login: 'stellabot87' },
+        { roleId: 'community-bot', login: 'communitybot' },
+      ],
+      connections: [{ tenantId: 'owner-workspace', broadcasterId: '111', channel: 'captainlive', login: 'captainbot', role: 'bot', desired: true, state: 'active', eligible: true }],
+    },
+    capture: (v) => { rows = v; },
+  });
+  // Broadcaster credential stored: Re-authorize + Disconnect (Apollo's
+  // existing disconnect road, the donor's two-button connected pattern).
+  assert.match(rows, /data-twitch-bot-disconnect="111" data-twitch-disconnect-role="broadcaster">Disconnect<\/button>/);
+  assert.match(rows, /Re-authorize<\/a>/);
+  // Stream Bot connected: donor's connected line and the bot's handle.
+  assert.match(rows, /Your dedicated chat bot account/);
+  assert.match(rows, /@captainbot/);
+  // The Count row: donor words, donor handle casing, owner-locked button.
+  assert.match(rows, /The Count/);
+  assert.match(rows, /@TheCountSPMT/);
+  assert.match(rows, /Owner-locked community character\. Only the pinned TheCountSPMT Twitch ID can re-authorize this connection\./);
+  assert.match(rows, /data-twitch-bot-start="the-count"[^>]*>Authorize The Count<\/button>/);
+  // Stella row and Community Bot row from the donor's owner section.
+  assert.match(rows, /Stella — SpaceMountainLive Bot/);
+  assert.match(rows, /data-twitch-bot-start="space-mountain-bot"[^>]*>Authorize Stella<\/button>/);
+  assert.match(rows, /Community Bot/);
+  assert.match(rows, /Optional shared bot for Chat Tag and cross-stream features\. StreamWeaver still works without it\./);
+  assert.match(rows, /data-twitch-bot-start="community-bot"[^>]*>Connect<\/button>/);
+});
+
+test('No pinned roles in the fleet means no invented rows, and an unconfigured fleet disables bot starts', () => {
+  const js = streamWeaverBrowserJs();
+  let rows;
+  vm.runInNewContext(integrationsSlice(js) + ';capture(twitchRowsHtml(fleetIn));', {
+    owner: () => true,
+    control: { tenantId: 'owner-workspace', twitch: { broadcasterId: '' }, providerLinks: [] },
+    setPage: () => {}, field: () => '', button: () => '',
+    esc: String, encodeURIComponent, api: async () => ({}), status: () => {},
+    fleetIn: { configured: false, authorizationOrigin: '', broadcasters: [], roles: [], connections: [] },
+    capture: (v) => { rows = v; },
+  });
+  assert.doesNotMatch(rows, /The Count/);
+  assert.doesNotMatch(rows, /Community Bot/);
+  assert.match(rows, /data-twitch-bot-start="bot" disabled>Connect Optional Bot<\/button>/);
 });
 
 test('Connections status loads immediately after drawing the controls', async () => {
