@@ -180,6 +180,10 @@ export enum SubActionType {
   OBS_SET_BROWSER_SOURCE = 32,
   GET_USER_INFO = 50,
   GET_USER_INFO_BY_LOGIN = 51,
+
+  // AI memory (ids already advertised in SubActionRegistry)
+  AI_MEMORY_CONVERSATION = 7010,
+  AI_MEMORY_CLEAR = 7011,
   
   // Variables (matching Streamer.bot)
   GET_GLOBAL_VAR = 121,

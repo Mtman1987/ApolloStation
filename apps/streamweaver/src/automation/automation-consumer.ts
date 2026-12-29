@@ -20,6 +20,8 @@ import {
   type AutomationTwitchSlowModeRequest,
   type AutomationTwitchUserInfo,
   type AutomationTwitchUserInfoRequest,
+  type AutomationAiMemoryRequest,
+  type AutomationAiMemoryResult,
   type AutomationYouTubeStreamInfo,
 } from "./automation-host.js";
 import { bindAutomationVariablesStore } from "./automation-variables-store.js";
@@ -80,6 +82,10 @@ export interface StreamWeaverAutomationConsumerOptions {
   discordChannel?: (tenantId: string, operation: "create" | "delete", guildId: string, channelName: string, channelType: string, channelId: string) => Promise<void>;
   discordReaction?: (tenantId: string, channelId: string, messageId: string, emoji: string) => Promise<void>;
   discordPresence?: (tenantId: string, status: string, activity: string, activityType: string) => Promise<void>;
+  aiMemoryConversation?: (
+    tenantId: string,
+    request: AutomationAiMemoryRequest,
+  ) => Promise<AutomationAiMemoryResult>;
   youtubeSend?: (tenantId: string, message: string) => Promise<void>;
   youtubeDelete?: (tenantId: string, messageId: string) => Promise<void>;
   youtubeTimeout?: (tenantId: string, userId: string, durationSeconds: number) => Promise<void>;
@@ -194,6 +200,9 @@ export class StreamWeaverAutomationConsumer {
       ...(options.botName ? { botName: options.botName } : {}),
       ...(options.broadcastUser
         ? { broadcastUser: options.broadcastUser }
+        : {}),
+      ...(options.aiMemoryConversation
+        ? { aiMemoryConversation: options.aiMemoryConversation }
         : {}),
     });
   }

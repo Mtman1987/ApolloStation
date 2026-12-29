@@ -160,6 +160,24 @@ export interface AutomationYouTubeStreamInfo {
   viewerCount: number | null;
 }
 
+export interface AutomationAiMemoryRequest {
+  /** Username from the sub-action field; must be the triggering
+   * chatter, the only identity the automation context can prove. */
+  username: string;
+  /** Resolved identity for the triggering chatter, filled by the
+   * host from the execution context; callers leave it unset. */
+  userId?: string;
+  message: string;
+  personality?: string;
+  /** Stable per-user conversation id; clearing memory rotates it. */
+  conversationId: string;
+}
+
+export interface AutomationAiMemoryResult {
+  text: string;
+  jobId: string;
+}
+
 export interface AutomationHostServices {
   economy?: StreamWeaverEconomyStoreV1;
   pokemon?: StreamWeaverPokemonStore;
@@ -360,6 +378,15 @@ export interface AutomationHostServices {
    * surfaces plainly; a viewer count YouTube does not report is
    * null, never a fake zero. */
   youtubeStreamInfo?: (tenantId: string) => Promise<AutomationYouTubeStreamInfo>;
+  /** Runs one AI conversation turn with server-side memory for the
+   * triggering chatter (registry id 7010) and resolves with the
+   * assistant's reply text. The consumer binds this to the SPMT
+   * community assistant with remember=true and a stable per-user
+   * conversation id; unbound or unavailable fails plainly. */
+  aiMemoryConversation?: (
+    tenantId: string,
+    request: AutomationAiMemoryRequest,
+  ) => Promise<AutomationAiMemoryResult>;
   /** The tenant's configured bot name, for `{{BOT_NAME}}` command triggers. */
   botName?: (tenantId: string) => string | undefined;
   /** The tenant's Twitch channel login, for `%broadcastUser%` variables. */
@@ -426,6 +453,31 @@ function pointsResult(
     totalEarned: wallet.totalEarned,
     level: Math.max(1, Math.floor(wallet.balance / 100) + 1),
   };
+}
+
+export async function runAiMemoryConversation(
+  request: AutomationAiMemoryRequest,
+  tenantId?: string,
+): Promise<AutomationAiMemoryResult> {
+  // Unbound must not look like a reply: the consumer binds this to
+  // the SPMT community assistant, and a host without it has no AI
+  // road and no memory to remember with.
+  if (!services.aiMemoryConversation) {
+    throw new Error(
+      "AI memory conversation is not connected to the Apollo automation host",
+    );
+  }
+  const context = currentAutomationContext();
+  if (
+    !context?.userId ||
+    !context.username ||
+    context.username.toLowerCase() !== request.username.toLowerCase()
+  ) {
+    throw new Error(
+      "AI memory conversation runs for the triggering chatter only; no identity road exists for another username",
+    );
+  }
+  return services.aiMemoryConversation(requireTenant(tenantId), { ...request, userId: context.userId });
 }
 
 export async function getPoints(
