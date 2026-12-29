@@ -46,9 +46,9 @@ jobs:
           set +e
           node --test $FILES > /tmp/testout.txt 2>&1
           echo "exit=$?"
-          grep -E "^ℹ (tests|pass|fail)" /tmp/testout.txt || true
+          grep -E "^. (tests|pass|fail)" /tmp/testout.txt || true
           grep -E "^✖ " /tmp/testout.txt | head -40 || true
-          grep -E "^(ℹ tests|ℹ pass|ℹ fail) " /tmp/testout.txt > /tmp/totals.txt || true
+          grep -E "^. (tests|pass|fail) " /tmp/testout.txt > /tmp/totals.txt || true
           grep -E "^✖ " /tmp/testout.txt | head -40 > /tmp/failnames.txt || true
           exit 0
       - name: Post the result to issue 775
