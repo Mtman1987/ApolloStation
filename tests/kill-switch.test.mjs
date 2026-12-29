@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,6 +20,7 @@ const runtimeSource = await readFile(new URL("../apps/streamweaver/src/provider-
 const ingress = await readFile(new URL("../scripts/hostless/node2-ingress.mjs", import.meta.url), "utf8");
 const {
   KillSwitchCoverStore,
+  KillSwitchDurableStore,
   KillSwitchEventSubListener,
   KillSwitchSwitchListStore,
   StreamWeaverProviderRuntime,
@@ -95,7 +96,9 @@ test("runtime hears the trigger on the switch's own EventSub road, not the gatew
   assert.match(runtimeSource, /applyKillSwitchMessage\(message\)/);
   assert.match(runtimeSource, /evaluateKillSwitchTrigger\(message, this\.killSwitchSwitchLists\.get\(listKey\), \{ anySender: this\.killSwitchAnySender \}\)/);
   assert.match(runtimeSource, /evaluateKillSwitchListCommand\(message\)/);
-  assert.match(runtimeSource, /new KillSwitchCoverStore\(options\.databasePath\)/);
+  assert.match(runtimeSource, /new KillSwitchCoverStore\(options\.databasePath, \{/);
+  assert.match(runtimeSource, /resolveKillSwitchDurableOptions\(options\.databasePath, options\.simulation === true\)/);
+  assert.match(runtimeSource, /killSwitchCoverReady/);
   assert.match(runtimeSource, /new KillSwitchSwitchListStore\(/);
   assert.match(runtimeSource, /kill-switch listener failed; continuing/);
   assert.match(runtimeSource, /killSwitchListener\?\.start\(\)/);
@@ -544,4 +547,160 @@ test("runtime in the test phase (the shipped default): a stranger's !cover lands
     await say(chatFrame({ user: "someviewer", userId: "222", text: "!switchadd @someviewer" }), "rejected: sender someviewer is not the broadcaster of #spacemountainlive, and only the broadcaster changes the switch list");
     assert.equal(covered(), false);
   } finally { await runtime.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ---------- Durable memory: the cover and the selection outlive the snapshot chain ----------
+
+// The seams KillSwitchCoverStore and StreamWeaverRuntimeSettingsStore
+// consume, backed by a real KillSwitchDurableStore over a sqlite file
+// standing in for the durable store (the same record road production
+// runs in turso mode on Node 2).
+const durableSeam = (durable) => ({
+  readCoverState: async (tenantId, channelId) => {
+    const state = await durable.coverState(tenantId, channelId);
+    return state.kind === "covered"
+      ? { kind: "covered", coveredUntil: state.record.coveredUntil, updatedAt: state.record.updatedAt }
+      : state.kind === "cleared"
+        ? { kind: "cleared", clearedAt: state.tombstone.clearedAt }
+        : { kind: "none" };
+  },
+  writeCover: (record) => durable.writeCover(record),
+  writeCleared: (record) => durable.writeCleared(record.tenantId, record.channelId, record.clearedAt),
+});
+const selectionSeam = (durable) => ({
+  readSelection: async (tenantId) => {
+    const record = await durable.readTwitchSelection(tenantId);
+    return record ? { broadcasterId: record.broadcasterId, updatedAt: record.updatedAt } : undefined;
+  },
+  writeSelection: (record) => durable.writeTwitchSelection(record),
+});
+const settle = () => new Promise((resolve) => setTimeout(resolve, 25));
+
+test("Defect Two: a cover cleared before a restart stays cleared when the restart restores an older snapshot", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "kill-switch-durable-"));
+  const databasePath = join(dir, "streamweaver.sqlite");
+  const snapshotPath = join(dir, "snapshot.sqlite");
+  const durablePath = join(dir, "durable.sqlite");
+  try {
+    const durable = new KillSwitchDurableStore({ databasePath: durablePath, mode: "sqlite" });
+    const seam = durableSeam(durable);
+    const first = new KillSwitchCoverStore(databasePath, seam);
+    first.setCover("spacemountainlive", "mtman1987", "2999-01-01T00:10:00.000Z", "2026-12-29T19:23:12.000Z");
+    await settle();
+    first.close();
+    // The whole-file snapshot the restart will restore is taken now —
+    // it holds the cover, exactly like the 19:24:20Z snapshot did.
+    copyFileSync(databasePath, snapshotPath);
+    const second = new KillSwitchCoverStore(databasePath, seam);
+    second.clearCover("spacemountainlive", "mtman1987");
+    await settle();
+    second.close();
+    // The restart: the live file is replaced by the older snapshot.
+    rmSync(databasePath, { force: true });
+    copyFileSync(snapshotPath, databasePath);
+    const third = new KillSwitchCoverStore(databasePath, seam);
+    assert.equal(third.readCover("mtman1987", "2026-12-29T19:26:00.000Z").covered, true, "before the restore, the snapshot's resurrected cover is what the page would show — the defect itself");
+    await third.restoreCover("spacemountainlive", "mtman1987");
+    assert.equal(third.readCover("mtman1987", "2026-12-29T19:26:00.000Z").covered, false, "a cleared cover stays cleared across the restart");
+    third.close();
+    await durable.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("durable cover: a live cover set before a full local wipe is restored, and a durable outage degrades instead of throwing", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "kill-switch-durable-wipe-"));
+  const databasePath = join(dir, "streamweaver.sqlite");
+  const durablePath = join(dir, "durable.sqlite");
+  try {
+    const durable = new KillSwitchDurableStore({ databasePath: durablePath, mode: "sqlite" });
+    const seam = durableSeam(durable);
+    const first = new KillSwitchCoverStore(databasePath, seam);
+    first.setCover("spacemountainlive", "mtman1987", "2999-01-01T00:10:00.000Z", "2026-12-29T19:23:12.000Z");
+    await settle();
+    first.close();
+    rmSync(databasePath, { force: true });
+    const second = new KillSwitchCoverStore(databasePath, seam);
+    await second.restoreCover("spacemountainlive", "mtman1987");
+    assert.equal(second.readCover("mtman1987", "2026-12-29T19:24:00.000Z").covered, true, "the cover's home is the durable store, not the wiped file");
+    second.close();
+    await durable.close();
+    // A durable seam that throws on every call: the restore names the
+    // failure and the local state stands; nothing throws upward.
+    const broken = {
+      readCoverState: async () => { throw new Error("durable down"); },
+      writeCover: async () => { throw new Error("durable down"); },
+      writeCleared: async () => { throw new Error("durable down"); },
+    };
+    const third = new KillSwitchCoverStore(databasePath, broken);
+    await third.restoreCover("spacemountainlive", "mtman1987");
+    third.setCover("spacemountainlive", "mtman1987", "2999-01-01T00:10:00.000Z", "2026-12-29T19:25:00.000Z");
+    await settle();
+    assert.equal(third.readCover("mtman1987", "2026-12-29T19:26:00.000Z").covered, true, "the local cover stands while the durable store is down");
+    third.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("twitch selection: the durable record restores the selection after a wipe and outranks a stale local row", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "twitch-selection-durable-"));
+  const databasePath = join(dir, "streamweaver.sqlite");
+  const durablePath = join(dir, "durable.sqlite");
+  try {
+    const durable = new KillSwitchDurableStore({ databasePath: durablePath, mode: "sqlite" });
+    const seam = selectionSeam(durable);
+    const first = new StreamWeaverRuntimeSettingsStore(databasePath, seam);
+    first.setTwitchBroadcaster("spacemountainlive", "94371378");
+    await settle();
+    first.close();
+    // Full wipe: the fresh instance hydrates the selection from the
+    // durable store — no Integrations save, no repair road.
+    rmSync(databasePath, { force: true });
+    const second = new StreamWeaverRuntimeSettingsStore(databasePath, seam);
+    await second.restoreTwitchBroadcaster("spacemountainlive");
+    assert.equal(second.twitchBroadcaster("spacemountainlive"), "94371378", "the selection survives the wipe through the durable store");
+    second.close();
+    await durable.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("twitch selection merge: a newer durable record wins, a newer local row stands and refreshes the durable record, a local-only row is adopted upward", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "twitch-selection-merge-"));
+  const durablePath = join(dir, "durable.sqlite");
+  try {
+    const durable = new KillSwitchDurableStore({ databasePath: durablePath, mode: "sqlite" });
+    const seam = selectionSeam(durable);
+    // Durable newer: the local (stale snapshot) row is replaced.
+    await durable.writeTwitchSelection({ tenantId: "tenant_b", broadcasterId: "94371378", updatedAt: "2999-01-01T00:00:00.000Z" });
+    const pathB = join(dir, "b.sqlite");
+    const bareB = new StreamWeaverRuntimeSettingsStore(pathB);
+    bareB.setTwitchBroadcaster("tenant_b", "111111");
+    bareB.close();
+    const storeB = new StreamWeaverRuntimeSettingsStore(pathB, seam);
+    await storeB.restoreTwitchBroadcaster("tenant_b");
+    assert.equal(storeB.twitchBroadcaster("tenant_b"), "94371378", "the newer durable record outranks the stale local row");
+    storeB.close();
+    // Local newer: the local row stands and the durable record is
+    // refreshed so the two agree again.
+    await durable.writeTwitchSelection({ tenantId: "tenant_c", broadcasterId: "94371378", updatedAt: "2000-01-01T00:00:00.000Z" });
+    const pathC = join(dir, "c.sqlite");
+    const bareC = new StreamWeaverRuntimeSettingsStore(pathC);
+    bareC.setTwitchBroadcaster("tenant_c", "222222");
+    bareC.close();
+    const storeC = new StreamWeaverRuntimeSettingsStore(pathC, seam);
+    await storeC.restoreTwitchBroadcaster("tenant_c");
+    assert.equal(storeC.twitchBroadcaster("tenant_c"), "222222", "the newer local row stands");
+    assert.equal((await durable.readTwitchSelection("tenant_c"))?.broadcasterId, "222222", "and the durable record is refreshed to agree");
+    storeC.close();
+    // Adoption: a selection that exists only locally (written before
+    // the durable road, or while it was down) is adopted upward by the
+    // restore instead of being lost.
+    const pathD = join(dir, "d.sqlite");
+    const bareD = new StreamWeaverRuntimeSettingsStore(pathD);
+    bareD.setTwitchBroadcaster("tenant_local", "1213513185");
+    bareD.close();
+    const storeD = new StreamWeaverRuntimeSettingsStore(pathD, seam);
+    await storeD.restoreTwitchBroadcaster("tenant_local");
+    assert.equal((await durable.readTwitchSelection("tenant_local"))?.broadcasterId, "1213513185", "the local-only selection is adopted into the durable store");
+    storeD.close();
+    await durable.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
