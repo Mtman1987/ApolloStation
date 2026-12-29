@@ -82,8 +82,8 @@ test("SPMT grants the supervised StreamWeaver identity only its required runtime
   await service.listen();
   try {
     const token = service.auth.issueServiceAccess("streamweaver", credential).accessToken;
-    for (const scope of ["identity:read", "identity:write", "assistants:invoke", "jobs:read", "xp:write", "runtime:write"]) assert.equal(service.auth.authorize(token, scope, "tenant-a").actorId, "streamweaver");
-    assert.throws(() => service.auth.authorize(token, "providers:grant", "tenant-a"), /scope/i);
+    for (const scope of ["identity:read", "identity:write", "assistants:invoke", "jobs:read", "xp:write", "runtime:write", "providers:grant"]) assert.equal(service.auth.authorize(token, scope, "tenant-a").actorId, "streamweaver");
+    assert.throws(() => service.auth.authorize(token, "commlink:write", "tenant-a"), /scope/i);
     assert.throws(() => service.auth.issueServiceAccess("streamweaver", "wrong-credential-with-enough-characters-123"), /credential/i);
   } finally { await service.close(); rmSync(dir, { recursive: true, force: true }); }
 });
