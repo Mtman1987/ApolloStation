@@ -31,6 +31,21 @@ import type { NormalizedChatMessageV1 } from "@spmt/contracts";
 // reconnect on Twitch's request or on a dead keepalive, and
 // degrade-don't-die throughout — a listener that cannot connect logs
 // why and retries; it never throws into its caller.
+//
+// One hard exception to the retry rule (MT's rate-limit catch,
+// 2026-12-29): a LOCAL failure — the tenant's grant not ready, a
+// dropped socket, a dead keepalive — never touches Twitch, so it may
+// keep the reconnect cadence. But once the listener actually knocks
+// on Twitch and Twitch REFUSES it — a subscription-create HTTP
+// error, an authorization refusal on the road to subscribing, or a
+// revocation for a lost authorization — the listener PARKS: it
+// writes the refusal and its reason to the trail and stops. It does
+// not retry on any timer, because a fixed retry that keeps hitting
+// a Twitch refusal can keep a rate-limit window alive on its own
+// hits. A parked listener tries again only when something changes:
+// a stop/start (a restart), never the sweep. Normal reconnect
+// behavior after a successful subscription is untouched — the park
+// applies to subscription-creation and authorization refusals only.
 
 export const KILL_SWITCH_EVENTSUB_URL = "wss://eventsub.wss.twitch.tv/ws";
 export const KILL_SWITCH_EVENTSUB_CONNECTION_ID = "kill-switch-eventsub";
@@ -98,7 +113,7 @@ interface EventSubFrame {
   metadata?: { message_id?: string; message_type?: string; message_timestamp?: string };
   payload?: {
     session?: { id?: string; keepalive_timeout_seconds?: number; reconnect_url?: string };
-    subscription?: { type?: string };
+    subscription?: { type?: string; status?: string };
     event?: Record<string, unknown>;
   };
 }
@@ -159,6 +174,10 @@ interface TenantConnection {
   watchdog: ReturnType<typeof setInterval> | undefined;
   lastMessageAt: number;
   keepaliveMs: number;
+  /** Set when Twitch has refused this tenant: the listener is
+   * parked and no timer will retry it. Cleared only by stop() —
+   * the restart road — never by the reconcile sweep. */
+  parkedReason: string | undefined;
 }
 
 export class KillSwitchEventSubListener {
@@ -195,6 +214,7 @@ export class KillSwitchEventSubListener {
     this.started = true;
     for (const tenantId of this.targetsByTenant.keys()) {
       const connection = this.connection(tenantId);
+      if (connection.parkedReason) continue;
       if (connection.socket || connection.connecting) continue;
       if (connection.retryAt > Date.now()) { this.scheduleRetry(connection); continue; }
       void this.connect(connection, this.url);
@@ -206,6 +226,10 @@ export class KillSwitchEventSubListener {
     for (const connection of this.connections.values()) {
       if (connection.reconnectTimer) { clearTimeout(connection.reconnectTimer); connection.reconnectTimer = undefined; }
       this.clearWatchdog(connection);
+      // A stop/start cycle is the restart road: it is the one thing
+      // that lifts a park, because a restart is a state change — a
+      // new grant may have landed while the listener was down.
+      connection.parkedReason = undefined;
       const socket = connection.socket;
       connection.socket = undefined;
       if (socket) { try { socket.close(1000, "kill-switch listener stop"); } catch { /* already gone */ } }
@@ -215,7 +239,7 @@ export class KillSwitchEventSubListener {
   private connection(tenantId: string): TenantConnection {
     let connection = this.connections.get(tenantId);
     if (!connection) {
-      connection = { tenantId, socket: undefined, connecting: false, retryAt: 0, reconnectTimer: undefined, watchdog: undefined, lastMessageAt: 0, keepaliveMs: 10_000 };
+      connection = { tenantId, socket: undefined, connecting: false, retryAt: 0, reconnectTimer: undefined, watchdog: undefined, lastMessageAt: 0, keepaliveMs: 10_000, parkedReason: undefined };
       this.connections.set(tenantId, connection);
     }
     return connection;
@@ -227,7 +251,7 @@ export class KillSwitchEventSubListener {
   }
 
   private scheduleRetry(connection: TenantConnection): void {
-    if (!this.started || connection.reconnectTimer) return;
+    if (!this.started || connection.reconnectTimer || connection.parkedReason) return;
     const delay = Math.max(250, connection.retryAt - Date.now());
     connection.reconnectTimer = setTimeout(() => {
       connection.reconnectTimer = undefined;
@@ -244,12 +268,28 @@ export class KillSwitchEventSubListener {
     this.scheduleRetry(connection);
   }
 
+  /** Park a tenant after a Twitch refusal: record the refusal and
+   * its reason on the trail (through the status road), tear the
+   * session down, and schedule nothing. The reconcile sweep's
+   * start() skips a parked tenant and scheduleRetry refuses one, so
+   * no timer ever knocks on Twitch again for this tenant until a
+   * stop/start lifts the park. */
+  private park(connection: TenantConnection, socket: KillSwitchSocketLike | undefined, reason: string, channelId?: string): void {
+    connection.parkedReason = reason;
+    this.clearWatchdog(connection);
+    if (connection.reconnectTimer) { clearTimeout(connection.reconnectTimer); connection.reconnectTimer = undefined; }
+    if (connection.socket === socket) connection.socket = undefined;
+    connection.connecting = false;
+    this.status(connection.tenantId, reason, channelId);
+    if (socket) { try { socket.close(1000, "kill-switch listener parked after a Twitch refusal"); } catch { /* already gone */ } }
+  }
+
   private clearWatchdog(connection: TenantConnection): void {
     if (connection.watchdog) { clearInterval(connection.watchdog); connection.watchdog = undefined; }
   }
 
   private async connect(connection: TenantConnection, address: string): Promise<void> {
-    if (!this.started || connection.socket || connection.connecting) return;
+    if (!this.started || connection.socket || connection.connecting || connection.parkedReason) return;
     let parsed: URL;
     try { parsed = new URL(address); } catch { parsed = new URL(this.url); }
     if (parsed.protocol !== "wss:" || parsed.hostname !== "eventsub.wss.twitch.tv") {
@@ -309,8 +349,16 @@ export class KillSwitchEventSubListener {
         await this.connect(connection, next);
       } else if (type === "revocation") {
         const revoked = frame.payload?.subscription?.type ?? "a subscription";
-        this.status(connection.tenantId, `Twitch revoked ${revoked}; reconnecting to re-subscribe`);
-        this.fail(connection, socket, this.reconnectDelayMs);
+        const revokedStatus = frame.payload?.subscription?.status ?? "";
+        if (revokedStatus === "authorization_revoked" || revokedStatus === "user_removed" || revokedStatus === "moderator_removed") {
+          // Twitch took the authorization itself away. Re-subscribing
+          // would knock on the same refusal on the reconnect cadence
+          // — park instead (MT's rate-limit catch, 2026-12-29).
+          this.park(connection, socket, `Twitch revoked ${revoked} (${revokedStatus}) — parked: no timer retry after a Twitch refusal; the listener tries again only on a restart or a new grant`);
+        } else {
+          this.status(connection.tenantId, `Twitch revoked ${revoked}; reconnecting to re-subscribe`);
+          this.fail(connection, socket, this.reconnectDelayMs);
+        }
       } else if (type === "notification") {
         if (frame.payload?.subscription?.type !== "channel.chat.message") return;
         const event = frame.payload?.event;
@@ -343,8 +391,12 @@ export class KillSwitchEventSubListener {
    * subscription's user is the grant's own broadcaster — Twitch's rule
    * for this subscription type is that the token's user must be a
    * moderator in the channel, and the broadcaster always qualifies in
-   * their own. A refusal is logged with Twitch's own words and left
-   * for the next reconnect; nothing here retries inside the session. */
+   * their own. A grant that is not ready is a LOCAL denial — it never
+   * reached Twitch — and keeps the reconnect cadence. A refusal FROM
+   * Twitch (a subscription-create error, or an authorization refusal
+   * on the user lookup that precedes it) parks the tenant instead:
+   * the refusal is trailed with Twitch's own words and no timer
+   * retries it (MT's rate-limit catch, 2026-12-29). */
   private async subscribe(connection: TenantConnection, socket: KillSwitchSocketLike, sessionId: string): Promise<void> {
     const channels = this.targetsByTenant.get(connection.tenantId);
     if (!channels) return;
@@ -357,11 +409,16 @@ export class KillSwitchEventSubListener {
     const headers = { authorization: `Bearer ${grant.accessToken}`, "client-id": grant.clientId, "content-type": "application/json" };
     for (const channelId of channels.keys()) {
       if (connection.socket !== socket) return;
-      const broadcasterId = await this.resolveUserId(headers, channelId);
-      if (!broadcasterId) {
+      const resolved = await this.resolveUserId(headers, channelId);
+      if (resolved.refusedStatus) {
+        this.park(connection, socket, `Twitch refused authorization (${resolved.refusedStatus}) while resolving #${channelId} for the chat subscription — parked: no timer retry after a Twitch refusal; the listener tries again only on a restart or a new grant`, channelId);
+        return;
+      }
+      if (!resolved.id) {
         this.status(connection.tenantId, `could not resolve the Twitch user for #${channelId}; subscription skipped this session`, channelId);
         continue;
       }
+      const broadcasterId = resolved.id;
       const response = await this.fetchImpl("https://api.twitch.tv/helix/eventsub/subscriptions", {
         method: "POST",
         headers,
@@ -378,16 +435,17 @@ export class KillSwitchEventSubListener {
         this.status(connection.tenantId, `listening on #${channelId} (EventSub, signed in, receive-only)`, channelId);
       } else {
         const words = await response.text().catch(() => "");
-        this.status(connection.tenantId, `Twitch refused the chat subscription for #${channelId} (${response.status})${words ? `: ${words.slice(0, 300)}` : ""} — the token's user must be a moderator in that channel`, channelId);
+        this.park(connection, socket, `Twitch refused the chat subscription for #${channelId} (${response.status})${words ? `: ${words.slice(0, 300)}` : ""} — the token's user must be a moderator in that channel — parked: no timer retry after a Twitch refusal; the listener tries again only on a restart or a new grant`, channelId);
+        return;
       }
     }
   }
 
-  private async resolveUserId(headers: Record<string, string>, login: string): Promise<string | undefined> {
+  private async resolveUserId(headers: Record<string, string>, login: string): Promise<{ id?: string; refusedStatus?: number }> {
     const response = await this.fetchImpl(`https://api.twitch.tv/helix/users?login=${encodeURIComponent(login)}`, { headers, redirect: "error", signal: AbortSignal.timeout(15_000) });
-    if (!response.ok) return undefined;
+    if (!response.ok) return response.status === 401 || response.status === 403 ? { refusedStatus: response.status } : {};
     const body = await response.json().catch(() => undefined) as { data?: Array<{ id?: unknown }> } | undefined;
     const id = body?.data?.[0]?.id;
-    return typeof id === "string" && id ? id : undefined;
+    return typeof id === "string" && id ? { id } : {};
   }
 }

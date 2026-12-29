@@ -93,7 +93,7 @@ test("runtime hears the trigger on the switch's own EventSub road, not the gatew
   assert.ok(!runtimeSource.includes("\"streamweaver.kill-switch\""), "no kill-switch observer may ride the gateway fan-out");
   assert.match(runtimeSource, /KillSwitchEventSubListener/);
   assert.match(runtimeSource, /applyKillSwitchMessage\(message\)/);
-  assert.match(runtimeSource, /evaluateKillSwitchTrigger\(message, this\.killSwitchSwitchLists\.get\(listKey\)\)/);
+  assert.match(runtimeSource, /evaluateKillSwitchTrigger\(message, this\.killSwitchSwitchLists\.get\(listKey\), \{ anySender: this\.killSwitchAnySender \}\)/);
   assert.match(runtimeSource, /evaluateKillSwitchListCommand\(message\)/);
   assert.match(runtimeSource, /new KillSwitchCoverStore\(options\.databasePath\)/);
   assert.match(runtimeSource, /new KillSwitchSwitchListStore\(/);
@@ -115,16 +115,32 @@ const chatMessage = ({ user, channel, text, isBot = false, userId = "111" }) => 
   actor: { providerUserId: userId, username: user, isBot, roles: ["member"] }, mentions: [],
 });
 
-test("evaluator: broadcaster and listed users fire; strangers, bots, and near-misses do not", () => {
+test("evaluator with the gate restored: broadcaster and listed users fire; strangers, bots, and near-misses do not", () => {
   const listed = new Set(["modhelper"]);
-  assert.equal(evaluateKillSwitchTrigger(chatMessage({ user: "spacemountainlive", channel: "spacemountainlive", text: "!cover" }), listed), "cover");
-  assert.equal(evaluateKillSwitchTrigger(chatMessage({ user: "modhelper", channel: "spacemountainlive", text: "!cover" }), listed), "cover");
-  assert.equal(evaluateKillSwitchTrigger(chatMessage({ user: "modhelper", channel: "spacemountainlive", text: "!uncover" }), listed), "uncover");
-  assert.equal(evaluateKillSwitchTrigger(chatMessage({ user: "modhelper", channel: "spacemountainlive", text: "!cover" }), new Set()), undefined);
-  assert.equal(evaluateKillSwitchTrigger(chatMessage({ user: "someviewer", channel: "spacemountainlive", text: "!cover" }), listed), undefined);
-  assert.equal(evaluateKillSwitchTrigger(chatMessage({ user: "spacemountainlive", channel: "spacemountainlive", text: "!cover", isBot: true }), listed), undefined);
-  assert.equal(evaluateKillSwitchTrigger(chatMessage({ user: "spacemountainlive", channel: "spacemountainlive", text: "!cover please" }), listed), undefined);
-  assert.equal(evaluateKillSwitchTrigger(chatMessage({ user: "spacemountainlive", channel: "mtman1987", text: "!cover" }), listed), undefined, "the broadcaster of one channel holds no trigger in another");
+  const gated = { anySender: false };
+  assert.equal(evaluateKillSwitchTrigger(chatMessage({ user: "spacemountainlive", channel: "spacemountainlive", text: "!cover" }), listed, gated), "cover");
+  assert.equal(evaluateKillSwitchTrigger(chatMessage({ user: "modhelper", channel: "spacemountainlive", text: "!cover" }), listed, gated), "cover");
+  assert.equal(evaluateKillSwitchTrigger(chatMessage({ user: "modhelper", channel: "spacemountainlive", text: "!uncover" }), listed, gated), "uncover");
+  assert.equal(evaluateKillSwitchTrigger(chatMessage({ user: "modhelper", channel: "spacemountainlive", text: "!cover" }), new Set(), gated), undefined);
+  assert.equal(evaluateKillSwitchTrigger(chatMessage({ user: "someviewer", channel: "spacemountainlive", text: "!cover" }), listed, gated), undefined);
+  assert.equal(evaluateKillSwitchTrigger(chatMessage({ user: "spacemountainlive", channel: "spacemountainlive", text: "!cover", isBot: true }), listed, gated), undefined);
+  assert.equal(evaluateKillSwitchTrigger(chatMessage({ user: "spacemountainlive", channel: "spacemountainlive", text: "!cover please" }), listed, gated), undefined);
+  assert.equal(evaluateKillSwitchTrigger(chatMessage({ user: "spacemountainlive", channel: "mtman1987", text: "!cover" }), listed, gated), undefined, "the broadcaster of one channel holds no trigger in another");
+});
+
+test("test phase: the sender gate is one named flip in the kill-switch module, and it is off", () => {
+  assert.match(module_, /export const KILL_SWITCH_TEST_PHASE_ANY_SENDER = true/);
+  assert.match(module_, /gate\?\.anySender \?\? KILL_SWITCH_TEST_PHASE_ANY_SENDER/);
+});
+
+test("evaluator in the test phase (the shipped default): any non-bot sender fires in either enrolled channel", () => {
+  const listed = new Set(["modhelper"]);
+  assert.equal(evaluateKillSwitchTrigger(chatMessage({ user: "someviewer", channel: "spacemountainlive", text: "!cover" }), listed), "cover", "a stranger's !cover fires while the gate is off");
+  assert.equal(evaluateKillSwitchTrigger(chatMessage({ user: "someviewer", channel: "spacemountainlive", text: "!uncover" }), new Set()), "uncover");
+  assert.equal(evaluateKillSwitchTrigger(chatMessage({ user: "anyoneatall", channel: "mtman1987", text: "!cover" }), new Set()), "cover", "the second enrolled channel accepts any sender too");
+  assert.equal(evaluateKillSwitchTrigger(chatMessage({ user: "spacemountainlive", channel: "spacemountainlive", text: "!cover" }), listed), "cover", "the broadcaster still fires");
+  assert.equal(evaluateKillSwitchTrigger(chatMessage({ user: "someviewer", channel: "spacemountainlive", text: "!cover", isBot: true }), listed), undefined, "bots never fire, gate or no gate");
+  assert.equal(evaluateKillSwitchTrigger(chatMessage({ user: "someviewer", channel: "spacemountainlive", text: "!cover please" }), listed), undefined, "near-misses still do not fire");
 });
 
 test("list commands: only the broadcaster's exact !switchadd / !switchremove parse", () => {
@@ -292,6 +308,85 @@ test("listener reconnects after a drop and stays silent after stop", async () =>
   assert.equal(sockets.length, 2, "no reconnect is scheduled after stop");
 });
 
+test("park on refusal is in the listener's shape: parked tenants are skipped and never timer-retried", () => {
+  assert.match(listenerModule, /parkedReason/);
+  assert.match(listenerModule, /private park\(connection: TenantConnection/);
+  assert.match(listenerModule, /if \(connection\.parkedReason\) continue;/);
+  assert.match(listenerModule, /connection\.parkedReason\) return;/);
+});
+
+test("listener parks on a Twitch subscription refusal: the refusal is trailed, no timer retry, a restart lifts the park", async () => {
+  const sockets = [];
+  const statuses = [];
+  const attempts = [];
+  const refusingHelix = async (url, init = {}) => {
+    const parsed = new URL(url);
+    if (parsed.origin === "https://api.twitch.tv" && parsed.pathname === "/helix/users") {
+      return Response.json({ data: [{ id: "100", login: "spacemountainlive" }] });
+    }
+    if (parsed.origin === "https://api.twitch.tv" && parsed.pathname === "/helix/eventsub/subscriptions") {
+      attempts.push(JSON.parse(init.body));
+      return new Response(JSON.stringify({ error: "Forbidden", status: 403, message: "user must be a moderator" }), { status: 403, headers: { "content-type": "application/json" } });
+    }
+    throw new Error(`unexpected fetch ${url}`);
+  };
+  const listener = new KillSwitchEventSubListener({
+    targets: [{ tenantId: "spacemountainlive", channelId: "spacemountainlive" }],
+    grantSource: { getGrant: async () => ({ status: "ready", accessToken: "tok", clientId: "cid", broadcasterId: "100" }) },
+    onMessage: () => { throw new Error("must not hear without a subscription"); },
+    onStatus: (event) => statuses.push(event),
+    socketFactory: () => { const socket = new FakeSocket(); sockets.push(socket); return socket; },
+    fetchImpl: refusingHelix,
+    reconnectDelayMs: 10,
+  });
+  listener.start();
+  sockets[0].receive(welcomeFrame());
+  await until(() => statuses.some((s) => /Twitch refused the chat subscription/.test(s.text) && /parked/.test(s.text)));
+  assert.equal(attempts.length, 1, "one subscription attempt was made");
+  assert.ok(sockets[0].closed, "the refused session is torn down");
+  // The reconcile sweep keeps calling start(); a parked tenant never knocks again.
+  listener.start();
+  listener.start();
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.equal(sockets.length, 1, "no reconnect is attempted while parked");
+  assert.equal(attempts.length, 1, "the subscription is not re-attempted while parked");
+  // A stop/start — the restart road — is a state change: the park lifts and it tries again.
+  listener.stop();
+  listener.start();
+  assert.equal(sockets.length, 2, "after a restart the listener tries again");
+  sockets[1].receive(welcomeFrame("sess-2"));
+  await until(() => attempts.length === 2);
+  listener.stop();
+});
+
+test("listener parks when Twitch revokes the subscription's authorization, and keeps reconnecting for other revocations", async () => {
+  const revocationFrame = (status) => ({
+    metadata: { message_id: `r-${status}`, message_type: "revocation", message_timestamp: new Date().toISOString(), subscription_type: "channel.chat.message", subscription_version: "1" },
+    payload: { subscription: { id: "sub-1", type: "channel.chat.message", version: "1", status }, event: {} },
+  });
+  const sockets = [];
+  const statuses = [];
+  const subscriptions = [];
+  const listener = new KillSwitchEventSubListener({
+    targets: [{ tenantId: "spacemountainlive", channelId: "spacemountainlive" }],
+    grantSource: { getGrant: async () => ({ status: "ready", accessToken: "tok", clientId: "cid", broadcasterId: "100" }) },
+    onMessage: () => {},
+    onStatus: (event) => statuses.push(event),
+    socketFactory: () => { const socket = new FakeSocket(); sockets.push(socket); return socket; },
+    fetchImpl: fakeHelix({ spacemountainlive: "100" }, subscriptions),
+    reconnectDelayMs: 10,
+  });
+  listener.start();
+  sockets[0].receive(welcomeFrame());
+  await until(() => subscriptions.length === 1);
+  sockets[0].receive(revocationFrame("authorization_revoked"));
+  await until(() => statuses.some((s) => /Twitch revoked channel\.chat\.message \(authorization_revoked\)/.test(s.text) && /parked/.test(s.text)));
+  listener.start();
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.equal(sockets.length, 1, "no reconnect follows an authorization revocation");
+  listener.stop();
+});
+
 // ---------- Runtime end to end: listener → verdict → state + trail ----------
 
 test("runtime + EventSub listener: !cover flips the state the page polls, the switch list carries a listed user, and the trail shows all of it", async () => {
@@ -318,7 +413,7 @@ test("runtime + EventSub listener: !cover flips the state the page polls, the sw
     allowProviderWrites: true,
     providerFetch,
     connections: [{ tenantId: "spacemountainlive", provider: "twitch", connectionId: "twitch-bot-test", channelId: "mtman1987", desired: true }],
-    killSwitchListener: { socketFactory: () => socket, reconnectDelayMs: 50 },
+    killSwitchListener: { socketFactory: () => socket, reconnectDelayMs: 50, testPhaseAnySender: false },
   });
   const covered = () => {
     const reader = new KillSwitchCoverStore(databasePath);
@@ -381,7 +476,7 @@ test("runtime + EventSub listener: !cover flips the state the page polls, the sw
     allowProviderWrites: true,
     providerFetch,
     connections: [{ tenantId: "spacemountainlive", provider: "twitch", connectionId: "twitch-bot-test", channelId: "mtman1987", desired: true }],
-    killSwitchListener: { socketFactory: () => socket2, reconnectDelayMs: 50 },
+    killSwitchListener: { socketFactory: () => socket2, reconnectDelayMs: 50, testPhaseAnySender: false },
   });
   try {
     await runtime2.reconcile();
@@ -391,4 +486,62 @@ test("runtime + EventSub listener: !cover flips the state the page polls, the sw
     await until(() => trail().filter((row) => row.verdict === "cover written (switch list)").length >= 2);
     assert.equal(covered(), true, "after a restart the persisted switch list still authorizes the helper");
   } finally { await runtime2.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("runtime in the test phase (the shipped default): a stranger's !cover lands with the test-phase verdict, and the list commands stay the broadcaster's", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "kill-switch-test-phase-"));
+  const databasePath = join(dir, "streamweaver.sqlite");
+  const settings = new StreamWeaverRuntimeSettingsStore(databasePath);
+  settings.setTwitchBroadcaster("spacemountainlive", "100");
+  settings.close();
+  const subscriptions = [];
+  const providerFetch = fakeHelix({ spacemountainlive: "100", mtman1987: "200" }, subscriptions);
+  const client = {
+    publishEvent: async () => ({}),
+    request: async () => ({}),
+    issueProviderGrant: async () => ({ expiresAt: "2099-01-01T00:00:00Z", credential: { accessToken: "tok", metadata: { clientId: "cid" } } }),
+  };
+  const socket = new FakeSocket();
+  const runtime = new StreamWeaverProviderRuntime({
+    databasePath,
+    client,
+    providerGrants: client,
+    egress: { send: async () => ({ providerMessageId: "sent" }) },
+    allowAssistant: false,
+    allowProviderWrites: true,
+    providerFetch,
+    connections: [{ tenantId: "spacemountainlive", provider: "twitch", connectionId: "twitch-bot-test", channelId: "mtman1987", desired: true }],
+    killSwitchListener: { socketFactory: () => socket, reconnectDelayMs: 50 },
+  });
+  const covered = () => {
+    const reader = new KillSwitchCoverStore(databasePath);
+    try { return JSON.parse(handleKillSwitchState(reader, "spacemountainlive", new Date().toISOString()).body).covered; }
+    finally { reader.close(); }
+  };
+  const trail = () => {
+    const reader = new KillSwitchCoverStore(databasePath);
+    try { return reader.readTrail("spacemountainlive", 200); }
+    finally { reader.close(); }
+  };
+  try {
+    await runtime.reconcile();
+    socket.receive(welcomeFrame());
+    await until(() => subscriptions.length === 2);
+    const say = async (frame, verdict) => {
+      socket.receive(frame);
+      await until(() => trail().some((row) => row.verdict === verdict));
+    };
+    // Any sender fires it while the gate is off — and the trail says so.
+    await say(chatFrame({ user: "someviewer", userId: "222", text: "!cover" }), "cover written (test phase: sender gate off — accepted from any sender)");
+    assert.equal(covered(), true, "a stranger's !cover flips the state the page polls while the gate is off");
+    await say(chatFrame({ user: "someoneelse", userId: "444", text: "!uncover" }), "cover cleared (test phase: sender gate off — accepted from any sender)");
+    assert.equal(covered(), false);
+    // The broadcaster's own acceptance keeps its own verdict.
+    await say(chatFrame({ user: "spacemountainlive", userId: "100", text: "!cover", badges: ["broadcaster"] }), "cover written (broadcaster)");
+    assert.equal(covered(), true);
+    await say(chatFrame({ user: "spacemountainlive", userId: "100", text: "!uncover", badges: ["broadcaster"] }), "cover cleared (broadcaster)");
+    // The list itself did not open with the gate: a stranger still cannot extend it.
+    await say(chatFrame({ user: "someviewer", userId: "222", text: "!switchadd @someviewer" }), "rejected: sender someviewer is not the broadcaster of #spacemountainlive, and only the broadcaster changes the switch list");
+    assert.equal(covered(), false);
+  } finally { await runtime.close(); rmSync(dir, { recursive: true, force: true }); }
 });

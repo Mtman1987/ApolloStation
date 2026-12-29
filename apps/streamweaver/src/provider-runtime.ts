@@ -23,7 +23,7 @@ import { assertDeviceAutomationPayload, DEVICE_AUTOMATION_ACTIONS } from "@spmt/
 import { SpmtStreamWeaverTwitchGrantSource } from "./twitch-grants.js";
 import { StreamWeaverTwitchCommandAdapter } from "./twitch-command-adapter.js";
 import type { NormalizedChatMessageV1, OutboundChatMessageV1 } from "@spmt/contracts";
-import { KillSwitchCoverStore, evaluateKillSwitchTrigger, evaluateKillSwitchListCommand, KILL_SWITCH_COVER_MS } from "./kill-switch.js";
+import { KillSwitchCoverStore, evaluateKillSwitchTrigger, evaluateKillSwitchListCommand, KILL_SWITCH_COVER_MS, KILL_SWITCH_TEST_PHASE_ANY_SENDER } from "./kill-switch.js";
 import { KillSwitchEventSubListener, type KillSwitchChannelTargetV1, type KillSwitchSocketFactory } from "./kill-switch-eventsub-listener.js";
 import { KillSwitchSwitchListStore } from "./kill-switch-switch-list.js";
 import { SqliteStreamWeaverYouTubeBanStore } from "./youtube-ban-store.js";
@@ -101,6 +101,11 @@ export interface StreamWeaverProviderRuntimeOptionsV1 {
     fetchImpl?: typeof fetch;
     url?: string;
     reconnectDelayMs?: number;
+    /** Test seam for the trigger's sender gate: unset, the runtime
+     * follows KILL_SWITCH_TEST_PHASE_ANY_SENDER in kill-switch.ts —
+     * the one flip that turns the test-phase gate off or restores
+     * the broadcaster/switch-list gate. */
+    testPhaseAnySender?: boolean;
   };
 }
 
@@ -109,6 +114,7 @@ export class StreamWeaverProviderRuntime {
   readonly consumers: StreamWeaverProviderConsumerV1[];
   readonly messageObservers: Array<{ id: string; observe(message: NormalizedChatMessageV1): void }>;
   private readonly killSwitch: KillSwitchCoverStore;
+  private readonly killSwitchAnySender: boolean;
   private readonly killSwitchListener?: KillSwitchEventSubListener;
   private readonly killSwitchSwitchList: KillSwitchSwitchListStore;
   private readonly killSwitchSwitchListReady: Promise<void>;
@@ -154,6 +160,7 @@ export class StreamWeaverProviderRuntime {
     this.settings = new StreamWeaverPersonaSettingsStore(options.databasePath, options.now);
     this.summons = new SqliteStreamWeaverSummonStore(options.databasePath);
     this.killSwitch = new KillSwitchCoverStore(options.databasePath);
+    this.killSwitchAnySender = options.killSwitchListener?.testPhaseAnySender ?? KILL_SWITCH_TEST_PHASE_ANY_SENDER;
     // The switch list (!switchadd) rides the durable-store pattern the
     // other tenant stores use: STREAMWEAVER_KILL_SWITCH_STORE picks the
     // mode, Turso mode reads the node's STREAMWEAVER_TURSO_* pair (the
@@ -1206,7 +1213,10 @@ export class StreamWeaverProviderRuntime {
   setBotShare(tenantId: string, enabled: boolean) { this.relayStore.setBotShare(tenantId, enabled); }
   /** The kill switch's one write path, fed only by its EventSub
    * listener: the trigger is the broadcaster in their own chat or a
-   * user on the broadcaster's switch list, the list commands are the
+   * user on the broadcaster's switch list — or, while the test-phase
+   * flag (KILL_SWITCH_TEST_PHASE_ANY_SENDER) is on, any sender at
+   * all, with the verdict naming the test phase so the trail never
+   * pretends the gate let it through — the list commands are the
    * broadcaster's alone, and the cover lands in the same store the
    * switch's page polls. EVERYTHING heard lands in the trail first —
    * what was said, who said it, in which channel, and the verdict
@@ -1237,22 +1247,26 @@ export class StreamWeaverProviderRuntime {
           : listCommand.action === "add" ? `switch list: @${listCommand.username} was already on the list` : `switch list: @${listCommand.username} was not on the list`;
         consoleLine = `[streamweaver] kill-switch: !switch${listCommand.action} @${listCommand.username} heard from ${message.actor.username} in #${channel} — ${verdict}`;
       } else {
-        const trigger = evaluateKillSwitchTrigger(message, this.killSwitchSwitchLists.get(listKey));
+        const trigger = evaluateKillSwitchTrigger(message, this.killSwitchSwitchLists.get(listKey), { anySender: this.killSwitchAnySender });
         if (trigger === "cover") {
           const now = new Date();
           const coveredUntil = new Date(now.getTime() + KILL_SWITCH_COVER_MS).toISOString();
           this.killSwitch.setCover(message.tenantId, message.channelId, coveredUntil, now.toISOString());
-          verdict = actor === channel ? "cover written (broadcaster)" : "cover written (switch list)";
+          verdict = actor === channel ? "cover written (broadcaster)"
+            : (this.killSwitchSwitchLists.get(listKey)?.has(actor) ?? false) ? "cover written (switch list)"
+            : "cover written (test phase: sender gate off — accepted from any sender)";
           consoleLine = `[streamweaver] kill-switch: !cover heard from ${message.actor.username} in #${channel} — cover written until ${coveredUntil}`;
         } else if (trigger === "uncover") {
           this.killSwitch.clearCover(message.tenantId, message.channelId);
-          verdict = actor === channel ? "cover cleared (broadcaster)" : "cover cleared (switch list)";
+          verdict = actor === channel ? "cover cleared (broadcaster)"
+            : (this.killSwitchSwitchLists.get(listKey)?.has(actor) ?? false) ? "cover cleared (switch list)"
+            : "cover cleared (test phase: sender gate off — accepted from any sender)";
           consoleLine = `[streamweaver] kill-switch: !uncover heard from ${message.actor.username} in #${channel} — cover cleared`;
         } else if (text === "!cover" || text === "!uncover" || text.startsWith("!switchadd") || text.startsWith("!switchremove")) {
           const reason = message.provider !== "twitch" ? "not a Twitch message"
             : message.actor.isBot ? `sender ${actor} is flagged as a bot`
             : text.startsWith("!switch") ? `sender ${actor} is not the broadcaster of #${channel}, and only the broadcaster changes the switch list`
-            : actor !== channel ? `sender ${actor} is neither the broadcaster of #${channel} nor on its switch list`
+            : actor !== channel && !this.killSwitchAnySender ? `sender ${actor} is neither the broadcaster of #${channel} nor on its switch list`
             : "the trigger conditions were not met";
           verdict = `rejected: ${reason}`;
           consoleLine = `[streamweaver] kill-switch: ${text.split(/\s+/)[0]} heard from ${message.actor.username} in #${channel} — rejected: ${reason}`;
