@@ -37,6 +37,17 @@ jobs:
             echo "exchange status: $code"
             token=$(jq -r '.accessToken // empty' /tmp/ex.json 2>/dev/null)
             if [ -n "$token" ]; then
+              scode=$(curl -s -o /tmp/session.json -w '%{http_code}' "$ORIGIN/v1/session" -H "Authorization: Bearer $token")
+              echo "session status: $scode"
+              echo "session principal: $(jq -c '.result // .' /tmp/session.json 2>/dev/null | head -c 600)"
+              kbody=$(jq -n '{providerUserId: "94371378"}')
+              kcode=$(curl -s -o /tmp/keeper.json -w '%{http_code}' -X POST "$ORIGIN/v1/provider-grants/keeper-login" -H "Authorization: Bearer $token" -H 'x-spmt-tenant: spacemountainlive' -H 'content-type: application/json' -d "$kbody")
+              echo "keeper-login status: $kcode"
+              echo "keeper-login error: $(jq -r '.error // "none"' /tmp/keeper.json 2>/dev/null)"
+              bbody=$(jq -n '{schemaVersion: 1, provider: "twitch", providerUserId: "1213513185", capabilityId: "provider-chat", requiredScopes: ["chat:edit", "chat:read"], ttlSeconds: 300}')
+              bcode=$(curl -s -o /tmp/botgrant.json -w '%{http_code}' -X POST "$ORIGIN/v1/provider-grants" -H "Authorization: Bearer $token" -H 'x-spmt-tenant: spacemountainlive' -H 'content-type: application/json' -d "$bbody")
+              echo "control bot grant status: $bcode"
+              echo "control bot grant error: $(jq -r '.error // "none"' /tmp/botgrant.json 2>/dev/null)"
               gbody=$(jq -n '{schemaVersion: 1, provider: "twitch", providerUserId: "94371378", capabilityId: "streams:read", requiredScopes: [], ttlSeconds: 300}')
               gcode=$(curl -s -o /tmp/grant.json -w '%{http_code}' -X POST "$ORIGIN/v1/provider-grants" -H "Authorization: Bearer $token" -H 'x-spmt-tenant: spacemountainlive' -H 'content-type: application/json' -d "$gbody")
               echo "grant status: $gcode"
