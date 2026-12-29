@@ -176,6 +176,7 @@ export class KillSwitchAnonymousListener {
     this.socket = socket;
     const nick = this.options.nick ?? `justinfan${Math.floor(10_000 + Math.random() * 89_999)}`;
     socket.addEventListener("open", () => {
+      const attempts = this.reconnectAttempts;
       this.reconnectAttempts = 0;
       // Anonymous read-only login: a justinfan nick and NO password —
       // no account, no token, nothing that can expire or be revoked.
@@ -187,7 +188,7 @@ export class KillSwitchAnonymousListener {
       // which channels the listener actually joined. It changes nothing
       // on the wire — the listener still sends only CAP, NICK, JOIN,
       // PONG, and never appears in any channel.
-      console.info(`[streamweaver] kill-switch listener connected anonymously; listening on ${[...this.targetsByChannel.keys()].map((channelId) => `#${channelId}`).join(", ")}`);
+      console.info(`[streamweaver] kill-switch listener connected anonymously; listening on ${[...this.targetsByChannel.keys()].map((channelId) => `#${channelId}`).join(", ")}${attempts > 0 ? ` (reconnected after ${attempts} attempt${attempts === 1 ? "" : "s"})` : ""}`);
     });
     socket.addEventListener("message", (event) => {
       for (const line of socketText(event.data).split(/\r?\n/).filter(Boolean)) {
@@ -207,7 +208,13 @@ export class KillSwitchAnonymousListener {
     });
     socket.addEventListener("close", () => {
       if (this.socket === socket) this.socket = undefined;
-      if (!this.intentionalClose && this.started) this.scheduleReconnect();
+      if (!this.intentionalClose && this.started) {
+        // The drop is part of the trail too (MT, 2026-12-29 05:27 CST):
+        // the reconnect attempt and its landing (the connect line
+        // above, marked as a reconnect) bracket every gap in hearing.
+        console.info("[streamweaver] kill-switch listener connection dropped; reconnecting");
+        this.scheduleReconnect();
+      }
     });
   }
 

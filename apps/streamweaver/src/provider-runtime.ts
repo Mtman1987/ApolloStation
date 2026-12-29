@@ -1105,8 +1105,27 @@ export class StreamWeaverProviderRuntime {
   private applyKillSwitchMessage(message: NormalizedChatMessageV1): void {
     try {
       const trigger = evaluateKillSwitchTrigger(message);
-      if (trigger === "cover") { const now = new Date(); this.killSwitch.setCover(message.tenantId, message.channelId, new Date(now.getTime() + KILL_SWITCH_COVER_MS).toISOString(), now.toISOString()); }
-      else if (trigger === "uncover") { this.killSwitch.clearCover(message.tenantId, message.channelId); }
+      if (trigger === "cover") { const now = new Date(); const coveredUntil = new Date(now.getTime() + KILL_SWITCH_COVER_MS).toISOString(); this.killSwitch.setCover(message.tenantId, message.channelId, coveredUntil, now.toISOString()); console.info(`[streamweaver] kill-switch: !cover heard from ${message.actor.username} in #${message.channelId} — cover written until ${coveredUntil}`); }
+      else if (trigger === "uncover") { this.killSwitch.clearCover(message.tenantId, message.channelId); console.info(`[streamweaver] kill-switch: !uncover heard from ${message.actor.username} in #${message.channelId} — cover cleared`); }
+      else {
+        // The trail MT ordered (main chat, 2026-12-29 05:27 CST: "there
+        // should be clear logs"): a safety device must show what it
+        // heard, or its silence proves nothing. Trigger-shaped words
+        // that did not fire are logged with the reason they were
+        // rejected, mirroring the evaluator's own checks. Ordinary
+        // chat is NOT logged — the listener hears all of it, and a
+        // line per message would bury the trail it exists to leave.
+        const text = message.text.trim().toLowerCase();
+        if (text === "!cover" || text === "!uncover") {
+          const channel = message.channelId.trim().toLowerCase();
+          const actor = message.actor.username.trim().toLowerCase();
+          const reason = message.provider !== "twitch" ? "not a Twitch message"
+            : message.actor.isBot ? `sender ${actor} is flagged as a bot`
+            : actor !== channel ? `sender ${actor} is not the broadcaster of #${channel}`
+            : "the trigger conditions were not met";
+          console.info(`[streamweaver] kill-switch: ${text} heard from ${message.actor.username} in #${message.channelId} — rejected: ${reason}`);
+        }
+      }
     } catch (error) { console.warn("[streamweaver] kill-switch listener failed; continuing:", error instanceof Error ? error.message : "unknown error"); }
   }
   async reconcile(limit = 100) {
