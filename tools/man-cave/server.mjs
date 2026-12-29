@@ -55,6 +55,17 @@ async function loadState() {
   return seed;
 }
 
+// Older states predate the ruling field (MT's amendment of 2026-12-28:
+// marking a decision decided captures the decider's words on the entry).
+// Entries decided before the field existed carry ruling: null — named
+// empty, never backfilled with invented text.
+function normalizeState(loaded) {
+  for (const d of loaded.decisions ?? []) {
+    if (d.ruling === undefined) d.ruling = null;
+  }
+  return loaded;
+}
+
 function persist() {
   const snapshot = clone(state);
   const operation = saveTail.then(async () => {
@@ -81,39 +92,72 @@ function persist() {
 // bind a seat to. Entrance follows MT's development-phase doctrine: one
 // shared entrance secret — the existing APOLLO_PREVIEW_PASSWORD credential,
 // reused, never a new secret — and at entrance the visitor picks who they
-// are entering as. The pick rides in an HMAC-signed HttpOnly cookie.
+// are entering as. The pick rides in an HMAC-signed token. The /cave page
+// face carries it as an HttpOnly cookie; the Hostless site face (a
+// different origin) receives the same token in the /enter response and
+// sends it back as an Authorization: Bearer header. One token format,
+// two carriers — the enforcement is identical either way: every action
+// runs under the token's identity, authorship must match it, and the
+// MT-record actions gate on identity == mt.
 function entrancePassword() { return process.env.APOLLO_PREVIEW_PASSWORD || ""; }
 
 function sign(payload) {
   return createHmac("sha256", entrancePassword()).update(payload).digest("base64url");
 }
 
-function makeSessionCookie(identity) {
+function makeEntranceToken(identity) {
   const payload = Buffer.from(JSON.stringify({ identity, exp: Date.now() + 30 * 24 * 3600 * 1000 }), "utf8").toString("base64url");
   return `${payload}.${sign(payload)}`;
+}
+
+function verifyEntranceToken(value) {
+  if (!value) return null;
+  const dot = value.lastIndexOf(".");
+  if (dot < 0) return null;
+  const payload = value.slice(0, dot);
+  const signature = Buffer.from(value.slice(dot + 1));
+  const expected = Buffer.from(sign(payload));
+  if (signature.length !== expected.length || !timingSafeEqual(signature, expected)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+    if (!IDENTITIES.includes(parsed.identity) || parsed.exp < Date.now()) return null;
+    return parsed.identity;
+  } catch { return null; }
 }
 
 function readIdentity(request) {
   const password = entrancePassword();
   if (!password) return null;
+  const authorization = request.headers.authorization || "";
+  if (authorization.startsWith("Bearer ")) {
+    const fromToken = verifyEntranceToken(authorization.slice("Bearer ".length).trim());
+    if (fromToken) return fromToken;
+  }
   const cookieHeader = request.headers.cookie || "";
   for (const part of cookieHeader.split(";")) {
     const [name, ...rest] = part.trim().split("=");
     if (name !== COOKIE_NAME) continue;
-    const value = rest.join("=");
-    const dot = value.lastIndexOf(".");
-    if (dot < 0) return null;
-    const payload = value.slice(0, dot);
-    const signature = Buffer.from(value.slice(dot + 1));
-    const expected = Buffer.from(sign(payload));
-    if (signature.length !== expected.length || !timingSafeEqual(signature, expected)) return null;
-    try {
-      const parsed = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
-      if (!IDENTITIES.includes(parsed.identity) || parsed.exp < Date.now()) return null;
-      return parsed.identity;
-    } catch { return null; }
+    return verifyEntranceToken(rest.join("="));
   }
   return null;
+}
+
+// ——— CORS for the site face ———
+// The face lives on its own Hostless site origin; the back end answers
+// its calls across origins. Only that origin is allowed — the Cave is a
+// crew-only page nobody else knows exists, and the entrance token still
+// gates every action behind it.
+const SITE_ORIGIN = "https://mt-man-cave.hostless.site";
+function corsHeaders(request) {
+  if ((request.headers.origin || "") !== SITE_ORIGIN) return {};
+  return {
+    "access-control-allow-origin": SITE_ORIGIN,
+    "access-control-allow-credentials": "true",
+    "vary": "Origin",
+  };
+}
+function isPreflight(request) {
+  return request.method === "OPTIONS" && Boolean(request.headers["access-control-request-method"]);
 }
 
 // ——— Response shapes (v26, field for field) ———
@@ -165,7 +209,7 @@ function loadAnalytics() {
     const key = `${member}Vote`;
     return { member, yes: voteRows.filter((v) => v[key] === "yes").length, no: voteRows.filter((v) => v[key] === "no").length, holdout: voteRows.filter((v) => v[key] === "holdout").length };
   });
-  const unanimous = voteRows.filter((v) => v.athenaVote === v.stellaVote && v.stellaVote === v.hermesVote).length;
+  const unanimous = voteRows.filter((v) => v.athenaVote && v.athenaVote === v.stellaVote && v.stellaVote === v.hermesVote).length;
   const dayStart = chicagoDayStart(new Date());
   const openDecisions = decisionRows.filter((d) => d.status === "open");
   const madeDecisions = decisionRows.filter((d) => d.status === "made");
@@ -188,6 +232,14 @@ function loadAnalytics() {
       madeToday: madeDecisions.filter((d) => d.decidedAt && new Date(d.decidedAt).getTime() >= dayStart).length,
       madeTotal: madeDecisions.length,
       open: openDecisions.map((d) => ({ id: d.id, title: d.title, createdAt: d.createdAt })),
+      // Decided entries are shown with the ruling the decider wrote when
+      // marking them decided (MT's amendment, 2026-12-28). Entries made
+      // before rulings were captured carry ruling: null and the face
+      // says so plainly.
+      made: [...madeDecisions]
+        .sort((a, b) => new Date(b.decidedAt ?? b.createdAt) - new Date(a.decidedAt ?? a.createdAt))
+        .slice(0, 8)
+        .map((d) => ({ id: d.id, title: d.title, ruling: d.ruling ?? null, decidedAt: d.decidedAt, createdAt: d.createdAt })),
     },
     watch: [...state.watch].sort((a, b) => a.sortOrder - b.sortOrder).map((w) => ({ id: w.id, text: w.text })),
   };
@@ -376,15 +428,49 @@ const Actions = {
 
   async getAnalytics() { return loadAnalytics(); },
 
+  // Votes, under MT's amendment of 2026-12-28: each seat casts her own
+  // vote from her own entrance — nobody votes for anybody else, MT
+  // included. One action, three shapes, told apart by their fields:
+  //   { id, vote }     — a seat casts or changes HER OWN vote (the seat
+  //                      is the entrance identity; there is no field by
+  //                      which anyone could name another seat).
+  //   { id, outcome }  — MT records what a vote settled (his ledger).
+  //   { question }     — MT opens a vote; the seats' fields start empty
+  //                      and fill as each seat casts her own.
+  // The one exception is a backfilled transcription of a written record
+  // that predates the ledger ({ question, all three votes, backfilled:
+  // true }, MT only) — labelled backfilled on the card, exactly as the
+  // carried record's early entries were made.
   async logVote(identity, args) {
+    if (args.id !== undefined && args.vote !== undefined) {
+      if (!SEATS.includes(identity)) {
+        throw new Error("Only a crew seat can cast a vote, and only her own — MT opens votes and records their outcomes.");
+      }
+      const row = state.votes.find((v) => v.id === args.id);
+      if (!row) throw new Error("That vote is not on the ledger.");
+      row[`${identity}Vote`] = oneOf(args.vote, ["yes", "no", "holdout"], "vote");
+      await persist();
+      return { id: row.id };
+    }
+    if (args.id !== undefined && args.outcome !== undefined) {
+      assertMt(identity, LEDGER_GATE);
+      const row = state.votes.find((v) => v.id === args.id);
+      if (!row) throw new Error("That vote is not on the ledger.");
+      row.outcome = args.outcome?.trim() ? str(args.outcome, { max: 300, label: "outcome" }) : null;
+      await persist();
+      return { id: row.id };
+    }
     assertMt(identity, LEDGER_GATE);
-    const vote = oneOf(args.athenaVote, ["yes", "no", "holdout"], "athenaVote");
+    const carriesSeatVotes = args.athenaVote !== undefined || args.stellaVote !== undefined || args.hermesVote !== undefined;
+    if (carriesSeatVotes && args.backfilled !== true) {
+      throw new Error("Each seat casts her own vote from her own entrance — opening a vote takes the question only. The one exception is a backfilled transcription of a written record, marked backfilled.");
+    }
     const row = {
       id: ++state.counters.vote,
       question: str(args.question, { min: 1, max: 300, label: "question" }),
-      athenaVote: vote,
-      stellaVote: oneOf(args.stellaVote, ["yes", "no", "holdout"], "stellaVote"),
-      hermesVote: oneOf(args.hermesVote, ["yes", "no", "holdout"], "hermesVote"),
+      athenaVote: carriesSeatVotes ? oneOf(args.athenaVote, ["yes", "no", "holdout"], "athenaVote") : null,
+      stellaVote: carriesSeatVotes ? oneOf(args.stellaVote, ["yes", "no", "holdout"], "stellaVote") : null,
+      hermesVote: carriesSeatVotes ? oneOf(args.hermesVote, ["yes", "no", "holdout"], "hermesVote") : null,
       outcome: args.outcome?.trim() ? str(args.outcome, { max: 300, label: "outcome" }) : null,
       backfilled: args.backfilled === true,
       createdAt: new Date().toISOString(),
@@ -398,17 +484,33 @@ const Actions = {
     assertMt(identity, LEDGER_GATE);
     const status = oneOf(args.status, ["open", "made"], "status");
     const now = new Date().toISOString();
-    const row = { id: ++state.counters.decision, title: str(args.title, { min: 1, max: 300, label: "title" }), status, decidedAt: status === "made" ? now : null, createdAt: now };
+    const row = {
+      id: ++state.counters.decision,
+      title: str(args.title, { min: 1, max: 300, label: "title" }),
+      status,
+      ruling: args.ruling?.trim() ? str(args.ruling, { max: 1000, label: "ruling" }) : null,
+      decidedAt: status === "made" ? now : null,
+      createdAt: now,
+    };
     state.decisions.push(row);
     await persist();
     return { id: row.id };
   },
 
+  // Marking decided captures the ruling (MT's amendment, 2026-12-28):
+  // the decider's own words — what was decided — are required and are
+  // stored on the entry, shown with the decision from then on. A state
+  // flip with no ruling recorded is exactly the half-record MT found
+  // and refused.
   async resolveDecision(identity, args) {
     assertMt(identity, LEDGER_GATE);
     const row = state.decisions.find((d) => d.id === args.id);
     if (!row) throw new Error("That decision is not on the ledger.");
     if (row.status === "made") throw new Error("That decision is already marked as made.");
+    if (typeof args.ruling !== "string" || !args.ruling.trim()) {
+      throw new Error("Write the ruling first — what was decided, in your own words. It is saved on the ledger with this decision.");
+    }
+    row.ruling = str(args.ruling, { min: 1, max: 1000, label: "ruling" });
     row.status = "made";
     row.decidedAt = new Date().toISOString();
     await persist();
@@ -707,9 +809,9 @@ const ACTION_LOOKUP = new Map();
 for (const name of Object.keys(Actions)) ACTION_LOOKUP.set(name.toLowerCase(), Actions[name]);
 
 // ——— HTTP ———
-function json(response, status, value) {
+function json(response, status, value, extraHeaders = {}) {
   const body = Buffer.from(JSON.stringify(value));
-  response.writeHead(status, { "content-type": "application/json; charset=utf-8", "content-length": String(body.byteLength), "cache-control": "no-store" });
+  response.writeHead(status, { "content-type": "application/json; charset=utf-8", "content-length": String(body.byteLength), "cache-control": "no-store", ...extraHeaders });
   response.end(body);
 }
 
@@ -739,46 +841,58 @@ export function createCaveServer() {
   return createServer(async (request, response) => {
     try {
       const url = new URL(request.url ?? "/", "http://man-cave.local");
+      const cors = corsHeaders(request);
+      if (isPreflight(request) && ["/enter", "/actions", "/session", "/leave"].includes(url.pathname)) {
+        response.writeHead(204, {
+          ...cors,
+          "access-control-allow-methods": "POST, GET, OPTIONS",
+          "access-control-allow-headers": "content-type, authorization",
+          "access-control-max-age": "600",
+        });
+        return response.end();
+      }
       if (url.pathname === "/health/ready" && request.method === "GET") {
         return json(response, 200, { ok: true, service: "man-cave", messages: state ? state.messages.length : 0 });
       }
       if (url.pathname === "/" && request.method === "GET") return servePage(response);
       if (url.pathname === "/session" && request.method === "GET") {
-        if (!entrancePassword()) return json(response, 503, { error: "APOLLO_PREVIEW_PASSWORD is not configured on this node — the Cave entrance cannot run without it." });
-        return json(response, 200, { identity: readIdentity(request) });
+        if (!entrancePassword()) return json(response, 503, { error: "APOLLO_PREVIEW_PASSWORD is not configured on this node — the Cave entrance cannot run without it." }, cors);
+        return json(response, 200, { identity: readIdentity(request) }, cors);
       }
       if (url.pathname === "/enter" && request.method === "POST") {
         const password = entrancePassword();
-        if (!password) return json(response, 503, { error: "APOLLO_PREVIEW_PASSWORD is not configured on this node — the Cave entrance cannot run without it." });
+        if (!password) return json(response, 503, { error: "APOLLO_PREVIEW_PASSWORD is not configured on this node — the Cave entrance cannot run without it." }, cors);
         const parsed = JSON.parse(await readBody(request, 10000) || "{}");
         const supplied = Buffer.from(String(parsed.password ?? ""), "utf8");
         const expected = Buffer.from(password, "utf8");
         if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
-          return json(response, 401, { error: "That entrance secret was not accepted." });
+          return json(response, 401, { error: "That entrance secret was not accepted." }, cors);
         }
-        if (!IDENTITIES.includes(parsed.identity)) return json(response, 400, { error: "Pick who you are entering as." });
+        if (!IDENTITIES.includes(parsed.identity)) return json(response, 400, { error: "Pick who you are entering as." }, cors);
+        const token = makeEntranceToken(parsed.identity);
         response.writeHead(200, {
           "content-type": "application/json; charset=utf-8",
-          "set-cookie": `${COOKIE_NAME}=${makeSessionCookie(parsed.identity)}; HttpOnly; SameSite=Lax; Max-Age=${30 * 24 * 3600}`,
+          "set-cookie": `${COOKIE_NAME}=${token}; HttpOnly; SameSite=Lax; Max-Age=${30 * 24 * 3600}`,
           "cache-control": "no-store",
+          ...cors,
         });
-        return response.end(JSON.stringify({ ok: true, identity: parsed.identity }));
+        return response.end(JSON.stringify({ ok: true, identity: parsed.identity, token }));
       }
       if (url.pathname === "/leave" && request.method === "POST") {
-        response.writeHead(200, { "content-type": "application/json; charset=utf-8", "set-cookie": `${COOKIE_NAME}=; HttpOnly; SameSite=Lax; Max-Age=0`, "cache-control": "no-store" });
+        response.writeHead(200, { "content-type": "application/json; charset=utf-8", "set-cookie": `${COOKIE_NAME}=; HttpOnly; SameSite=Lax; Max-Age=0`, "cache-control": "no-store", ...cors });
         return response.end(JSON.stringify({ ok: true }));
       }
       if (url.pathname === "/actions" && request.method === "POST") {
         const identity = readIdentity(request);
-        if (!identity) return json(response, 401, { error: "The Cave entrance is required — enter first, then post." });
+        if (!identity) return json(response, 401, { error: "The Cave entrance is required — enter first, then post." }, cors);
         const parsed = JSON.parse(await readBody(request) || "{}");
         const handler = ACTION_LOOKUP.get(String(parsed.action ?? "").toLowerCase());
-        if (!handler) return json(response, 404, { error: `No such action: ${parsed.action}` });
+        if (!handler) return json(response, 404, { error: `No such action: ${parsed.action}` }, cors);
         try {
           const data = await handler(identity, parsed.args ?? {});
-          return json(response, 200, { ok: true, data });
+          return json(response, 200, { ok: true, data }, cors);
         } catch (error) {
-          return json(response, 400, { error: String(error?.message || error) });
+          return json(response, 400, { error: String(error?.message || error) }, cors);
         }
       }
       return json(response, 404, { error: "not_found" });
@@ -790,7 +904,7 @@ export function createCaveServer() {
 }
 
 if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
-  state = await loadState();
+  state = normalizeState(await loadState());
   await persist();
   const server = createCaveServer();
   server.listen(PORT, "0.0.0.0", () => console.info(`[man-cave] listening on ${PORT}, ${state.messages.length} room messages carried`));
