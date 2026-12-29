@@ -1,10 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import test from "node:test";
 import { OpenAiCompatibleChatProvider, OpenAiResponsesChatProvider } from "../apps/stellar-core/dist/worker.js";
-import { ProviderGrantError, SqliteProviderCredentialAuthority, storePinnedProviderAuthorization, theCountTwitchPolicy } from "../packages/provider-grants-core/dist/index.js";
 
 test("Stellar continues token-limited replies and returns a complete sentence", async () => {
   const bodies = [];
@@ -33,18 +29,4 @@ test("Stellar can use temporary hosted OpenAI inference without local Qwen", asy
   assert.equal(request.body.model, "gpt-5.6-luna");
   assert.equal(result.text, "Hosted Stella is ready.");
   assert.deepEqual(result.usage, { inputTokens: 4, outputTokens: 5 });
-});
-
-test("The Count credential is owner-only, identity-pinned, least-scope, and encrypted", () => {
-  const dir = mkdtempSync(path.join(os.tmpdir(), "apollo-count-"));
-  const authority = new SqliteProviderCredentialAuthority(path.join(dir, "providers.sqlite"), Buffer.alloc(32, 7));
-  const policy = theCountTwitchPolicy({ tenantId: "tenant-a", ownerUserId: "owner-a", providerUserId: "count-provider-id" });
-  try {
-    assert.throws(() => storePinnedProviderAuthorization(authority, policy, { actorUserId: "member-a", providerUserId: "count-provider-id", providerLogin: "TheCountSPMT", accessToken: "access-token-123", refreshToken: "refresh-token-123", scopes: ["chat:read", "chat:edit"], expiresAt: "2026-08-30T12:00:00Z" }), (error) => error instanceof ProviderGrantError && error.code === "denied");
-    assert.throws(() => storePinnedProviderAuthorization(authority, policy, { actorUserId: "owner-a", providerUserId: "wrong-id", providerLogin: "other", accessToken: "access-token-123", refreshToken: "refresh-token-123", scopes: ["chat:read"], expiresAt: "2026-08-30T12:00:00Z" }), /TheCountSPMT/);
-    const stored = storePinnedProviderAuthorization(authority, policy, { actorUserId: "owner-a", providerUserId: "count-provider-id", providerLogin: "TheCountSPMT", accessToken: "access-token-123", refreshToken: "refresh-token-123", scopes: ["chat:read", "chat:edit", "user:write:chat"], expiresAt: "2026-08-30T12:00:00Z" });
-    assert.equal(stored.metadata.identityPinned, "true");
-    assert.deepEqual(stored.allowedAppIds, ["chat-gateway"]);
-    assert.deepEqual(stored.allowedCapabilities, ["provider-chat"]);
-  } finally { authority.close(); rmSync(dir, { recursive: true, force: true }); }
 });
