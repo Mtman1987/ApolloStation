@@ -438,6 +438,86 @@ export class SubActionRegistry {
       handler: 'handleTwitchUserInGroup'
     });
 
+    this.register({
+      id: 2014,
+      name: 'Send Shoutout',
+      category: 'Twitch/Shoutouts',
+      description: 'Send a Twitch shoutout to a channel',
+      fields: [
+        { name: 'userName', type: 'text', label: 'User Name', required: true, placeholder: '%rawInput%' }
+      ],
+      handler: 'handleTwitchSendShoutout'
+    });
+
+    this.register({
+      id: 2015,
+      name: 'Start Raid',
+      category: 'Twitch/Raids',
+      description: 'Start a raid to another channel',
+      fields: [
+        { name: 'userName', type: 'text', label: 'Target Channel', required: true, placeholder: '%rawInput%' }
+      ],
+      handler: 'handleTwitchStartRaid'
+    });
+
+    this.register({
+      id: 2016,
+      name: 'Cancel Raid',
+      category: 'Twitch/Raids',
+      description: 'Cancel the pending raid',
+      fields: [],
+      handler: 'handleTwitchCancelRaid'
+    });
+
+    this.register({
+      id: 2017,
+      name: 'Update Channel Point Reward',
+      category: 'Twitch/Rewards',
+      description: 'Update a channel point reward (Helix fields as JSON)',
+      fields: [
+        { name: 'rewardId', type: 'text', label: 'Reward ID', required: true },
+        { name: 'updates', type: 'code', label: 'Updates (JSON)', required: true, placeholder: '{"cost": 200}' }
+      ],
+      handler: 'handleTwitchUpdateReward'
+    });
+
+    this.register({
+      id: 2018,
+      name: 'Pause/Unpause Channel Point Reward',
+      category: 'Twitch/Rewards',
+      description: 'Pause or unpause a channel point reward',
+      fields: [
+        { name: 'rewardId', type: 'text', label: 'Reward ID', required: true },
+        { name: 'paused', type: 'boolean', label: 'Paused', default: true }
+      ],
+      handler: 'handleTwitchPauseReward'
+    });
+
+    this.register({
+      id: 2019,
+      name: 'Create Poll',
+      category: 'Twitch/Polls',
+      description: 'Create a channel poll',
+      fields: [
+        { name: 'title', type: 'text', label: 'Poll Title', required: true },
+        { name: 'choices', type: 'text', label: 'Choices (comma-separated, 2-5)', required: true, placeholder: 'Yes, No' },
+        { name: 'duration', type: 'number', label: 'Duration (seconds)', required: true, default: 60, min: 15, max: 1800 }
+      ],
+      handler: 'handleTwitchCreatePoll'
+    });
+
+    this.register({
+      id: 2020,
+      name: 'End Poll',
+      category: 'Twitch/Polls',
+      description: 'End a poll (empty Poll ID ends the active poll)',
+      fields: [
+        { name: 'pollId', type: 'text', label: 'Poll ID', required: false },
+        { name: 'status', type: 'select', label: 'Status', required: false, default: 'TERMINATED', options: [{ label: 'Terminated', value: 'TERMINATED' }, { label: 'Archived', value: 'ARCHIVED' }] }
+      ],
+      handler: 'handleTwitchEndPoll'
+    });
+
     // OBS Studio - Scenes
     this.register({
       id: 25,

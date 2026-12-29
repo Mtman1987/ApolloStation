@@ -208,6 +208,20 @@ export class SubActionExecutor {
         result = await TwitchHandlers.handleTwitchRunCommercial(subAction, context);
       } else if (subAction.type === SubActionType.GET_USER_INFO || subAction.type === SubActionType.GET_USER_INFO_BY_LOGIN) {
         result = await TwitchHandlers.handleTwitchGetUserInfo(subAction, context);
+      } else if (subAction.type === SubActionType.TWITCH_SEND_SHOUTOUT) {
+        result = await TwitchHandlers.handleTwitchSendShoutout(subAction, context);
+      } else if (subAction.type === SubActionType.TWITCH_START_RAID) {
+        result = await TwitchHandlers.handleTwitchStartRaid(subAction, context);
+      } else if (subAction.type === SubActionType.TWITCH_CANCEL_RAID) {
+        result = await TwitchHandlers.handleTwitchCancelRaid(subAction, context);
+      } else if (subAction.type === SubActionType.TWITCH_UPDATE_REWARD) {
+        result = await TwitchHandlers.handleTwitchUpdateReward(subAction, context);
+      } else if (subAction.type === SubActionType.TWITCH_PAUSE_REWARD) {
+        result = await TwitchHandlers.handleTwitchPauseReward(subAction, context);
+      } else if (subAction.type === SubActionType.TWITCH_CREATE_POLL) {
+        result = await TwitchHandlers.handleTwitchCreatePoll(subAction, context);
+      } else if (subAction.type === SubActionType.TWITCH_END_POLL) {
+        result = await TwitchHandlers.handleTwitchEndPoll(subAction, context);
       } else if (subAction.type === SubActionType.TWITCH_ADD_USER_TO_GROUP) {
         result = await TwitchHandlers.handleTwitchAddUserToGroup(subAction, context);
       } else if (subAction.type === SubActionType.TWITCH_REMOVE_USER_FROM_GROUP) {
