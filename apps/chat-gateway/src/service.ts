@@ -36,6 +36,17 @@ const killSwitchListenerChannels = [
   { tenantId: "spacemountainlive", channelId: "mtman1987" },
 ];
 
+/** Nebula Arcade deployment proof — DISABLED (MT ruling, 2026-12-29):
+ * Nebula is owner-central on the spacemountainlive account, but the proof
+ * in sendNebulaDeploymentProofOnce() still targets the first
+ * desired+connected #mtman1987 connection across all tenants and speaks
+ * as that tenant's bot. Until MT answers the one open question —
+ * re-point the proof into #spacemountainlive as spacemountainlive, or
+ * strike it outright — no automated proof post may fire. The send code
+ * stays in place below; if he chooses re-pointing, flip this flag only
+ * after the targeting is fenced to the owner seat. */
+const NEBULA_DEPLOYMENT_PROOF_ENABLED = false;
+
 export interface ChatGatewayWorkerEnvironmentV1 {
   runtimeMode: "production" | "sandbox";
   operationMode: SpmtOperationModeV1;
@@ -382,7 +393,7 @@ export class SupervisedChatGatewayService {
           return { response: message };
         }
       } };
-      this.streamweaver = new StreamWeaverProviderRuntime({ databasePath: options.streamweaver.databasePath, client: streamweaverClient, connections:options.connections, allowTwitchMedia: options.runtimeMode !== "production", botActions: guardedSuiteActions, providerGrants:client, ...(options.streamweaver.restreamControl ? { restreamControl: options.streamweaver.restreamControl } : {}), ...(fetchImpl ? { providerFetch: fetchImpl } : {}),allowProviderWrites:egressMode==="provider",...(egressMode==="provider"?{killSwitchListener:{channels:killSwitchListenerChannels},discordPresence:(input:{tenantId:string;connectionId:string;status:string;activityName?:string;activityType?:number})=>adapters.discord.updateDiscordPresence(input)}:{}),allowAssistant: !options.liveIngressEnabled, ...(options.nebulaArcade ? { awardNebulaCheckinBonus: async (input: { tenantId:string; awardId:string; channel:string; userId:string; username:string; displayName:string }) => { if (!this.nebulaArcade) throw new Error("Nebula Arcade runtime is not ready"); return this.nebulaArcade.awardCheckinBonus(input); } } : {}), egress: { send: (message) => { if (!connectedGateway) throw new Error("Chat Gateway egress is not ready"); return connectedGateway.send(message); } } });
+      this.streamweaver = new StreamWeaverProviderRuntime({ databasePath: options.streamweaver.databasePath, client: streamweaverClient, connections:options.connections, allowTwitchMedia: options.runtimeMode !== "production", botActions: guardedSuiteActions, providerGrants:client, ...(options.streamweaver.restreamControl ? { restreamControl: options.streamweaver.restreamControl } : {}), ...(fetchImpl ? { providerFetch: fetchImpl } : {}),allowProviderWrites:egressMode==="provider",...(egressMode==="provider"?{killSwitchListener:{channels:killSwitchListenerChannels},discordPresence:(input:{tenantId:string;connectionId:string;status:string;activityName?:string;activityType?:number})=>adapters.discord.updateDiscordPresence(input)}:{}),allowAssistant: !options.liveIngressEnabled, ...(options.nebulaArcade ? { awardNebulaCheckinBonus: async (input: { tenantId:string; awardId:string; channel:string; userId:string; username:string; displayName:string }) => { if (!this.nebulaArcade) throw new Error("Nebula Arcade runtime is not ready"); if (input.tenantId !== "spacemountainlive") throw new Error("Nebula Arcade check-in bonus belongs to the owner tenant (spacemountainlive) only"); return this.nebulaArcade.awardCheckinBonus(input); } } : {}), egress: { send: (message) => { if (!connectedGateway) throw new Error("Chat Gateway egress is not ready"); return connectedGateway.send(message); } } });
       if(options.streamweaver.image&&options.operationMode==="active") {
         const image=options.streamweaver.image,providers=[...(image.cloudflareAccountId&&image.cloudflareToken?[new CloudflareStreamWeaverImageProvider(image.cloudflareAccountId,image.cloudflareToken,fetchImpl)]:[]),...(image.token?[new SeaArtCliProvider(image.token,new NodeSeaArtCommandRunner(image.binary))]:[]),...(image.edenKey?[new EdenStreamWeaverImageProvider(image.edenKey,image.edenModel,fetchImpl)]:[]),...(image.pollinationsToken?[new PollinationsStreamWeaverImageProvider(image.pollinationsToken,fetchImpl)]:[])],tenantIds=[...new Set(options.connections.map(connection=>connection.tenantId))];
         const enhancer={enhance:async(prompt:string,input?:import("@spmt/streamweaver").SeaArtImageRequestV1)=>{
@@ -485,29 +496,10 @@ export class SupervisedChatGatewayService {
           return connectedGateway.send(message);
         },
       });
-      this.nebulaArcade = new NebulaArcadeProviderRuntime({ onLiveChannels:async(tenantId,names)=>{
-        const template=options.connections.find(connection=>connection.tenantId===tenantId&&connection.provider==='twitch'&&connection.desired);if(!template)return[];
-        const wanted=[...new Set(names.map(name=>name.replace(/^#/,'').toLowerCase()))].filter(name=>/^[a-z0-9_]{1,25}$/.test(name)&&name!==template.channelId.replace(/^#/,'').toLowerCase()).sort();
-        for(const prior of this.connectionStore.list(tenantId).filter(connection=>connection.provider==='twitch'&&connection.connectionId.startsWith('nebula-live-')))if(prior.desired)this.connectionStore.put({...prior,desired:false});
-        const bindings=wanted.map(channelId=>({connectionId:`nebula-live-${channelId}`,channelId}));
-        const joined=adapters.twitch.setChannels(tenantId,template.connectionId,bindings);
-        return joined.filter(item=>item.channelId!==template.channelId.replace(/^#/,'').toLowerCase());
-      }, presence:async(tenantId,players)=>{
-        const connection=options.connections.find(connection=>connection.tenantId===tenantId&&connection.provider==="twitch");if(!connection)throw new Error("No Twitch connection for presence");
-        let presenceToken:string|undefined, presenceClientId:string|undefined;
-        if(isSharedSpaceMountainTwitchConnection(connection)&&process.env.TWITCH_BOT_TOKEN){
-          const token=process.env.TWITCH_BOT_TOKEN.trim().replace(/^oauth:/i,"");
-          const validation=await(fetchImpl??fetch)("https://id.twitch.tv/oauth2/validate",{headers:{Authorization:"OAuth "+token},signal:AbortSignal.timeout(10000)});
-          if(validation.ok){const identity=await validation.json() as {client_id?:unknown};if(typeof identity.client_id==="string"){presenceToken=token;presenceClientId=identity.client_id;}}
-        }else{
-          const grant=await new SpmtChatProviderGrantSource(client).getGrant(connection);
-          if(grant.status==="ready"&&grant.metadata?.clientId){presenceToken=grant.accessToken;presenceClientId=grant.metadata.clientId;}
-        }
-        if(!presenceToken||!presenceClientId)throw new Error("Shared Twitch bot grant unavailable for live-player presence");
-        const liveUserIds:string[]=[],channelByUserId:Record<string,string>={};
-        for(let offset=0;offset<players.length;offset+=100){const batch=players.slice(offset,offset+100),url=new URL("https://api.twitch.tv/helix/streams");for(const player of batch)url.searchParams.append("user_login",player.username);const response=await(fetchImpl??fetch)(url,{headers:{"client-id":presenceClientId,authorization:`Bearer ${presenceToken}`},signal:AbortSignal.timeout(10000)});if(!response.ok)throw new Error(`Twitch presence unavailable (${response.status})`);const payload=await response.json() as {data?:Array<{user_login:string}>};if(!Array.isArray(payload.data))throw new Error("Invalid Twitch presence snapshot");for(const stream of payload.data){const player=batch.find(player=>player.username.toLowerCase()===stream.user_login.toLowerCase());if(player){liveUserIds.push(player.userId);channelByUserId[player.userId]=stream.user_login;}}}
-        return{liveUserIds,channelByUserId,observedAt:new Date().toISOString()};
-      }, databasePath: options.nebulaArcade.databasePath, config: options.nebulaArcade.config, client: nebulaClient, executionTarget: options.executionTarget ?? parseExecutionTargetV1(process.env.STELLAR_EXECUTION_TARGET), simulation: options.operationMode === "read-only", egress: nebulaReplyEgress, ...(options.nebulaArcade.publicOrigin ? { discordDashboard: { egress: discordDashboard, publicOrigin: options.nebulaArcade.publicOrigin, ...(options.nebulaArcade.gameplayOrigin ? { gameplayOrigin: options.nebulaArcade.gameplayOrigin } : {}), webhookName: options.nebulaArcade.webhookName, ...(options.nebulaArcade.avatarUrl ? { avatarUrl: options.nebulaArcade.avatarUrl } : {}) } } : {}) });
+      // Owner-central (MT ruling, 2026-12-29): the gateway no longer wires
+      // live-channel following (onLiveChannels cloning) or per-tenant
+      // presence grants into Nebula; it serves its configured owner tenant.
+      this.nebulaArcade = new NebulaArcadeProviderRuntime({ databasePath: options.nebulaArcade.databasePath, config: options.nebulaArcade.config, client: nebulaClient, executionTarget: options.executionTarget ?? parseExecutionTargetV1(process.env.STELLAR_EXECUTION_TARGET), simulation: options.operationMode === "read-only", egress: nebulaReplyEgress, ...(options.nebulaArcade.publicOrigin ? { discordDashboard: { egress: discordDashboard, publicOrigin: options.nebulaArcade.publicOrigin, ...(options.nebulaArcade.gameplayOrigin ? { gameplayOrigin: options.nebulaArcade.gameplayOrigin } : {}), webhookName: options.nebulaArcade.webhookName, ...(options.nebulaArcade.avatarUrl ? { avatarUrl: options.nebulaArcade.avatarUrl } : {}) } } : {}) });
       consumers.push(...this.nebulaArcade.consumers);
     }
     // One reply per public trigger: messages the public embed listener
@@ -567,16 +559,9 @@ export class SupervisedChatGatewayService {
           await this.discordDmAssistant?.handle(envelope);
           return false;
         }
-        // OAuth/provider connections are dynamic. Register the exact channel
-        // observed by the live driver before consumer matching, so Nebula does
-        // not depend on a deployment-time single-tenant/channel secret.
-        this.nebulaArcade?.registerProviderConnection({
-          tenantId: envelope.tenantId,
-          provider: envelope.provider,
-          connectionId: envelope.connectionId,
-          channelId: envelope.channelId,
-          desired: true,
-        });
+        // Nebula Arcade is owner-central (MT ruling, 2026-12-29): it serves
+        // only the tenants in its versioned configuration and never adopts
+        // a tenant or channel from observed provider traffic.
         return true;
       },
     );
@@ -585,7 +570,7 @@ export class SupervisedChatGatewayService {
     this.tenants = [...new Set(options.connections.map((connection) => connection.tenantId))];
   }
   private async sendNebulaDeploymentProofOnce(){
-    if(this.nebulaDeploymentProofSent||!(this.options.operationMode==="active"||this.options.liveIngressEnabled)||!this.nebulaArcade)return;
+    if(!NEBULA_DEPLOYMENT_PROOF_ENABLED||this.nebulaDeploymentProofSent||!(this.options.operationMode==="active"||this.options.liveIngressEnabled)||!this.nebulaArcade)return;
     const target=this.tenants.flatMap(tenantId=>this.connectionStore.list(tenantId))
       .find(connection=>connection.provider==="twitch"&&connection.desired&&
         connection.channelId.toLowerCase()==="mtman1987"&&connection.state==="connected");
@@ -607,7 +592,6 @@ export class SupervisedChatGatewayService {
     const configured=this.options.connections.findIndex(old=>old.tenantId===c.tenantId&&old.provider===c.provider&&old.connectionId===c.connectionId);
     if(configured<0)this.options.connections.push(c);else this.options.connections[configured]=c;
     if(!this.tenants.includes(c.tenantId))this.tenants.push(c.tenantId);
-    this.nebulaArcade?.registerProviderConnection(c);
     if(c.desired)this.streamweaverImage?.addTenant(c.tenantId);
     if(c.desired)this.streamweaverAvatar?.addTenant(c.tenantId);
   }
