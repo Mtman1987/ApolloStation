@@ -214,6 +214,9 @@ test('the shell account page hosts the console beside the account-level OAuths',
   assert.match(base, /this\.syncConnectionsConsole\(root\)/);
   assert.match(base, /<span>CONNECTIONS<\/span><h2>Connected accounts & channels<\/h2>/);
   assert.match(base, /<div data-connections-console><\/div>/);
+  // The section carries the anchor the apps' Manage connections
+  // buttons target, so those buttons land on the section itself.
+  assert.match(base, /<section class="spmt-account-section" id="connected-accounts">/);
   // The pre-console wording that sent bot connections into the apps is
   // gone; the Linked identities section now points at Connections.
   assert.doesNotMatch(base, /configured separately inside StreamWeaver/);

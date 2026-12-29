@@ -230,3 +230,15 @@ test("Account settings host the connections page in its ruled home (MT, 2026-12-
   assert.match(base, /Bot connections for your apps are managed in Connections, just below\./);
   assert.doesNotMatch(base, /configured separately inside StreamWeaver/);
 });
+
+test("shell navigation can carry a section anchor from an app surface", () => {
+  // The shell.navigate message gains an optional target: an element id
+  // the shell scrolls into view after rendering the requested view, so
+  // a button inside an app (StreamWeaver's Manage connections) lands on
+  // the account page's connections section, not at the page top.
+  assert.match(wrapper, /type: "shell\.navigate"; appId: string; view: "account" \| "settings" \| "workspace" \| "apps"; target\?: string/);
+  assert.match(wrapper, /this\.base\.navigate\(message\.view, message\.target\)/);
+  assert.match(base, /navigate\(view: SpaceMountainViewV1, target\?: string\)/);
+  assert.match(base, /if \(target\) this\.scrollToAnchor\(target\)/);
+  assert.match(base, /id="connected-accounts"/);
+});

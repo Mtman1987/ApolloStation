@@ -18,7 +18,7 @@ interface AppSurfaceManifestV1 {
 type AppSurfaceMessageV1 =
   | { protocol: "spmt.surface"; version: 1; type: "surface.manifest"; manifest: AppSurfaceManifestV1 }
   | { protocol: "spmt.surface"; version: 1; type: "page.changed"; appId: string; pageId: string }
-  | { protocol: "spmt.surface"; version: 1; type: "shell.navigate"; appId: string; view: "account" | "settings" | "workspace" | "apps" }
+  | { protocol: "spmt.surface"; version: 1; type: "shell.navigate"; appId: string; view: "account" | "settings" | "workspace" | "apps"; target?: string }
   | { protocol: "spmt.surface"; version: 1; type: "workspace.open"; appId: string; service: "commlink" | "overlay-bay" | "settings" }
   | { protocol: "spmt.surface"; version: 1; type: "simulation.open"; appId: string; roomId?: string };
 function isAppSurfaceMessageV1(value: unknown): value is AppSurfaceMessageV1 {
@@ -26,7 +26,7 @@ function isAppSurfaceMessageV1(value: unknown): value is AppSurfaceMessageV1 {
   if (!message || message.protocol !== "spmt.surface" || message.version !== 1) return false;
   if (message.type === "page.changed") return Boolean(text(message.appId) && text(message.pageId));
   if (message.type === "simulation.open") return Boolean(text(message.appId)) && (message.roomId === undefined || typeof message.roomId === "string" && message.roomId.length > 0 && message.roomId.length <= 200);
-  if (message.type === "shell.navigate") return Boolean(text(message.appId) && ["account", "settings", "workspace", "apps"].includes(String(message.view)));
+  if (message.type === "shell.navigate") return Boolean(text(message.appId) && ["account", "settings", "workspace", "apps"].includes(String(message.view)) && (message.target === undefined || (typeof message.target === "string" && message.target.length > 0 && message.target.length <= 64 && /^[a-z0-9][a-z0-9-_]*$/i.test(message.target))));
   if (message.type === "workspace.open") return Boolean(text(message.appId) && ["commlink", "overlay-bay", "settings"].includes(String(message.service)));
   if (message.type !== "surface.manifest") return false;
   const manifest = record(message.manifest);
@@ -156,7 +156,7 @@ export class SpaceMountainShellUi {
         this.activeSurfacePage = message.pageId;
         this.syncSurfacePageState();
       } else if (message.appId === appId && message.type === "shell.navigate") {
-        this.base.navigate(message.view);
+        this.base.navigate(message.view, message.target);
       } else if (message.appId === appId && message.type === "workspace.open") {
         this.base.openWorkspaceTool(message.service);
       } else if (message.appId === appId && message.type === "simulation.open") {

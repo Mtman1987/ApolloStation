@@ -118,8 +118,16 @@ test('The snapshot button rides the same account navigation as the page\u2019s e
   const end = js.indexOf('function youtubeRowsHtml(', start);
   assert.ok(start >= 0 && end > start);
   const body = js.slice(start, end);
-  assert.match(body, /button\('Manage connections','account'\)/);
+  assert.match(body, /button\('Manage connections','connections'\)/);
   assert.match(body, /Connections are managed in Account settings\./);
+  // The button's own action carries the connections section's anchor
+  // through the shell navigation, so the click lands on the section
+  // itself, not at the top of the account page (re-walk nuance,
+  // 2026-12-29). The plain 'account' action keeps its top landing for
+  // the page's Manage linked accounts button.
+  assert.match(js, /function shell\(view,appId,target\)/);
+  assert.match(js, /\.\.\.\(target\?\{target\}:\{\}\)/);
+  assert.match(js, /if\(action==='connections'\)\{shell\('account',undefined,'connected-accounts'\);return\}/);
 });
 
 test('Snapshot verdict: full coverage reads Connected, with the Twitch emblem and no missing badge', () => {
