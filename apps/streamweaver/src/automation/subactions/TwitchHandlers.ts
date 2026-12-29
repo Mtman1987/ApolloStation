@@ -406,7 +406,17 @@ export class TwitchHandlers {
    */
   static async handleTwitchUpdateReward(subAction: SubAction, context: ExecutionContext): Promise<SubActionHandlerResult> {
     const rewardId = replaceVariables(subAction.rewardId || '', context);
-    const updates = subAction.updates || {};
+    let updates = subAction.updates || {};
+    if (typeof updates === 'string') {
+      try {
+        updates = JSON.parse(replaceVariables(updates, context));
+      } catch {
+        return { success: false, error: 'Update reward needs updates as a JSON object' };
+      }
+    }
+    if (!updates || typeof updates !== 'object' || Array.isArray(updates)) {
+      return { success: false, error: 'Update reward needs updates as a JSON object' };
+    }
     
     try {
       console.log(`[Twitch] Update reward: ${rewardId}`);
@@ -449,7 +459,9 @@ export class TwitchHandlers {
    */
   static async handleTwitchCreatePoll(subAction: SubAction, context: ExecutionContext): Promise<SubActionHandlerResult> {
     const title = replaceVariables(subAction.title || '', context);
-    const choices = subAction.choices || [];
+    const choices = Array.isArray(subAction.choices)
+      ? subAction.choices.map((choice: unknown) => replaceVariables(String(choice), context).trim()).filter(Boolean)
+      : String(subAction.choices || '').split(',').map((choice: string) => replaceVariables(choice, context).trim()).filter(Boolean);
     const duration = parseInt(String(subAction.duration || 60));
     
     try {
