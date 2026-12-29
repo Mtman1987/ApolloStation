@@ -85,8 +85,20 @@ async function main() {
   const org = orgs[0].slug;
   console.log(`organization: ${org} (${orgs.length} listed)`);
 
-  const groups = await platform(`/organizations/${org}/groups`, platformToken);
-  if (!Array.isArray(groups) || groups.length === 0) throw new Error("The new account lists no groups");
+  const groupsRaw = await platform(`/organizations/${org}/groups`, platformToken);
+  const groups = Array.isArray(groupsRaw) ? groupsRaw : groupsRaw.groups ?? [];
+  if (groups.length === 0) {
+    // A fresh account can have no groups at all (first run of this setup,
+    // 2026-12-29: org listed, zero groups). The account has no default to
+    // follow, so create the default group at the ordered location.
+    const createdGroup = await platform(`/organizations/${org}/groups`, platformToken, {
+      method: "POST",
+      body: JSON.stringify({ name: "default", locations: [PREFERRED_LOCATION] }),
+    });
+    const groupObject = createdGroup.group ?? createdGroup;
+    groups.push(groupObject);
+    console.log(`group created: default (locations ${PREFERRED_LOCATION})`);
+  }
   for (const group of groups) {
     console.log(`group: ${group.name} primary=${group.primary ?? "unknown"} locations=${(group.locations ?? []).join(",")}`);
   }
