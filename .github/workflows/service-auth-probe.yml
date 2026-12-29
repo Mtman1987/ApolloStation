@@ -1,0 +1,72 @@
+name: Service auth probe (temporary diagnostic)
+
+# Statuses-only probe of the Node 2 -> Node 1 service-auth road: exchanges
+# each sealed worker credential at /v1/auth/service-token on Node 1, then
+# presents the issued token to the Chat Gateway discovery endpoint, whose
+# two refusals are distinguishable — "Access token is invalid or expired"
+# (the token does not authenticate at all) vs "Only Chat Gateway may
+# discover bot connections" (the token authenticates; wrong actor).
+# Prints and posts ONLY HTTP statuses and JSON error/message fields.
+# Credential values and access tokens never leave the runner.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      CRED_CHAT_GATEWAY: ${{ secrets.CHAT_GATEWAY_WORKER_CREDENTIAL }}
+      CRED_STREAMWEAVER: ${{ secrets.STREAMWEAVER_WORKER_CREDENTIAL }}
+      CRED_HEARMEOUT: ${{ secrets.HEARMEOUT_WORKER_CREDENTIAL }}
+      CRED_STELLAR: ${{ secrets.STELLAR_WORKER_CREDENTIAL }}
+      CRED_NEBULA: ${{ secrets.NEBULA_ARCADE_WORKER_CREDENTIAL }}
+      CRED_DSH: ${{ secrets.DSH_WORKER_CREDENTIAL }}
+      CRED_RESTREAM: ${{ secrets.RESTREAM_CONTROL_CREDENTIAL }}
+    steps:
+      - name: Probe each service identity against live Node 1
+        run: |
+          set +e
+          ORIGIN="https://apollo-node-1.hostless.app"
+          OUT=/tmp/probe-results.md
+          {
+            echo "## service auth probe — $(date -u +%FT%TZ)"
+            echo "| service | cred present (len) | exchange status | exchange error | discovery status | discovery message |"
+            echo "|---|---|---|---|---|---|"
+          } > "$OUT"
+          probe() {
+            local service="$1" cred="$2"
+            local present="absent" len=0
+            if [ -n "$cred" ]; then present="present"; len=${#cred}; fi
+            local body code err token dcode dmsg
+            body=$(jq -n --arg s "$service" --arg c "$cred" '{serviceId: $s, credential: $c}')
+            code=$(curl -s -o /tmp/ex.json -w '%{http_code}' -X POST "$ORIGIN/v1/auth/service-token" -H 'content-type: application/json' -d "$body")
+            err=$(jq -r '.error // "none"' /tmp/ex.json 2>/dev/null)
+            token=$(jq -r '.accessToken // ""' /tmp/ex.json 2>/dev/null)
+            if [ -n "$token" ]; then
+              dcode=$(curl -s -o /tmp/disc.json -w '%{http_code}' "$ORIGIN/v1/chat/twitch-bot-connections" -H "Authorization: Bearer $token")
+              dmsg=$(jq -r '.message // .error // "none"' /tmp/disc.json 2>/dev/null | head -c 120)
+            else
+              dcode="skipped"; dmsg="no token issued"
+            fi
+            echo "| $service | $present ($len) | $code | $err | $dcode | $dmsg |" >> "$OUT"
+          }
+          probe chat-gateway "$CRED_CHAT_GATEWAY"
+          probe streamweaver "$CRED_STREAMWEAVER"
+          probe hearmeout "$CRED_HEARMEOUT"
+          probe stellar-core "$CRED_STELLAR"
+          probe nebula-arcade "$CRED_NEBULA"
+          probe discord-stream-hub "$CRED_DSH"
+          probe restream-control "$CRED_RESTREAM"
+          cat "$OUT"
+      - name: Post results to the diagnostics inbox
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh issue comment 775 --repo "${{ github.repository }}" --body-file /tmp/probe-results.md || true
