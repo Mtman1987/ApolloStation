@@ -115,7 +115,7 @@ jobs:
           # Nodes 4/5 read their own trimmed hostless-node4/5.yaml
           # (saved hostlessFilePath, no cron, January-bound size),
           # never the root hostless.yaml with Node 1's bulletin cron.
-          if [ "${{ matrix.node }}" = "node4" ] || [ "${{ matrix.node }}" = "node5" ]; then
+          if [ "${{ matrix.node }}" = "node3" ] || [ "${{ matrix.node }}" = "node4" ] || [ "${{ matrix.node }}" = "node5" ]; then
             # Source-upload apps read the archive root hostless.yaml;
             # hostlessFilePath alone did not apply (FAILED_TO_START,
             # deployment 6b3540669b38a9692b4ef8e5). Ship the trimmed
@@ -170,7 +170,7 @@ jobs:
           # Fail before upload if a runtime keeper was excluded by mistake
           # or a lean-excluded path leaked into the tar.
           tar -tzf /tmp/deploy.tar.gz > /tmp/deploy-contents.txt
-          for keeper in ./scripts/hostless/start-node.mjs ./scripts/hostless/build-node.mjs ./scripts/hostless/idle-ingress.mjs ./scripts/hostless/process-rss.mjs ./scripts/hostless/service-supervisor.mjs ./scripts/build-rtc-browser.mjs ./scripts/setup-local-browser.mjs ./tools/apollo-bulletin/server.mjs ./tools/apollo-bulletin/cron-tick.mjs ./tools/man-cave/server.mjs ./tools/man-cave/ping.mjs ./tools/man-cave/page.html ./tools/man-cave/seed.json ./hostless.yaml ./hostless-node4.yaml ./hostless-node5.yaml ./package.json; do
+          for keeper in ./scripts/hostless/start-node.mjs ./scripts/hostless/build-node.mjs ./scripts/hostless/idle-ingress.mjs ./scripts/hostless/process-rss.mjs ./scripts/hostless/service-supervisor.mjs ./scripts/build-rtc-browser.mjs ./scripts/setup-local-browser.mjs ./tools/apollo-bulletin/server.mjs ./tools/apollo-bulletin/cron-tick.mjs ./tools/man-cave/server.mjs ./tools/man-cave/ping.mjs ./tools/man-cave/page.html ./tools/man-cave/seed.json ./hostless.yaml ./hostless-node3.yaml ./hostless-node4.yaml ./hostless-node5.yaml ./scripts/hostless/process-rss-snapshot.mjs ./package.json; do
             grep -qx "$keeper" /tmp/deploy-contents.txt || { echo "::error::runtime keeper missing from deploy tar: $keeper"; exit 1; }
           done
           if grep -qE '^\./[^/]+\.png$|\.glb\.part-|legacy-games/|^\./(infra|recovery-input)/' /tmp/deploy-contents.txt; then

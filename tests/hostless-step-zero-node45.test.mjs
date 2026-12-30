@@ -24,7 +24,7 @@ test("idle ingress serves readiness only and 404s product paths", async () => {
       const body = await ready.json();
       assert.equal(body.role, role);
       assert.equal(body.surface, "idle");
-      assert.equal(body.movesApproved, false);
+      assert.equal(body.movesApproved, true);
       for (const path of ["/", "/api/anything", "/restream", "/health/restream"]) {
         const res = await fetch(`${base}${path}`);
         assert.equal(res.status, 404, `${role} ${path}`);
@@ -66,7 +66,7 @@ test("node4/node5 plumbing is inert and sized inside the 512 MB bound", () => {
   assert.match(start, /node4, node5, keeper/);
   assert.match(start, /idle-ingress\.mjs/);
   const build = read("scripts/hostless/build-node.mjs");
-  assert.match(build, /node4: \[\]/);
+  assert.match(build, /node4: \["apps\/stellar-core"\]/);
   assert.match(build, /node5: \[\]/);
   const ensure = read("scripts/hostless/ensure-node-app.mjs");
   assert.match(ensure, /node4: \{ label:[^}]*app: "apollo-node-4" \}/);

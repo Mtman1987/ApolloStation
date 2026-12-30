@@ -37,7 +37,7 @@ const nodes = {
 // carries the same size, so a deploy never re-sizes the app by accident.
 const apiCreatedApps = {
   keeper: { maxCpu: 0.01, minMemory: 128, maxMemory: 128, hostlessFilePath: "hostless-keeper.yaml" },
-  node3: { maxCpu: 0.49, minMemory: 896, maxMemory: 896, hostlessFilePath: "hostless.yaml" },
+  node3: { maxCpu: 0.24, minMemory: 256, maxMemory: 256, hostlessFilePath: "hostless-node3.yaml" },
   // Nodes 4/5 (step zero): sized inside the January 512 MB Free pool
   // bound, never Node 1/2's 896 MB sizing — creation at 896 MB on a
   // Free account is refused as not fitting Free. 0.24 / 256 was refused at 0.49/384 on Node 4 (run 52795901011, resources don't fit Free), so idle sizing sits well inside the bound; each node's own trimmed yaml
@@ -356,7 +356,7 @@ if (matching.length === 0) {
     // GitHub token ("No GitHub access token found for user", run
     // 52796450683); gitPlatform Hostless is gated ("This feature is not
     // available for this account yet", run 52801978063).
-    const uploadSource = nodeKey === "node4" || nodeKey === "node5";
+    const uploadSource = nodeKey === "node3" || nodeKey === "node4" || nodeKey === "node5";
     const created = await postJson("/apps", {
       name: node.app,
       projectId: String(projectId),

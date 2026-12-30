@@ -2,6 +2,7 @@ import { createServer, request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { connect as netConnect } from 'node:net';
 import { pathToFileURL } from 'node:url';
+import { readRssSnapshot } from './process-rss-snapshot.mjs';
 
 export function isNebulaPath(path) {
   if (path === '/api/quackverse/art' || path.startsWith('/api/quackverse/art/')) return true;
@@ -132,6 +133,12 @@ export function createNode2Ingress({ streamweaverPort = 3202, nebulaPort = 3100,
       target.searchParams.set('app', 'streamweaver');
       res.writeHead(302, { location: target.toString(), 'cache-control': 'no-store' });
       res.end();
+      return;
+    }
+    if (url.pathname === '/health/process-rss') {
+      const snapshot = readRssSnapshot();
+      res.writeHead(snapshot ? 200 : 503, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+      res.end(JSON.stringify(snapshot ? { service: 'apollo-node-2', ...snapshot } : { error: 'rss_snapshot_unavailable', service: 'apollo-node-2', role: 'node2' }));
       return;
     }
     if (isCoreSpmtPath(url.pathname) && spmtOrigin) {

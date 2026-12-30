@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 
 const NODE_APPS = {
   node1: ["apps/stellar-core", "apps/spmt-service", "apps/spacemountain-web", "apps/discord-stream-hub"],
-  node2: ["apps/stellar-core", "apps/chat-gateway", "apps/streamweaver", "apps/nebula-arcade", "apps/hearmeout"],
+  node2: [ "apps/chat-gateway", "apps/streamweaver", "apps/nebula-arcade", "apps/hearmeout"],
   // Node 3 runs only the plain-JavaScript restream-control keeper service;
   // there is nothing TypeScript to compile for it.
   node3: [],
@@ -14,7 +14,7 @@ const NODE_APPS = {
   // moves yet); plain JavaScript only, nothing TypeScript to compile.
   // When Mt approves a stack move, that stack's apps join this list in
   // the same change that moves it.
-  node4: [],
+  node4: ["apps/stellar-core"],
   node5: [],
   // The standalone keeper app (Account 1) is the same plain-JavaScript
   // restream-control payload as Node 3; nothing TypeScript to compile.
