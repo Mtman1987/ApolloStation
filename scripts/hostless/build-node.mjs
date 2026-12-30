@@ -10,6 +10,12 @@ const NODE_APPS = {
   // Node 3 runs only the plain-JavaScript restream-control keeper service;
   // there is nothing TypeScript to compile for it.
   node3: [],
+  // Nodes 4 and 5 are inert idle-ingress plumbing in step zero (no
+  // moves yet); plain JavaScript only, nothing TypeScript to compile.
+  // When Mt approves a stack move, that stack's apps join this list in
+  // the same change that moves it.
+  node4: [],
+  node5: [],
   // The standalone keeper app (Account 1) is the same plain-JavaScript
   // restream-control payload as Node 3; nothing TypeScript to compile.
   keeper: [],

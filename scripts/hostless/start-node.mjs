@@ -754,10 +754,21 @@ if (role === "node2" && stellarCredential && hasHostedChatProvider) {
     .filter((name) => process.env[name]?.trim());
   console.warn(`[stellar-core] Hosted AI worker deferred: credentialPresent=${Boolean(stellarCredential)} providerKeysPresent=${providerNames.join(",") || "none"}`);
 }
-const services = ({ node1, node2, node3, keeper })[role];
-if (!services) throw new Error("APOLLO_NODE_ROLE must be node1, node2, node3 or keeper");
+// Nodes 4 and 5 (step zero only, Mt 2026-12-29: plumbing, no moves
+// yet): inert idle ingress and nothing else. No bulletin cron
+// dispatcher, no gateway sessions, no product surface duplicates a
+// live singleton. A stack lands here only on Mt's later move approval.
+const node4 = role === "node4"
+  ? [["scripts/hostless/idle-ingress.mjs", { PORT: hostlessPort || "8000" }, { restartOnExit: true, nodeArgs: ["--max-old-space-size=64"] }]]
+  : [];
+const node5 = role === "node5"
+  ? [["scripts/hostless/idle-ingress.mjs", { PORT: hostlessPort || "8000" }, { restartOnExit: true, nodeArgs: ["--max-old-space-size=64"] }]]
+  : [];
+const services = ({ node1, node2, node3, node4, node5, keeper })[role];
+if (!services) throw new Error("APOLLO_NODE_ROLE must be node1, node2, node3, node4, node5 or keeper");
 if (!process.env.PORT) process.env.PORT = "8080";
 superviseServices({
+  role,
   services,
   root,
   common,

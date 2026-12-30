@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       node:
-        description: node1, node2, node3 or keeper
+        description: node1, node2, node3, node4, node5 or keeper
         required: true
         default: node2
       keeper_account:
@@ -61,7 +61,7 @@ jobs:
           hostless --version
       - name: Sync runtime secrets only (no deploy)
         env:
-          HOSTLESS_TOKEN: ${{ inputs.node == 'keeper' && inputs.keeper_account == 'node2' && secrets.HOSTLESS_NODE2_TOKEN || inputs.node == 'node1' && secrets.HOSTLESS_NODE1_TOKEN || inputs.node == 'keeper' && secrets.HOSTLESS_NODE1_TOKEN || inputs.node == 'node3' && secrets.HOSTLESS_NODE3_TOKEN || secrets.HOSTLESS_NODE2_TOKEN }}
+          HOSTLESS_TOKEN: ${{ inputs.node == 'keeper' && inputs.keeper_account == 'node2' && secrets.HOSTLESS_NODE2_TOKEN || inputs.node == 'node1' && secrets.HOSTLESS_NODE1_TOKEN || inputs.node == 'keeper' && secrets.HOSTLESS_NODE1_TOKEN || inputs.node == 'node3' && secrets.HOSTLESS_NODE3_TOKEN || inputs.node == 'node4' && secrets.HOSTLESS_NODE4_TOKEN || inputs.node == 'node5' && secrets.HOSTLESS_NODE5_TOKEN || secrets.HOSTLESS_NODE2_TOKEN }}
           APOLLO_SYNC_RUNTIME_SECRETS: "1"
           APOLLO_SYNC_ONLY: "1"
           APOLLO_CREATE_ONLY: ${{ inputs.create_only && '1' || '' }}
