@@ -103,7 +103,7 @@ test("Hostless bootstrap derives Nebula config for the owner tenant only (owner-
       },
     });
     assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /APOLLO_NODE_ROLE must be node1, node2, node3 or keeper/);
+    assert.match(result.stderr, /APOLLO_NODE_ROLE must be node1, node2, node3, node4, node5 or keeper/);
     const config = JSON.parse(readFileSync(nebulaPath, "utf8"));
     // Owner-central (MT ruling, 2026-12-29): only the spacemountainlive
     // tenant's connections become Nebula channels; every other tenant's
