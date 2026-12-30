@@ -103,7 +103,7 @@ test("standalone keeper app is wired as its own dormant role on Account 1", asyn
   assert.equal(envSync.includes("APOLLO_RUNTIME_KEEPER_RESTREAM_PASSWORD"), false);
 });
 
-test("Node 3 is created through the Hostless API at the standard node size, and create-only stops before sync and deploy", async () => {
+test("Node 3 is created through the Hostless API at Free source-upload size, and create-only stops before sync and deploy", async () => {
   const [ensure, envSync] = await Promise.all([
     read("scripts/hostless/ensure-node-app.mjs"),
     read(".github/workflows/hostless-env-sync.yml"),
@@ -112,7 +112,7 @@ test("Node 3 is created through the Hostless API at the standard node size, and 
   // keeper keeps its Account 1 remainder size, and Node 3 gets the
   // standard node size inside Account 3's empty free pool.
   assert.match(ensure, /keeper: \{ maxCpu: 0\.01, minMemory: 128, maxMemory: 128, hostlessFilePath: "hostless-keeper\.yaml" \}/);
-  assert.match(ensure, /node3: \{ maxCpu: 0\.49, minMemory: 896, maxMemory: 896, hostlessFilePath: "hostless\.yaml" \}/);
+  assert.match(ensure, /node3: \{ maxCpu: 0\.24, minMemory: 256, maxMemory: 256, hostlessFilePath: "hostless-node3\.yaml" \}/);
   assert.match(ensure, /webProcess: \{ minReplicas: 1, maxReplicas: 1, maxCpu: apiCreation\.maxCpu, minMemory: apiCreation\.minMemory, maxMemory: apiCreation\.maxMemory \}/);
   // Create-only mode is checked before the secret synchronization call,
   // so a create-only run can never sync secrets or reach the deploy code.
