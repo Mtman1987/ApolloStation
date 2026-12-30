@@ -220,7 +220,16 @@ export class SpaceMountainShellUi {
   // Background polling must never reset an open app: while an embedded app (or
   // Commlink, for forum data) is open, fold the data into the snapshot
   // silently; it renders on the next navigation. Unchanged data never renders.
-  updateEvents(events: Array<Record<string, unknown>>) { if (JSON.stringify(events) === JSON.stringify(this.snapshot.events)) return; this.snapshot = { ...this.snapshot, events }; if (!this.activeAppId || this.activeAppId === "commlink") this.render(); }
+  updateEvents(events: Array<Record<string, unknown>>) {
+    // A successful pool read restores the feed: mark the events source ready
+    // again, or a tray that started unreadable stays "unavailable" forever
+    // even after polling recovers (including when the recovered list is the
+    // same empty list the failed first read left behind).
+    const recovered = this.snapshot.sources.events.state !== "ready";
+    if (!recovered && JSON.stringify(events) === JSON.stringify(this.snapshot.events)) return;
+    this.snapshot = { ...this.snapshot, events, sources: { ...this.snapshot.sources, events: { state: "ready" } } };
+    if (!this.activeAppId || this.activeAppId === "commlink") this.render();
+  }
   updateForumPosts(forumPosts: object[], force = false) { if (!force && JSON.stringify(forumPosts) === JSON.stringify(this.snapshot.forumPosts ?? [])) return; this.snapshot = { ...this.snapshot, forumPosts: forumPosts as Array<Record<string, unknown>> }; if (force || !this.activeAppId) this.render(); }
   updateWorkspace(workspace: Record<string, unknown>, tenantOutputs: SpaceMountainShellSnapshotV1["tenantOutputs"]) {
     this.snapshot = { ...this.snapshot, workspace, ...(tenantOutputs ? { tenantOutputs } : {}) };

@@ -101,7 +101,7 @@ export class SpaceMountainShellUi {
   mount() { this.installAppFramePresentationContract(); this.base.mount(); this.listenForAppSurfaces(); this.bindShellGeometry(); this.observe(); this.overlayBay.mount(); this.syncAppFrame(); return this; }
   updateWorkspace(workspace: Record<string, unknown>, tenantOutputs: SpaceMountainShellSnapshotV1["tenantOutputs"]) { if (workspace.revision === this.snapshot.workspace?.revision) return; this.snapshot = { ...this.snapshot, workspace, ...(tenantOutputs ? { tenantOutputs } : {}) }; this.base.updateWorkspace(workspace, tenantOutputs); this.overlayBay.update(this.snapshot); }
   update(snapshot: SpaceMountainShellSnapshotV1) { this.snapshot = snapshot; this.base.update(snapshot); this.overlayBay.update(snapshot); this.applyShellGeometry(); this.syncAppFrame(); this.applyAppSurfaceManifest(); }
-  updateEvents(events: Array<Record<string, unknown>>) { this.snapshot = { ...this.snapshot, events }; this.base.updateEvents(events); }
+  updateEvents(events: Array<Record<string, unknown>>) { this.snapshot = { ...this.snapshot, events, sources: { ...this.snapshot.sources, events: { state: "ready" } } }; this.base.updateEvents(events); }
   updateForumPosts(forumPosts: object[], force = false) { this.snapshot = { ...this.snapshot, forumPosts: forumPosts as Array<Record<string, unknown>> }; this.base.updateForumPosts(forumPosts, force); }
   openAppId(appId: string) { this.base.openAppId(appId); }
   updatePersonalUsage(usage: SpaceMountainShellSnapshotV1["usage"]) { this.base.updatePersonalUsage(usage); if (usage) this.snapshot = { ...this.snapshot, usage }; this.appFrameHost?.sync(); }

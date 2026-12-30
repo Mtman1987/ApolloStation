@@ -28,3 +28,20 @@ test("per-app live counts and the header badge do not fabricate zero", () => {
   assert.match(base, /\$\{liveReadable \? active : "—"\}<small>live<\/small>/);
   assert.match(base, /\$\{liveReadable && live\.length \? `<i>/);
 });
+
+// Hermes claimed piece (2026-12-29): Stellar pool-read repair. watchEvents
+// polls listEvents and calls updateEvents only on success, but updateEvents
+// never marked the events source ready again, so a tray that started
+// unreadable stayed "unavailable" forever after the feed recovered.
+test("a successful pool poll restores the events source to ready", () => {
+  assert.match(base, /const recovered = this\.snapshot\.sources\.events\.state !== "ready";/);
+  assert.match(base, /sources: \{ \.\.\.this\.snapshot\.sources, events: \{ state: "ready" \} \}/);
+  // Recovery renders even when the recovered list equals the failed read's
+  // empty list: the unchanged-data early return is gated on !recovered.
+  assert.match(base, /if \(!recovered && JSON\.stringify\(events\) === JSON\.stringify\(this\.snapshot\.events\)\) return;/);
+});
+
+test("the shell wrapper keeps its snapshot source state in step", () => {
+  const wrapper = readFileSync(new URL("../apps/spacemountain/src/shell-ui.ts", import.meta.url), "utf8");
+  assert.match(wrapper, /updateEvents\(events: Array<Record<string, unknown>>\) \{ this\.snapshot = \{ \.\.\.this\.snapshot, events, sources: \{ \.\.\.this\.snapshot\.sources, events: \{ state: "ready" \} \} \}; this\.base\.updateEvents\(events\); \}/);
+});
