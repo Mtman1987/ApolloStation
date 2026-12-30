@@ -3,6 +3,7 @@ import { timingSafeEqual } from "node:crypto";
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { resolve } from "node:path";
+import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { createIntegratedSpaceMountainWebHost as createBaseIntegratedHost, type IntegratedSpaceMountainWebHostOptions as BaseIntegratedSpaceMountainWebHostOptions } from "./integrated-server-base.js";
 import { validateIntegratedWebEnvironment } from "./server.js";
@@ -67,9 +68,23 @@ export function createIntegratedSpaceMountainWebHost(options:IntegratedSpaceMoun
   for(const origin of [options.spmtOrigin,options.nebulaArcadeOrigin,...Object.values(options.greenAppOrigins??{})])if(origin)validateProxyOrigin(origin);
   const base=createBaseIntegratedHost({...options,port:0,host:"127.0.0.1"});let basePort=0;
   const outer=createServer(async(request,response)=>{try{const url=new URL(request.url??"/","http://spacemountain.parity");
-    if (previewPassword && !["/health/ready", "/health/live", "/sandbox/health", "/bulletin/health/ready", "/bulletin/api/cron/tick", "/cave/health/ready"].includes(url.pathname) && !isPreviewAuthorized(request.headers.authorization, previewPassword)) {
+    if (previewPassword && !["/health/ready", "/health/live", "/health/process-rss", "/sandbox/health", "/bulletin/health/ready", "/bulletin/api/cron/tick", "/cave/health/ready"].includes(url.pathname) && !isPreviewAuthorized(request.headers.authorization, previewPassword)) {
       response.writeHead(401, { "www-authenticate": 'Basic realm="ApolloStation private preview", charset="UTF-8"', "cache-control": "no-store" });
       response.end("Private preview — sign in to continue.");
+      return;
+    }
+    if (url.pathname === "/health/process-rss") {
+      try {
+        const parsed = JSON.parse(readFileSync(process.env.APOLLO_PROCESS_RSS_PATH || "/tmp/apollo-process-rss.json", "utf8"));
+        if (!parsed || !Array.isArray(parsed.processes)) throw new Error("bad snapshot");
+        const snapshot = { role: parsed.role ?? null, checkedAt: parsed.checkedAt ?? null, totalRssBytes: parsed.totalRssBytes ?? null, unknownRssCount: parsed.unknownRssCount ?? null,
+          processes: parsed.processes.map((p:any) => ({ file: p?.file ?? null, pid: p?.pid ?? null, rssBytes: p?.rssBytes ?? null, heapCapMb: p?.heapCapMb ?? null })) };
+        response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+        response.end(JSON.stringify({ service: "apollo-node-1", ...snapshot }));
+      } catch {
+        response.writeHead(503, { "content-type": "application/json", "cache-control": "no-store" });
+        response.end(JSON.stringify({ error: "rss_snapshot_unavailable", service: "apollo-node-1", role: "node1" }));
+      }
       return;
     }
     // Validate the browser origin before rewriting it for a loopback app.
