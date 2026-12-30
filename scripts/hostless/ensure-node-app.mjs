@@ -349,18 +349,25 @@ if (matching.length === 0) {
     // (source tarball upload) needs none: creation must not declare a
     // Git source Hostless then tries to pull with the account's token
     // ("No GitHub access token found for user", run 52796450683).
-    // Hostless validation (run 52801513606): gitPlatform must be one of
-    // Github, Gitlab, Bitbucket, Gitea, Forgejo, Gogs, Hostless, and the
-    // git fields are required. "Hostless" is the source-upload platform:
-    // no account GitHub token is consulted for it.
+    // Folder deploy is source upload; creation matches it. Docs
+    // (deploy-from-folder): create once with sourceUpload:true, no Git
+    // settings, deploy via /apps/<app>/deployments/source. Declaring
+    // gitPlatform Github made Hostless pull with the account's linked
+    // GitHub token ("No GitHub access token found for user", run
+    // 52796450683); gitPlatform Hostless is gated ("This feature is not
+    // available for this account yet", run 52801978063).
     const uploadSource = nodeKey === "node4" || nodeKey === "node5";
     const created = await postJson("/apps", {
       name: node.app,
       projectId: String(projectId),
-      gitPlatform: uploadSource ? "Hostless" : "Github",
-      gitRepo: process.env.GITHUB_REPOSITORY ?? "Mtman1987/ApolloStation",
-      gitBranch: process.env.GITHUB_REF_NAME ?? "main",
-      gitCommitHash: commit,
+      ...(uploadSource
+        ? { sourceUpload: true }
+        : {
+            gitPlatform: "Github",
+            gitRepo: process.env.GITHUB_REPOSITORY ?? "Mtman1987/ApolloStation",
+            gitBranch: process.env.GITHUB_REF_NAME ?? "main",
+            gitCommitHash: commit,
+          }),
       containerPort: 8000,
       dockerFilePath: "Dockerfile",
       buildSystem: "auto",
