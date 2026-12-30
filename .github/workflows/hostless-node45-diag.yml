@@ -27,6 +27,7 @@ jobs:
           for(const path of [`/apps/${app}`,`/apps/${app}/deployments`,`/apps/${app}/deployments/${depId}`,`/apps/${app}/deployments/${depId}/logs`,`/deployments/${depId}`,`/deployments/${depId}/logs`,`/apps/${app}/logs?limit=50`,`/logs?appName=${app}&limit=50`]){
             const r=await fetch(base+path,{headers:{Authorization:token,Accept:"application/json"}});
             const t=await r.text(); let b; try{b=JSON.parse(t)}catch{b={raw:t.slice(0,500)}}
-            console.log(path, r.status, JSON.stringify(safe(b)).slice(0,6000));
+            if(path.includes("/logs")){const rows=Array.isArray(b)?b:(b.items||b.logs||[]);console.log(path,r.status,"rows",rows.length);for(const row of rows.slice(0,80))console.log("LOG",row.process||"",String(row.log||row.message||"").slice(0,400));}
+            else console.log(path, r.status, JSON.stringify(safe(b)).slice(0,3000));
           }
           NODE
