@@ -349,20 +349,18 @@ if (matching.length === 0) {
     // (source tarball upload) needs none: creation must not declare a
     // Git source Hostless then tries to pull with the account's token
     // ("No GitHub access token found for user", run 52796450683).
-    // gitPlatform "Upload" is the source-upload platform the sites road
-    // already uses (ensure-cave-site.mjs); git fields are omitted.
+    // Hostless validation (run 52801513606): gitPlatform must be one of
+    // Github, Gitlab, Bitbucket, Gitea, Forgejo, Gogs, Hostless, and the
+    // git fields are required. "Hostless" is the source-upload platform:
+    // no account GitHub token is consulted for it.
     const uploadSource = nodeKey === "node4" || nodeKey === "node5";
     const created = await postJson("/apps", {
       name: node.app,
       projectId: String(projectId),
-      ...(uploadSource
-        ? { gitPlatform: "Upload" }
-        : {
-            gitPlatform: "Github",
-            gitRepo: process.env.GITHUB_REPOSITORY ?? "Mtman1987/ApolloStation",
-            gitBranch: process.env.GITHUB_REF_NAME ?? "main",
-            gitCommitHash: commit,
-          }),
+      gitPlatform: uploadSource ? "Hostless" : "Github",
+      gitRepo: process.env.GITHUB_REPOSITORY ?? "Mtman1987/ApolloStation",
+      gitBranch: process.env.GITHUB_REF_NAME ?? "main",
+      gitCommitHash: commit,
       containerPort: 8000,
       dockerFilePath: "Dockerfile",
       buildSystem: "auto",
