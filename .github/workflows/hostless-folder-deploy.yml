@@ -116,6 +116,12 @@ jobs:
           # (saved hostlessFilePath, no cron, January-bound size),
           # never the root hostless.yaml with Node 1's bulletin cron.
           if [ "${{ matrix.node }}" = "node4" ] || [ "${{ matrix.node }}" = "node5" ]; then
+            # Source-upload apps read the archive root hostless.yaml;
+            # hostlessFilePath alone did not apply (FAILED_TO_START,
+            # deployment 6b3540669b38a9692b4ef8e5). Ship the trimmed
+            # node file AS the root file: idle start, 0.24/256, no cron.
+            cp "hostless-${{ matrix.node }}.yaml" hostless.yaml
+            sed -i 's|^  command:.*|  command: "true"|' hostless.yaml
             sed -i 's|^  command:.*|  command: "true"|' "hostless-${{ matrix.node }}.yaml"
             grep 'command:' "hostless-${{ matrix.node }}.yaml"
             grep -q '^cron_jobs:' "hostless-${{ matrix.node }}.yaml" && { echo "::error::cron_jobs leaked into hostless-${{ matrix.node }}.yaml"; exit 1; } || true
