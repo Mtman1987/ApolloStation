@@ -21,7 +21,10 @@ jobs:
           node --input-type=module <<'NODE'
           const base="https://api.hostless.cloud/v1", token=process.env.HOSTLESS_TOKEN, app=process.env.APP;
           const safe=(v,d=0)=>{if(d>6||v==null)return v;if(Array.isArray(v))return v.slice(0,10).map(x=>safe(x,d+1));if(typeof v!=="object")return typeof v==="string"?v.slice(0,500):v;const o={};for(const[k,x]of Object.entries(v)){o[k]=/(token|secret|password|authorization|cookie|value)$/i.test(k)?"[redacted]":safe(x,d+1)}return o};
-          for(const path of [`/apps/${app}`,`/apps/${app}/deployments`,`/apps/${app}/logs?limit=50`]){
+          const dep=await (await fetch(`${base}/apps/${app}/deployments`,{headers:{Authorization:token,Accept:"application/json"}})).json();
+          const depId=(dep.items||dep.deployments||[])[0]?._id||(dep.items||[])[0]?.id;
+          console.log("latestDeployment",depId);
+          for(const path of [`/apps/${app}`,`/apps/${app}/deployments`,`/apps/${app}/deployments/${depId}`,`/apps/${app}/deployments/${depId}/logs`,`/deployments/${depId}`,`/deployments/${depId}/logs`,`/apps/${app}/logs?limit=50`,`/logs?appName=${app}&limit=50`]){
             const r=await fetch(base+path,{headers:{Authorization:token,Accept:"application/json"}});
             const t=await r.text(); let b; try{b=JSON.parse(t)}catch{b={raw:t.slice(0,500)}}
             console.log(path, r.status, JSON.stringify(safe(b)).slice(0,6000));
