@@ -1,0 +1,29 @@
+name: Hostless node4/5 deployment diagnostics
+on:
+  workflow_dispatch:
+    inputs:
+      node:
+        type: choice
+        options: [node4, node5]
+        default: node4
+permissions:
+  contents: read
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Read app deployments and logs (read only)
+        env:
+          HOSTLESS_TOKEN: ${{ inputs.node == 'node4' && secrets.HOSTLESS_NODE4_TOKEN || secrets.HOSTLESS_NODE5_TOKEN }}
+          APP: ${{ inputs.node == 'node4' && 'apollo-node-4' || 'apollo-node-5' }}
+        run: |
+          node --input-type=module <<'NODE'
+          const base="https://api.hostless.cloud/v1", token=process.env.HOSTLESS_TOKEN, app=process.env.APP;
+          const safe=(v,d=0)=>{if(d>6||v==null)return v;if(Array.isArray(v))return v.slice(0,10).map(x=>safe(x,d+1));if(typeof v!=="object")return typeof v==="string"?v.slice(0,500):v;const o={};for(const[k,x]of Object.entries(v)){o[k]=/(token|secret|password|authorization|cookie|value)$/i.test(k)?"[redacted]":safe(x,d+1)}return o};
+          for(const path of [`/apps/${app}`,`/apps/${app}/deployments`,`/apps/${app}/logs?limit=50`]){
+            const r=await fetch(base+path,{headers:{Authorization:token,Accept:"application/json"}});
+            const t=await r.text(); let b; try{b=JSON.parse(t)}catch{b={raw:t.slice(0,500)}}
+            console.log(path, r.status, JSON.stringify(safe(b)).slice(0,6000));
+          }
+          NODE
