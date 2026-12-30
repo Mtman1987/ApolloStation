@@ -5,7 +5,7 @@
 # and carries the apollo-bulletin-resumer cron job, which must exist
 # exactly once, on Node 1. No cron key here, ever, unless Mt
 # moves the dispatcher itself.
-# Size: 0.49 vCPU / 384 MB inside the January 512 MB Free pool bound,
+# Size: 0.24 vCPU / 256 MB inside the January 512 MB Free pool bound,
 # leaving the 0.01 / 128 sidecar remainder unspent. Resize only with
 # a Mt-approved stack move and measured RSS in hand.
 build:
@@ -25,5 +25,5 @@ health_check:
 scaling:
   min_replicas: 1
   max_replicas: 1
-  max_cpu: 0.49
-  max_memory: 384
+  max_cpu: 0.24
+  max_memory: 256

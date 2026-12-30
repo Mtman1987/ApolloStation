@@ -40,12 +40,11 @@ const apiCreatedApps = {
   node3: { maxCpu: 0.49, minMemory: 896, maxMemory: 896, hostlessFilePath: "hostless.yaml" },
   // Nodes 4/5 (step zero): sized inside the January 512 MB Free pool
   // bound, never Node 1/2's 896 MB sizing — creation at 896 MB on a
-  // Free account is refused as not fitting Free. 0.49 / 384 leaves the
-  // 0.01 / 128 sidecar remainder unspent; each node's own trimmed yaml
+  // Free account is refused as not fitting Free. 0.24 / 256 was refused at 0.49/384 on Node 4 (run 52795901011, resources don't fit Free), so idle sizing sits well inside the bound; each node's own trimmed yaml
   // carries the same size and no cron, so a folder deploy can never
   // duplicate the Node 1 bulletin dispatcher or re-size by accident.
-  node4: { maxCpu: 0.49, minMemory: 384, maxMemory: 384, hostlessFilePath: "hostless-node4.yaml" },
-  node5: { maxCpu: 0.49, minMemory: 384, maxMemory: 384, hostlessFilePath: "hostless-node5.yaml" },
+  node4: { maxCpu: 0.24, minMemory: 256, maxMemory: 256, hostlessFilePath: "hostless-node4.yaml" },
+  node5: { maxCpu: 0.24, minMemory: 256, maxMemory: 256, hostlessFilePath: "hostless-node5.yaml" },
 };
 
 function fail(message) {

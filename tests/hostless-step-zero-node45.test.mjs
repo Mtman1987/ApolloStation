@@ -71,13 +71,13 @@ test("node4/node5 plumbing is inert and sized inside the 512 MB bound", () => {
   const ensure = read("scripts/hostless/ensure-node-app.mjs");
   assert.match(ensure, /node4: \{ label:[^}]*app: "apollo-node-4" \}/);
   assert.match(ensure, /node5: \{ label:[^}]*app: "apollo-node-5" \}/);
-  assert.match(ensure, /node4: \{ maxCpu: 0\.49, minMemory: 384, maxMemory: 384, hostlessFilePath: "hostless-node4\.yaml" \}/);
-  assert.match(ensure, /node5: \{ maxCpu: 0\.49, minMemory: 384, maxMemory: 384, hostlessFilePath: "hostless-node5\.yaml" \}/);
+  assert.match(ensure, /node4: \{ maxCpu: 0\.24, minMemory: 256, maxMemory: 256, hostlessFilePath: "hostless-node4\.yaml" \}/);
+  assert.match(ensure, /node5: \{ maxCpu: 0\.24, minMemory: 256, maxMemory: 256, hostlessFilePath: "hostless-node5\.yaml" \}/);
   for (const n of [4, 5]) {
     const yaml = read(`hostless-node${n}.yaml`);
     assert.doesNotMatch(yaml, /^cron_jobs:/m);
-    assert.match(yaml, /max_memory: 384/);
-    assert.match(yaml, /max_cpu: 0\.49/);
+    assert.match(yaml, /max_memory: 256/);
+    assert.match(yaml, /max_cpu: 0\.24/);
     assert.match(read(`scripts/hostless/start-node${n}.mjs`), new RegExp(`APOLLO_NODE_ROLE = "node${n}"`));
   }
   const pkg = read("package.json");
