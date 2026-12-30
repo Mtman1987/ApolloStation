@@ -345,13 +345,24 @@ if (matching.length === 0) {
     // apiCreatedApps above, and hostlessFilePath pointing at the app file
     // carrying that same size, so later folder deployments keep it
     // instead of applying another file's size.
+    // Nodes 4/5 accounts have no linked GitHub token, and folder deploy
+    // (source tarball upload) needs none: creation must not declare a
+    // Git source Hostless then tries to pull with the account's token
+    // ("No GitHub access token found for user", run 52796450683).
+    // gitPlatform "Upload" is the source-upload platform the sites road
+    // already uses (ensure-cave-site.mjs); git fields are omitted.
+    const uploadSource = nodeKey === "node4" || nodeKey === "node5";
     const created = await postJson("/apps", {
       name: node.app,
       projectId: String(projectId),
-      gitPlatform: "Github",
-      gitRepo: process.env.GITHUB_REPOSITORY ?? "Mtman1987/ApolloStation",
-      gitBranch: process.env.GITHUB_REF_NAME ?? "main",
-      gitCommitHash: commit,
+      ...(uploadSource
+        ? { gitPlatform: "Upload" }
+        : {
+            gitPlatform: "Github",
+            gitRepo: process.env.GITHUB_REPOSITORY ?? "Mtman1987/ApolloStation",
+            gitBranch: process.env.GITHUB_REF_NAME ?? "main",
+            gitCommitHash: commit,
+          }),
       containerPort: 8000,
       dockerFilePath: "Dockerfile",
       buildSystem: "auto",
