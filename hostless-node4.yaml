@@ -1,0 +1,29 @@
+# Node 4's own Hostless app file (apollo-node-4).
+# Step zero only (Mt 2026-12-29): inert idle ingress, no moves yet.
+# This trimmed file exists so a folder deployment of Node 4 never
+# applies the root hostless.yaml: the root file requests Node 1's size
+# and carries the apollo-bulletin-resumer cron job, which must exist
+# exactly once, on Node 1. No cron key here, ever, unless Mt
+# moves the dispatcher itself.
+# Size: 0.49 vCPU / 384 MB inside the January 512 MB Free pool bound,
+# leaving the 0.01 / 128 sidecar remainder unspent. Resize only with
+# a Mt-approved stack move and measured RSS in hand.
+build:
+  system: auto
+  min_cpu: 1
+  max_cpu: 4
+  min_memory: 1024
+  max_memory: 4096
+  command: "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=true npm ci --prefer-offline --no-audit --no-fund --no-progress && node scripts/hostless/build-node.mjs"
+working_directory: /
+build_context_directory: /
+start_command: "node scripts/hostless/start-node.mjs"
+health_check:
+  type: http
+  http_path: /health/ready
+  interval_in_seconds: 30
+scaling:
+  min_replicas: 1
+  max_replicas: 1
+  max_cpu: 0.49
+  max_memory: 384

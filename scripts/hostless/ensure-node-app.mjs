@@ -14,6 +14,8 @@ const nodes = {
   node1: { label: "Node 1 — SPMT authority / SpaceMountain / OverlayBay", app: "apollo-node-1" },
   node2: { label: "Node 2 — Chat Gateway / StreamWeaver / Nebula / HearMeOut", app: "apollo-node-2" },
   node3: { label: "Node 3 — Lounge keeper (Restream control)", app: "apollo-node-3" },
+  node4: { label: "Node 4 — idle plumbing, no moves yet (step zero)", app: "apollo-node-4" },
+  node5: { label: "Node 5 — idle plumbing, no moves yet (step zero)", app: "apollo-node-5" },
   keeper: { label: "Lounge keeper (Restream control) — standalone app on Account 1", app: "apollo-keeper" },
 };
 
@@ -36,6 +38,14 @@ const nodes = {
 const apiCreatedApps = {
   keeper: { maxCpu: 0.01, minMemory: 128, maxMemory: 128, hostlessFilePath: "hostless-keeper.yaml" },
   node3: { maxCpu: 0.49, minMemory: 896, maxMemory: 896, hostlessFilePath: "hostless.yaml" },
+  // Nodes 4/5 (step zero): sized inside the January 512 MB Free pool
+  // bound, never Node 1/2's 896 MB sizing — creation at 896 MB on a
+  // Free account is refused as not fitting Free. 0.49 / 384 leaves the
+  // 0.01 / 128 sidecar remainder unspent; each node's own trimmed yaml
+  // carries the same size and no cron, so a folder deploy can never
+  // duplicate the Node 1 bulletin dispatcher or re-size by accident.
+  node4: { maxCpu: 0.49, minMemory: 384, maxMemory: 384, hostlessFilePath: "hostless-node4.yaml" },
+  node5: { maxCpu: 0.49, minMemory: 384, maxMemory: 384, hostlessFilePath: "hostless-node5.yaml" },
 };
 
 function fail(message) {
@@ -43,7 +53,7 @@ function fail(message) {
   process.exit(1);
 }
 
-if (!nodes[nodeKey]) fail("Pass node1, node2, node3 or keeper; this deployment uses three nodes plus the standalone keeper app.");
+if (!nodes[nodeKey]) fail("Pass node1, node2, node3, node4, node5 or keeper; this deployment uses five nodes plus the standalone keeper app.");
 if (!token) fail("HOSTLESS_TOKEN is not set.");
 if (!commit) fail("No commit SHA was supplied.");
 
@@ -233,7 +243,7 @@ async function syncRuntimeSecrets(projectId, appName) {
     }
   }
   if (Object.keys(bundle).length === 0) fail("No explicitly mapped GitHub Actions runtime secrets were supplied.");
-  const excluded = new Set(["HOSTLESS_NODE1_TOKEN", "HOSTLESS_NODE2_TOKEN", "HOSTLESS_NODE3_TOKEN", "GITHUB_TOKEN"]);
+  const excluded = new Set(["HOSTLESS_NODE1_TOKEN", "HOSTLESS_NODE2_TOKEN", "HOSTLESS_NODE3_TOKEN", "HOSTLESS_NODE4_TOKEN", "HOSTLESS_NODE5_TOKEN", "GITHUB_TOKEN"]);
   const nodePrefix = nodeKey.toUpperCase() + "_";
   const sharedEntries = Object.entries(bundle)
     .filter(([key, value]) =>

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Read the two Apollo nodes' real resource use from the Hostless metrics
+// Read the Apollo nodes' real resource use from the Hostless metrics
 // API and report it where the crew can read it (issue #775 + step summary).
 //
 // Why (2026-12-26): the Lounge keeper's armed home falls back to Account 2
@@ -20,6 +20,9 @@ const note = (line) => { report.push(line); console.log(line); };
 const targets = [
   { key: "node1", app: "apollo-node-1", token: process.env.HOSTLESS_NODE1_TOKEN },
   { key: "node2", app: "apollo-node-2", token: process.env.HOSTLESS_NODE2_TOKEN },
+  { key: "node3", app: "apollo-node-3", token: process.env.HOSTLESS_NODE3_TOKEN },
+  { key: "node4", app: "apollo-node-4", token: process.env.HOSTLESS_NODE4_TOKEN },
+  { key: "node5", app: "apollo-node-5", token: process.env.HOSTLESS_NODE5_TOKEN },
 ];
 
 async function getJson(token, path) {

@@ -1,5 +1,7 @@
-import { setTimeout as defaultSetTimeout, clearTimeout as defaultClearTimeout } from "node:timers";
+import { setTimeout as defaultSetTimeout, clearTimeout as defaultClearTimeout, setInterval as defaultSetInterval, clearInterval as defaultClearInterval } from "node:timers";
 import { resolve } from "node:path";
+import { writeFileSync } from "node:fs";
+import { processRssSnapshot } from "./process-rss.mjs";
 
 export function superviseServices({
   services,
@@ -13,11 +15,16 @@ export function superviseServices({
   restartBaseMs = 1000,
   restartMaxMs = 60000,
   shutdownGraceMs = 8000,
+  role = null,
+  setIntervalImpl = defaultSetInterval,
+  clearIntervalImpl = defaultClearInterval,
+  writeFileImpl = writeFileSync,
 } = {}) {
   if (!Array.isArray(services) || typeof spawnImpl !== "function") {
     throw new TypeError("services and spawnImpl are required");
   }
   const children = new Set();
+  const childMeta = new Map();
   const restartTimers = new Set();
   const restartAttempts = new Map();
   let stopping = false;
@@ -25,6 +32,7 @@ export function superviseServices({
   function stop(code = 0) {
     if (stopping) return;
     stopping = true;
+    if (rssTimer) clearIntervalImpl(rssTimer);
     for (const timer of restartTimers) clearTimer(timer);
     restartTimers.clear();
     for (const child of children) if (child.exitCode === null) child.kill("SIGTERM");
@@ -44,11 +52,13 @@ export function superviseServices({
       env: { ...processImpl.env, ...overrides },
     });
     children.add(child);
+    childMeta.set(child, { file, nodeArgs });
     let handled = false;
     const failed = (error, code) => {
       if (handled || stopping) return;
       handled = true;
       children.delete(child);
+      childMeta.delete(child);
       if (!policy.restartOnExit) {
         logger.error("Apollo service exited; stopping this node:", file, error?.message || code);
         stop(typeof code === "number" && code !== 0 ? code : 1);
@@ -69,9 +79,38 @@ export function superviseServices({
     child.once("exit", code => failed(null, code));
   }
 
+  // Per-process RSS read-back (step zero): one JSON log line plus a
+  // snapshot file the idle ingress can serve, names/numbers only.
+  // Interval 0 disables; default five minutes so log volume stays small.
+  const rssIntervalMs = Number(processImpl.env?.APOLLO_PROCESS_RSS_INTERVAL_MS ?? 300000);
+  const rssSnapshotPath = processImpl.env?.APOLLO_PROCESS_RSS_PATH || "/tmp/apollo-process-rss.json";
+  let rssTimer = null;
+  const emitRssSnapshot = () => {
+    try {
+      const snapshot = processRssSnapshot({
+        role,
+        selfPid: processImpl.pid,
+        selfRssBytes: typeof processImpl.memoryUsage === "function" ? processImpl.memoryUsage().rss : null,
+        entries: [...children].map((child) => ({
+          file: childMeta.get(child)?.file ?? "unknown",
+          pid: child.pid ?? null,
+          nodeArgs: childMeta.get(child)?.nodeArgs ?? [],
+        })),
+      });
+      try { writeFileImpl(rssSnapshotPath, JSON.stringify(snapshot)); } catch {}
+      logger.log(`[process-rss] ${JSON.stringify(snapshot)}`);
+    } catch (error) {
+      logger.error("[process-rss] snapshot failed:", error?.message || error);
+    }
+  };
+  if (Number.isFinite(rssIntervalMs) && rssIntervalMs > 0) {
+    rssTimer = setIntervalImpl(emitRssSnapshot, rssIntervalMs);
+    rssTimer.unref?.();
+  }
+
   processImpl.once("SIGTERM", () => stop(0));
   processImpl.once("SIGINT", () => stop(0));
   for (const entry of services) launch(entry);
   logger.log(`ApolloStation started ${services.length} supervised production services.`);
-  return { stop, get stopping() { return stopping; }, children };
+  return { stop, get stopping() { return stopping; }, children, emitRssSnapshot };
 }
