@@ -87,6 +87,7 @@ test("node4/node5 plumbing is inert and sized inside the 512 MB bound", () => {
   assert.match(folder, /options: \[node2, node1, node3, node4, node5, keeper, both\]/);
   assert.match(folder, /secrets\.HOSTLESS_NODE4_TOKEN/);
   assert.match(folder, /secrets\.HOSTLESS_NODE5_TOKEN/);
+  assert.match(folder, /cp "hostless-\$\{\{ matrix\.node \}\}\.yaml" hostless\.yaml/);
   const envSync = read(".github/workflows/hostless-env-sync.yml");
   assert.match(envSync, /secrets\.HOSTLESS_NODE4_TOKEN/);
   assert.match(envSync, /secrets\.HOSTLESS_NODE5_TOKEN/);
