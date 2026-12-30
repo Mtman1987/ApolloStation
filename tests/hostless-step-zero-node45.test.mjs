@@ -90,7 +90,7 @@ test("node4/node5 plumbing is inert and sized inside the 512 MB bound", () => {
   const envSync = read(".github/workflows/hostless-env-sync.yml");
   assert.match(envSync, /secrets\.HOSTLESS_NODE4_TOKEN/);
   assert.match(envSync, /secrets\.HOSTLESS_NODE5_TOKEN/);
-  assert.match(ensure, /gitPlatform: "Upload"/);
+  assert.match(ensure, /gitPlatform: uploadSource \? "Hostless" : "Github"/);
   assert.match(ensure, /uploadSource = nodeKey === "node4" \|\| nodeKey === "node5"/);
   const metrics = read("scripts/hostless/read-node-metrics.mjs");
   assert.match(metrics, /key: "node4", app: "apollo-node-4"/);
