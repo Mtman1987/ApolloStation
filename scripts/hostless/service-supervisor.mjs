@@ -112,5 +112,8 @@ export function superviseServices({
   processImpl.once("SIGINT", () => stop(0));
   for (const entry of services) launch(entry);
   logger.log(`ApolloStation started ${services.length} supervised production services.`);
+  // First snapshot now, not five minutes in: the idle ingress serves
+  // this file, and a fresh node must prove RSS immediately.
+  if (rssTimer) emitRssSnapshot();
   return { stop, get stopping() { return stopping; }, children, emitRssSnapshot };
 }
