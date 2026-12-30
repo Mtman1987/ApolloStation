@@ -79,7 +79,7 @@ test("standalone keeper app is wired as its own dormant role on Account 1", asyn
   // Supervisor composes the keeper role and dispatches to it.
   assert.match(launcher, /if \(role === "keeper"\)/);
   assert.match(launcher, /scripts\/hostless\/keeper-ingress\.mjs/);
-  assert.match(launcher, /\(\{ node1, node2, node3, keeper \}\)\[role\]/);
+  assert.match(launcher, /\(\{ node1, node2, node3, node4, node5, keeper \}\)\[role\]/);
   // Keeper payload is plain JavaScript only: no TypeScript apps to build.
   assert.match(build, /keeper: \[\]/);
   // Folder deploy can target the keeper app explicitly (never via "both")
