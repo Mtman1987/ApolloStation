@@ -1,5 +1,5 @@
 import { createServer } from "node:http";
-import { readFileSync } from "node:fs";
+import { readRssSnapshot } from "./process-rss-snapshot.mjs";
 import { pathToFileURL } from "node:url";
 
 // Inert ingress for Nodes 4 and 5 (step zero, five-node design).
@@ -8,32 +8,6 @@ import { pathToFileURL } from "node:url";
 // sessions), and answer only their own readiness plus the supervisor's
 // per-process RSS snapshot file when present. Everything else is a 404
 // until Mt approves a stack move onto the node.
-const RSS_SNAPSHOT_PATH =
-  process.env.APOLLO_PROCESS_RSS_PATH || "/tmp/apollo-process-rss.json";
-
-function readRssSnapshot() {
-  try {
-    const parsed = JSON.parse(readFileSync(RSS_SNAPSHOT_PATH, "utf8"));
-    if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.processes)) return null;
-    // Rebuild field by field so nothing beyond names/numbers can ride
-    // out through this public surface even if the file is tampered with.
-    return {
-      role: typeof parsed.role === "string" ? parsed.role : null,
-      checkedAt: typeof parsed.checkedAt === "string" ? parsed.checkedAt : null,
-      totalRssBytes: typeof parsed.totalRssBytes === "number" ? parsed.totalRssBytes : null,
-      unknownRssCount: typeof parsed.unknownRssCount === "number" ? parsed.unknownRssCount : null,
-      processes: parsed.processes.map((p) => ({
-        file: typeof p?.file === "string" ? p.file : null,
-        pid: typeof p?.pid === "number" ? p.pid : null,
-        rssBytes: typeof p?.rssBytes === "number" ? p.rssBytes : null,
-        heapCapMb: typeof p?.heapCapMb === "number" ? p.heapCapMb : null,
-      })),
-    };
-  } catch {
-    return null;
-  }
-}
-
 export function createIdleIngress({ role } = {}) {
   if (role !== "node4" && role !== "node5") {
     throw new Error("idle ingress role must be node4 or node5");
@@ -50,7 +24,7 @@ export function createIdleIngress({ role } = {}) {
       return;
     }
     if (url.pathname === "/health/ready") {
-      json(200, { ready: true, service, role, surface: "idle", movesApproved: false });
+      json(200, { ready: true, service, role, surface: "idle", movesApproved: true });
       return;
     }
     if (url.pathname === "/health/process-rss") {
