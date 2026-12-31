@@ -5,7 +5,7 @@ import {
   recordNebulaGameWin,
   type NebulaGameRuntimeStateV1,
 } from "./game-runtime.js";
-import { BINGO_CENTER_PLACEHOLDER, BINGO_WINNING_LINES } from "./bingo-game.js";
+import { BINGO_CENTER_PLACEHOLDER, BINGO_DONOR_COMMON_PHRASES, BINGO_WINNING_LINES } from "./bingo-game.js";
 
 export const NEBULA_SHARED_BINGO_CLAIM_WINDOW_MS = 15_000;
 export const NEBULA_SHARED_BINGO_CLAIM_POINTS = 5;
@@ -59,7 +59,8 @@ export function resolveNebulaSharedBingoPhrases(configured: readonly unknown[] =
   const phrases = (Array.isArray(configured) ? configured : [])
     .map((value) => { const phrase = String(value ?? "").trim(); return phrase === BINGO_CENTER_PLACEHOLDER ? "bingo" : phrase; })
     .filter(Boolean);
-  const source = phrases.length >= 25 && phrases.some((phrase) => !/^streamer\s+(?:mentions|dies|drinks|laughs|sneezes|stretches|yawns)/i.test(phrase))
+  const donorCommon = new Set(BINGO_DONOR_COMMON_PHRASES.map((phrase) => phrase.toLowerCase()));
+  const source = phrases.length >= 25 && phrases.some((phrase) => !donorCommon.has(phrase.toLowerCase()) && phrase !== "bingo" && !/^streamer\s+(?:mentions|dies|drinks|laughs|sneezes|stretches|yawns)/i.test(phrase))
     ? phrases
     : NEBULA_SHARED_BINGO_SPOKEN_PHRASES;
   return Array.from({ length: 25 }, (_, index) => String(source[index] || NEBULA_SHARED_BINGO_SPOKEN_PHRASES[index] || `Phrase ${index + 1}`).slice(0, 80));
@@ -228,3 +229,4 @@ export function nebulaSharedBingoSnapshot(game:NebulaSharedBingoStateV1,options:
 }
 
 function cleanChannel(value:string){const channel=String(value??"").trim().toLowerCase().replace(/^#/,"").slice(0,80);if(!channel)throw new Error("Bingo channel is required");return channel;}
+
