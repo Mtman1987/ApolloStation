@@ -78,3 +78,22 @@ test("Bingo one-claim-per-stream uses donor channel normalization", () => {
   assert.equal(result.won, false);
   assert.equal(result.winningLine, null);
 });
+
+
+test("Bingo ruling: donor starter phrases, phrase edit keeps progress, roster validation", async () => {
+  const { BINGO_DONOR_STARTER_TEMPLATE, updateBingoTemplatePhrase, validateBingoClaimRoster } = await import("../apps/nebula-arcade/dist/index.js");
+  assert.equal(BINGO_DONOR_STARTER_TEMPLATE.length, 25);
+  assert.equal(BINGO_DONOR_STARTER_TEMPLATE[0], "Streamer dies");
+  assert.equal(BINGO_DONOR_STARTER_TEMPLATE[1], "Chat spams emotes");
+  assert.equal(BINGO_DONOR_STARTER_TEMPLATE[12], BINGO_CENTER_PLACEHOLDER);
+  assert.equal(BINGO_DONOR_STARTER_TEMPLATE[24], "Streamer mentions youtube");
+  const state = defaultBingoState(BINGO_DONOR_STARTER_TEMPLATE);
+  claimPersonalBingoSquare(state, "user-a", 0, { channel: "alpha" });
+  updateBingoTemplatePhrase(state, 1, "Edited phrase");
+  assert.equal(state.templatePhrases[1], "Edited phrase");
+  assert.equal(Object.keys(state.personalBoards["user-a"].covered).length, 1);
+  assert.throws(() => updateBingoTemplatePhrase(state, 12, "Nope"), /outer squares/);
+  assert.equal(validateBingoClaimRoster("#Alpha", ["alpha", "beta"]), "alpha");
+  assert.equal(validateBingoClaimRoster("alpha", []), "alpha");
+  assert.throws(() => validateBingoClaimRoster("gamma", ["alpha"]), /community roster/);
+});
