@@ -289,6 +289,15 @@ export class SubActionExecutor {
         result = await this.handlePokemonTradeInitiate(subAction, context);
       }
 
+      // Points economy (registry ids 9201-9203)
+      else if (subAction.type === SubActionType.POINTS_ADD) {
+        result = await this.handlePointsAdd(subAction, context);
+      } else if (subAction.type === SubActionType.POINTS_GET) {
+        result = await this.handlePointsGet(subAction, context);
+      } else if (subAction.type === SubActionType.POINTS_SET) {
+        result = await this.handlePointsSet(subAction, context);
+      }
+
       // Welcome wagon (registry id 9002)
       else if (subAction.type === SubActionType.WELCOME_WAGON_TOGGLE) {
         result = await this.handleWelcomeWagonToggle(subAction, context);
@@ -1319,5 +1328,68 @@ export class SubActionExecutor {
       return { success: false };
     }
   }
+  /**
+   * Points economy (registry ids 9201-9203): the donor economy host
+   * roads (addPoints/getPoints/setPoints) already backed the chat
+   * commands and the execute-code helpers, but no automation
+   * sub-action could call them. Username defaults to the triggering
+   * chatter; amount is variable-substituted and must be a whole
+   * number. A missing username or a bad amount fails plainly and
+   * changes no balance; an unbound economy surfaces the host error.
+   * The resulting balance is exposed as points/pointsDisplay/level
+   * (get also honors variableName for the balance).
+   */
+  private pointsUsername(subAction: SubAction, context: ExecutionContext): string {
+    return this.replaceVariables(
+      String(subAction.username || context.user || context.userName || ''),
+      context,
+    ).trim().replace(/^@/, '');
+  }
+
+  private pointsAmount(subAction: SubAction, context: ExecutionContext): number | null {
+    const raw = this.replaceVariables(String(subAction.amount ?? subAction.value ?? ''), context).trim();
+    if (!/^-?\d+$/.test(raw)) return null;
+    const amount = Number(raw);
+    return Number.isSafeInteger(amount) ? amount : null;
+  }
+
+  private async handlePointsAdd(subAction: SubAction, context: ExecutionContext): Promise<{ success: boolean; variables?: Record<string, any>; error?: string }> {
+    const username = this.pointsUsername(subAction, context);
+    if (!username || username === '%user%') return { success: false, error: 'Add Points needs a username, so no points were changed.' };
+    const amount = this.pointsAmount(subAction, context);
+    if (amount === null || amount === 0) return { success: false, error: 'Add Points needs a non-zero whole-number amount, so no points were changed.' };
+    try {
+      const result = await addPoints(username, amount, String(subAction.reason || 'automation'), { tenantId: context.tenantId, username });
+      return { success: true, variables: { points: result.points, pointsDisplay: result.pointsDisplay, pointsLevel: result.level, pointsUser: username } };
+    } catch (error: any) {
+      return { success: false, error: error?.message || 'Add Points failed, so no points were changed.' };
+    }
+  }
+
+  private async handlePointsGet(subAction: SubAction, context: ExecutionContext): Promise<{ success: boolean; variables?: Record<string, any>; error?: string }> {
+    const username = this.pointsUsername(subAction, context);
+    if (!username || username === '%user%') return { success: false, error: 'Get Points needs a username, so nothing was read.' };
+    try {
+      const result = await getPoints(username, { tenantId: context.tenantId, username });
+      const variableName = String(subAction.variableName || 'points').trim() || 'points';
+      return { success: true, variables: { [variableName]: result.points, points: result.points, pointsDisplay: result.pointsDisplay, pointsLevel: result.level, pointsTotalEarned: result.totalEarned, pointsUser: username } };
+    } catch (error: any) {
+      return { success: false, error: error?.message || 'Get Points failed, so nothing was read.' };
+    }
+  }
+
+  private async handlePointsSet(subAction: SubAction, context: ExecutionContext): Promise<{ success: boolean; variables?: Record<string, any>; error?: string }> {
+    const username = this.pointsUsername(subAction, context);
+    if (!username || username === '%user%') return { success: false, error: 'Set Points needs a username, so no points were changed.' };
+    const amount = this.pointsAmount(subAction, context);
+    if (amount === null || amount < 0) return { success: false, error: 'Set Points needs a whole-number amount of zero or more, so no points were changed.' };
+    try {
+      const result = await setPoints(username, amount, { tenantId: context.tenantId, username });
+      return { success: true, variables: { points: result.points, pointsDisplay: result.pointsDisplay, pointsLevel: result.level, pointsUser: username } };
+    } catch (error: any) {
+      return { success: false, error: error?.message || 'Set Points failed, so no points were changed.' };
+    }
+  }
+
 }
 
