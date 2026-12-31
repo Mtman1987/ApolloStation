@@ -12,8 +12,8 @@ test("unknown sub-action type fails plainly instead of fake success", async () =
   const executor = new SubActionExecutor();
   const ctx = { tenantId: "tenant-a", userName: "chatter", variables: {}, args: {} };
 
-  // 7001 is advertised in SubActionRegistry (Process Voice Command) but
-  // has no handler or executor route.
+  // 7001 (Process Voice Command) is routed but unbound here, so it
+  // fails plainly; 999999 is not a known type at all.
   assert.equal(
     await executor.executeSubAction({ id: "a", type: 7001, enabled: true }, ctx),
     false,
