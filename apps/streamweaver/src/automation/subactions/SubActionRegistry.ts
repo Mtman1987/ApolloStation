@@ -1360,6 +1360,47 @@ export class SubActionRegistry {
       handler: 'handleVoiceReplyPrompt'
     });
 
+    // Points economy: donor addPoints/getPoints/setPoints host roads
+    // existed (chat commands and execute-code helpers used them) but
+    // no automation sub-action could call them, so a flow could not
+    // award, read, or set points without dropping into code.
+    this.register({
+      id: 9201,
+      name: 'Add Points',
+      category: 'Points/Economy',
+      description: 'Add points to a user (negative amount removes)',
+      fields: [
+        { name: 'username', type: 'text', label: 'Username', required: false, placeholder: '%user%' },
+        { name: 'amount', type: 'text', label: 'Amount', required: true, placeholder: '100' },
+        { name: 'reason', type: 'text', label: 'Reason', required: false }
+      ],
+      handler: 'handlePointsAdd'
+    });
+
+    this.register({
+      id: 9202,
+      name: 'Get Points',
+      category: 'Points/Economy',
+      description: 'Read a user\'s points into variables',
+      fields: [
+        { name: 'username', type: 'text', label: 'Username', required: false, placeholder: '%user%' },
+        { name: 'variableName', type: 'variable', label: 'Variable Name', required: false, default: 'points' }
+      ],
+      handler: 'handlePointsGet'
+    });
+
+    this.register({
+      id: 9203,
+      name: 'Set Points',
+      category: 'Points/Economy',
+      description: 'Set a user\'s points to an exact amount',
+      fields: [
+        { name: 'username', type: 'text', label: 'Username', required: false, placeholder: '%user%' },
+        { name: 'amount', type: 'text', label: 'Amount', required: true, placeholder: '1000' }
+      ],
+      handler: 'handlePointsSet'
+    });
+
     console.log(`SubActionRegistry initialized with ${this.definitions.size} sub-actions`);
   }
 

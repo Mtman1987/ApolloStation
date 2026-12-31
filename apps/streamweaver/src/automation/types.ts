@@ -305,7 +305,12 @@ export enum SubActionType {
   VOICE_REPLY_PROMPT = 9101,
 
   // Voice control (id already advertised in SubActionRegistry)
-  ADD_ACTIVE_CHATTER = 7002
+  ADD_ACTIVE_CHATTER = 7002,
+
+  // Points (donor economy; host roads existed with no sub-action)
+  POINTS_ADD = 9201,
+  POINTS_GET = 9202,
+  POINTS_SET = 9203
 }
 
 export interface ActionQueue {
