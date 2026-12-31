@@ -3,7 +3,7 @@ export const BINGO_CENTER_PLACEHOLDER = "SET YOUR PERSONAL PHRASE";
 export const BINGO_CARD_SIZE = 25;
 export const BINGO_SHARED_SQUARES = 24;
 
-/** Donor commonBingoPhrases (chat-tag src/lib/bingo-data.ts), verbatim. */
+/** Donor commonBingoPhrases, verbatim. */
 export const BINGO_DONOR_COMMON_PHRASES: readonly string[] = Object.freeze([
   "Streamer dies", "Chat spams emotes", "New follower", "Sub train",
   "Technical difficulties", "Streamer drinks water", "Mod bans someone", "Streamer laughs",
