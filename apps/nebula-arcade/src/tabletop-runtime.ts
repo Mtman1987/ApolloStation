@@ -2,7 +2,7 @@ import { parseNebulaMessage } from "./game-hub.js";
 import { DatabaseSync } from "node:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import type { NormalizedChatMessageV1 } from "@spmt/contracts";
-import { defaultBingoState, normalizeBingoState, getPersonalBingoBoard, personalBingoView, setPersonalBingoCenter, claimPersonalBingoSquare, resetPersonalBingoProgress, type BingoStateV1 } from "./bingo-game.js";
+import { defaultBingoState, normalizeBingoState, getPersonalBingoBoard, personalBingoView, setPersonalBingoCenter, claimPersonalBingoSquare, resetPersonalBingoProgress, updateBingoTemplatePhrase, validateBingoClaimRoster, BINGO_DONOR_STARTER_TEMPLATE, type BingoStateV1 } from "./bingo-game.js";
 import { defaultQuackverseState, normalizeQuackverseState, normalizeQuackverseCollection, claimQuackverseSeat, recordQuackversePack, type QuackverseSavedState, type QuackverseCollectionState } from "./quackverse-state.js";
 import { openQuackverseBoosterPack, addQuackverseCardToDeck, removeQuackverseCardFromDeck, saveQuackverseDeck, activateQuackverseDeck } from "./quackverse-packs.js";
 import { offerQuackverseTrade, resolveQuackverseTrade, spareQuackverseCopies } from "./quackverse-trades.js";
@@ -15,8 +15,9 @@ import { normalizeNebulaSharedBingoState, ingestNebulaSharedBingoTranscript, cla
 
 const cards = quackverseCards.map(card => ({ ...card, type: card.type.toLowerCase(), role: card.role ?? "", atk: card.atk ?? 0, def: card.def ?? 0, hp: card.hp ?? 0, spd: card.spd ?? 0, spc: card.spc ?? 0 }));
 const catalog = { get: (id: number) => cards.find(card => card.id === id) };
-// Editable starter phrases make a newly created shared board immediately playable.
-export const NEBULA_BINGO_STARTER_PHRASES = ["Hello chat", "Welcome back", "Thank you", "Let's go", "One more game", "Good game", "Nice shot", "Well played", "Oh no", "We got this", "Ready", "Let's try again", "", "That was close", "Watch this", "I knew it", "No way", "Amazing", "Good luck", "See you", "All right", "Here we go", "Almost", "You did it", "Next round"];
+// Commander ruling 2026-12-31: donor starter phrases restored verbatim
+// (first 24 common phrases); shared board still resolves to spoken phrases.
+export const NEBULA_BINGO_STARTER_PHRASES = [...BINGO_DONOR_STARTER_TEMPLATE];
 export class SqliteNebulaTabletopRuntime {
   private readonly db: DatabaseSync;
   constructor(path: string) { const runtime = new SqliteNebulaGameRuntimeStore(path);runtime.close(); this.db = new DatabaseSync(path, { timeout: 5000 }); this.db.exec("CREATE TABLE IF NOT EXISTS nebula_tabletop(tenant_id TEXT NOT NULL,channel_id TEXT NOT NULL,game_id TEXT NOT NULL,body TEXT NOT NULL,PRIMARY KEY(tenant_id,channel_id,game_id)); CREATE TABLE IF NOT EXISTS nebula_tabletop_receipts(tenant_id TEXT NOT NULL,input_id TEXT NOT NULL,result TEXT NOT NULL,PRIMARY KEY(tenant_id,input_id)); CREATE TABLE IF NOT EXISTS nebula_quackverse_trade_receipts(tenant_id TEXT NOT NULL,actor_id TEXT NOT NULL,request_id TEXT NOT NULL,result TEXT NOT NULL,PRIMARY KEY(tenant_id,actor_id,request_id))"); }
@@ -78,11 +79,11 @@ export class SqliteNebulaTabletopRuntime {
         } else {
         getPersonalBingoBoard(state,user);
         if(action === "center") {setPersonalBingoCenter(state,user,args.join(" "),now);response="Your personal Bingo center phrase is set.";}
-        else if(action === "claim") { const square = Number(args[0]); if(!Number.isInteger(square)||square<1||square>25)throw new Error("Use spmt claim <square 1–25>.");const result=claimPersonalBingoSquare(state,user,square-1,{actorUserId:user,channel:message.channelId},now);this.reward(message,1+(result.newlyWon?5:0),result.newlyWon);response=result.won?`${message.actor.username} has Bingo!`:`Bingo square ${square} marked.`; }
+        else if(action === "claim") { const square = Number(args[0]); if(!Number.isInteger(square)||square<1||square>25)throw new Error("Use spmt claim <square 1–25>.");if(!message.actor.canonicalUserId)throw new Error("SPMT sign-in is required to claim Bingo squares.");validateBingoClaimRoster(message.channelId,this.knownBingoCommunityChannels(message.tenantId));const result=claimPersonalBingoSquare(state,user,square-1,{actorUserId:user,channel:message.channelId},now);this.reward(message,1+(result.newlyWon?5:0),result.newlyWon);response=result.won?`${message.actor.username} has Bingo!`:`Bingo square ${square} marked.`; }
         else if(action === "reset") { this.requireModerator(message);resetPersonalBingoProgress(state,now);response="Bingo progress reset. Phrases are retained."; }
         else if(action === "phrases" && args.length) { this.requireModerator(message);const phrases=args.join(" ").split("|").map(value=>value.trim());if(phrases.length!==24||phrases.some(value=>value.length<2||value.length>120))throw new Error("Set 24 shared phrases separated by |. Each player chooses their center with spmt bingo center <phrase>.");state.templatePhrases=[...phrases.slice(0,12),"SET YOUR PERSONAL PHRASE",...phrases.slice(12)];resetPersonalBingoProgress(state,now);response="The 24 shared Bingo phrases are saved."; }
-        else if(action === "edit") {this.requireModerator(message);const square=Number(args.shift()),phrase=args.join(" ").trim();if(!Number.isInteger(square)||square<1||square>25||square===13||phrase.length<2||phrase.length>120)throw new Error("Use spmt bingo edit <1–25 except 13> <phrase>.");state.templatePhrases[square-1]=phrase;resetPersonalBingoProgress(state,now);response="Bingo phrase saved; the round has been reset.";}
-        else if(action === "generate") {this.requireModerator(message);const phrases=NEBULA_BINGO_STARTER_PHRASES.filter(Boolean).sort(()=>Math.random()-.5);state.templatePhrases=[...phrases.slice(0,12),"SET YOUR PERSONAL PHRASE",...phrases.slice(12)];resetPersonalBingoProgress(state,now);response="A fresh Bingo board is ready.";}
+        else if(action === "edit") {this.requireModerator(message);const square=Number(args.shift()),phrase=args.join(" ").trim();if(!Number.isInteger(square)||square<1||square>25||square===13||phrase.length<2||phrase.length>120)throw new Error("Use spmt bingo edit <1–25 except 13> <phrase>.");updateBingoTemplatePhrase(state,square-1,phrase);response="Bingo phrase saved.";}
+        else if(action === "generate") {this.requireModerator(message);const phrases=NEBULA_BINGO_STARTER_PHRASES.filter(phrase=>phrase&&phrase!=="SET YOUR PERSONAL PHRASE").sort(()=>Math.random()-.5);state.templatePhrases=[...phrases.slice(0,12),"SET YOUR PERSONAL PHRASE",...phrases.slice(12)];resetPersonalBingoProgress(state,now);response="A fresh Bingo board is ready.";}
         else if(action === "share") {const stats=bingoCardStats(state);response=`Bingo: ${stats.players} players, ${stats.claims} claims, ${stats.completedCards} completed cards.`;}
         else if(action === "phrases") response=state.templatePhrases.map((phrase,index)=>`${index+1}. ${phrase}`).join(" | ");
         else if(action === "card" || action === "join" || action === "status") response=`${message.actor.username}'s Bingo board is on the overlay. Use spmt bingo center <phrase> and spmt claim <1–25>. Shared phrases are marked by spmt-prefixed chat from joined players.`;
@@ -154,6 +155,12 @@ export class SqliteNebulaTabletopRuntime {
     }catch(error){this.db.exec("ROLLBACK");throw error;}
   }
   private seat(state:QuackverseSavedState,user:string){if(state.claimedPlayers.playerOne===user)return "playerOne" as const;if(state.claimedPlayers.playerTwo===user)return "playerTwo" as const;throw new Error("Join a Quackverse seat first with spmt quackverse join.");}
+  private knownBingoCommunityChannels(tenant:string): string[] {
+    const channels=new Set<string>();
+    try{for(const row of this.db.prepare("SELECT DISTINCT channel_id FROM nebula_tabletop WHERE tenant_id=? AND channel_id<>'@arcade'").all(tenant) as {channel_id:string}[])channels.add(row.channel_id);}catch{}
+    try{const row=this.db.prepare("SELECT body FROM nebula_game_runtime WHERE tenant_id=? AND runtime_key='default'").get(tenant) as {body:string}|undefined;const runtime=row?normalizeNebulaGameRuntimeState(JSON.parse(row.body)):undefined;for(const channel of Object.keys(runtime?.channels??{}))channels.add(channel);for(const player of Object.values(runtime?.players??{}))if(player.username)channels.add(player.username);}catch{}
+    return [...channels];
+  }
   private requireModerator(message:NormalizedChatMessageV1){if(!message.actor.roles.some(role=>["broadcaster","moderator"].includes(role)))throw new Error("Only the broadcaster or a moderator can change the shared game.");}
   succeeded(message:NormalizedChatMessageV1){return Boolean(this.db.prepare("SELECT 1 FROM nebula_tabletop_receipts WHERE tenant_id=? AND input_id=?").get(message.tenantId,`${message.provider}:${message.connectionId}:${message.messageId}`));}
   ingestBingoTranscript(tenant:string,channel:string,text:unknown,now=Date.now()){
@@ -164,7 +171,7 @@ export class SqliteNebulaTabletopRuntime {
     return result;
   }
   observeBingo(message:NormalizedChatMessageV1){
-    if(message.actor.isBot)return;
+    if(message.actor.isBot||!message.actor.canonicalUserId)return;
     const parsed=parseNebulaMessage(message.text);
     const text=(parsed?.body?(parsed.gameId?`${parsed.command} ${parsed.args.join(" ")}`:parsed.body):message.text).trim().toLowerCase();
     this.ingestBingoTranscript(message.tenantId,message.channelId,text,Date.parse(message.occurredAt));
@@ -197,3 +204,4 @@ export class SqliteNebulaTabletopRuntime {
 
 }
 function cell(value:string|undefined){const match=/^([a-g])([1-7])$/i.exec(value||"");if(!match)throw new Error("Use a board cell from A1 through G7.");return(Number(match[2])-1)*7+match[1]!.toLowerCase().charCodeAt(0)-97;}
+
