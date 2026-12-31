@@ -3,6 +3,24 @@ export const BINGO_CENTER_PLACEHOLDER = "SET YOUR PERSONAL PHRASE";
 export const BINGO_CARD_SIZE = 25;
 export const BINGO_SHARED_SQUARES = 24;
 
+/** Donor commonBingoPhrases (chat-tag src/lib/bingo-data.ts), verbatim. */
+export const BINGO_DONOR_COMMON_PHRASES: readonly string[] = Object.freeze([
+  "Streamer dies", "Chat spams emotes", "New follower", "Sub train",
+  "Technical difficulties", "Streamer drinks water", "Mod bans someone", "Streamer laughs",
+  "Streamer sneezes", "Streamer stretches", "Streamer yawns", "Streamer mentions weather",
+  "Streamer mentions food", "Streamer mentions time", "Streamer mentions sleep", "Streamer mentions work",
+  "Streamer mentions game", "Streamer mentions chat", "Streamer mentions mods", "Streamer mentions bots",
+  "Streamer mentions lurkers", "Streamer mentions discord", "Streamer mentions twitter", "Streamer mentions youtube",
+  "Streamer mentions instagram", "Streamer mentions tiktok", "Streamer mentions facebook", "Streamer mentions reddit",
+  "Streamer mentions snapchat", "Streamer mentions linkedin",
+]);
+/** Donor starter template: first 24 common phrases around the personal center. */
+export const BINGO_DONOR_STARTER_TEMPLATE: readonly string[] = Object.freeze([
+  ...BINGO_DONOR_COMMON_PHRASES.slice(0, BINGO_CENTER_INDEX),
+  BINGO_CENTER_PLACEHOLDER,
+  ...BINGO_DONOR_COMMON_PHRASES.slice(BINGO_CENTER_INDEX, BINGO_SHARED_SQUARES),
+]);
+
 export type BingoClaimV1 = { claimedAt?: string; actorUserId?: string; [key: string]: unknown };
 export type PersonalBingoBoardV1 = {
   centerPhrase: string;
@@ -99,6 +117,29 @@ export function resetPersonalBingoProgress(state: BingoStateV1, now = new Date()
   }
 }
 
+
+/** Donor update-phrase: edit one outer phrase without resetting progress.
+ * Reset is a separate action. Square is the internal 0-24 index. */
+export function updateBingoTemplatePhrase(state: BingoStateV1, squareInput: number, phraseValue: unknown): string {
+  const square = Math.trunc(Number(squareInput));
+  const phrase = String(phraseValue ?? "").trim().replace(/\s+/g, " ").slice(0, 120);
+  if (!Number.isInteger(square) || square < 0 || square >= BINGO_CARD_SIZE || square === BINGO_CENTER_INDEX || phrase.length < 2) {
+    throw new Error("Choose one of the 24 shared outer squares and a phrase.");
+  }
+  state.templatePhrases[square] = phrase;
+  return phrase;
+}
+
+/** Donor roster validation: when a community roster is known, the source
+ * streamer must be in it. An empty roster allows the claim, as in the donor. */
+export function validateBingoClaimRoster(channelValue: unknown, roster: Iterable<unknown>): string {
+  const channel = normalizeBingoClaimChannel(channelValue);
+  if (!channel) throw new Error("A source streamer is required for the claim.");
+  const known = new Set([...roster].map(normalizeBingoClaimChannel).filter(Boolean));
+  if (known.size > 0 && !known.has(channel)) throw new Error("That streamer is not in the current community roster.");
+  return channel;
+}
+
 /** Donor Bingo winning patterns: 5 rows, 5 columns, both diagonals. No
  * four-corners/blackout variant exists in the donor; do not invent one. */
 export const BINGO_WINNING_LINES: readonly (readonly number[])[] = Object.freeze([
@@ -141,3 +182,4 @@ function cleanPlayerKey(value: string) {
   if (!clean || clean.length > 160 || /[\r\n\0]/.test(clean)) throw new Error("Bingo player key is invalid");
   return clean;
 }
+
