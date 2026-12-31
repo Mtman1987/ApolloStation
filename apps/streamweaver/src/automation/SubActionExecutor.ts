@@ -1359,7 +1359,7 @@ export class SubActionExecutor {
     const amount = this.pointsAmount(subAction, context);
     if (amount === null || amount === 0) return { success: false, error: 'Add Points needs a non-zero whole-number amount, so no points were changed.' };
     try {
-      const result = await addPoints(username, amount, String(subAction.reason || 'automation'), { tenantId: context.tenantId, username });
+      const result = await addPoints(username, amount, String(subAction.reason || 'automation'), context.tenantId ? { tenantId: context.tenantId, username } : { username });
       return { success: true, variables: { points: result.points, pointsDisplay: result.pointsDisplay, pointsLevel: result.level, pointsUser: username } };
     } catch (error: any) {
       return { success: false, error: error?.message || 'Add Points failed, so no points were changed.' };
@@ -1370,7 +1370,7 @@ export class SubActionExecutor {
     const username = this.pointsUsername(subAction, context);
     if (!username || username === '%user%') return { success: false, error: 'Get Points needs a username, so nothing was read.' };
     try {
-      const result = await getPoints(username, { tenantId: context.tenantId, username });
+      const result = await getPoints(username, context.tenantId ? { tenantId: context.tenantId, username } : { username });
       const variableName = String(subAction.variableName || 'points').trim() || 'points';
       return { success: true, variables: { [variableName]: result.points, points: result.points, pointsDisplay: result.pointsDisplay, pointsLevel: result.level, pointsTotalEarned: result.totalEarned, pointsUser: username } };
     } catch (error: any) {
@@ -1384,7 +1384,7 @@ export class SubActionExecutor {
     const amount = this.pointsAmount(subAction, context);
     if (amount === null || amount < 0) return { success: false, error: 'Set Points needs a whole-number amount of zero or more, so no points were changed.' };
     try {
-      const result = await setPoints(username, amount, { tenantId: context.tenantId, username });
+      const result = await setPoints(username, amount, context.tenantId ? { tenantId: context.tenantId, username } : { username });
       return { success: true, variables: { points: result.points, pointsDisplay: result.pointsDisplay, pointsLevel: result.level, pointsUser: username } };
     } catch (error: any) {
       return { success: false, error: error?.message || 'Set Points failed, so no points were changed.' };

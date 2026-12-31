@@ -23,7 +23,7 @@ test("registry ids 9201-9203 have matching types and handlers", () => {
 
 test("handlers call the real economy host roads with tenant scope", () => {
   assert.match(executor, /addPoints\(username, amount/);
-  assert.match(executor, /getPoints\(username, \{ tenantId: context\.tenantId/);
+  assert.match(executor, /getPoints\(username, context\.tenantId \? \{ tenantId: context\.tenantId, username \} : \{ username \}\)/);
   assert.match(executor, /setPoints\(username, amount/);
 });
 
