@@ -125,10 +125,10 @@ test("tabletop shared bingo board is speakable by default and snapshot carries s
     assert.match(claim, /claimed A1/i);
 
     const board = runtime.snapshot("tenant-a", "room-a", "alice");
-    // Default starter template is speakable, so it becomes the shared board
-    // (donor configured-phrase rule) with a speakable "bingo" center.
-    assert.equal(board.sharedBingo.cells[0].phrase, "Hello chat");
-    assert.equal(board.sharedBingo.cells[12].phrase, "bingo");
+    // Donor starter template is streamer-action phrases, so the shared board
+    // resolves to donor spoken defaults with a speakable "bingo" center.
+    assert.equal(board.sharedBingo.cells[0].phrase, "hello chat");
+    assert.equal(board.sharedBingo.cells[12].phrase, "what happened");
     assert.equal(board.sharedBingo.cells[0].status, "chat");
     assert.deepEqual(board.sharedBingo.leaderboard, [{ username: "Alice", score: 5, wins: 0 }]);
 
@@ -145,3 +145,4 @@ test("tabletop shared bingo board is speakable by default and snapshot carries s
     await rm(directory, { recursive: true, force: true });
   }
 });
+
