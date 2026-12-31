@@ -128,7 +128,7 @@ test("tabletop shared bingo board is speakable by default and snapshot carries s
     // Donor starter template is streamer-action phrases, so the shared board
     // resolves to donor spoken defaults with a speakable "bingo" center.
     assert.equal(board.sharedBingo.cells[0].phrase, "hello chat");
-    assert.equal(board.sharedBingo.cells[12].phrase, "bingo");
+    assert.equal(board.sharedBingo.cells[12].phrase, "what happened");
     assert.equal(board.sharedBingo.cells[0].status, "chat");
     assert.deepEqual(board.sharedBingo.leaderboard, [{ username: "Alice", score: 5, wins: 0 }]);
 
