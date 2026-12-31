@@ -516,8 +516,10 @@ export class SubActionExecutor {
         return await this.executeGetUserInfo(subAction, context);
       
       default:
+        // An unrouted/unknown type did nothing, so it must fail plainly
+        // instead of reporting success (tests/automation-unknown-subaction).
         console.warn(`Unknown sub-action type: ${subAction.type}`);
-        return true;
+        return false;
     }
   }
 
