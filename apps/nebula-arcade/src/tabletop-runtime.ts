@@ -158,7 +158,7 @@ export class SqliteNebulaTabletopRuntime {
   private knownBingoCommunityChannels(tenant:string): string[] {
     const channels=new Set<string>();
     try{for(const row of this.db.prepare("SELECT DISTINCT channel_id FROM nebula_tabletop WHERE tenant_id=? AND channel_id<>'@arcade'").all(tenant) as {channel_id:string}[])channels.add(row.channel_id);}catch{}
-    try{const row=this.db.prepare("SELECT body FROM nebula_game_runtime WHERE tenant_id=? AND runtime_key='default'").get(tenant) as {body:string}|undefined;const runtime=row?normalizeNebulaGameRuntimeState(JSON.parse(row.body)):undefined;for(const channel of Object.keys(runtime?.channels??{}))channels.add(channel);for(const player of Object.values(runtime?.players??{}))if(player.username)channels.add(player.username);}catch{}
+    try{const row=this.db.prepare("SELECT body FROM nebula_game_runtime WHERE tenant_id=? AND runtime_key='default'").get(tenant) as {body:string}|undefined;const runtime=row?normalizeNebulaGameRuntimeState(JSON.parse(row.body)):undefined;for(const channel of Object.keys(runtime?.channels??{}))channels.add(channel);}catch{}
     return [...channels];
   }
   private requireModerator(message:NormalizedChatMessageV1){if(!message.actor.roles.some(role=>["broadcaster","moderator"].includes(role)))throw new Error("Only the broadcaster or a moderator can change the shared game.");}
