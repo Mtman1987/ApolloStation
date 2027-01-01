@@ -88,3 +88,29 @@ test("game runtime importer reads SQLite snapshots read-only and imports once", 
     await rm(file.dir, { recursive: true, force: true });
   }
 });
+
+test("async Nebula game runtime checkpoint restores after restart and refuses tamper", async () => {
+  const file = await database();
+  const first = new AsyncNebulaGameRuntimeStore({ databasePath: file.path });
+  try {
+    await first.initialize();
+    await first.update("tenant-a", (state) => { state.processedCommandIds = ["cmd-1"]; });
+    const snap = await first.checkpoint("tenant-a");
+    assert.equal(snap.schemaVersion, 1);
+    assert.match(snap.checksum, /^[0-9a-f]{64}$/);
+    await first.close();
+    const second = new AsyncNebulaGameRuntimeStore({ databasePath: file.path });
+    try {
+      await second.initialize();
+      // Wipe, then restore from the checkpoint taken before restart.
+      await second.update("tenant-a", (state) => { state.processedCommandIds = []; });
+      assert.deepEqual((await second.restoreCheckpoint(snap)).processedCommandIds, ["cmd-1"]);
+      assert.deepEqual((await second.get("tenant-a")).processedCommandIds, ["cmd-1"]);
+      await assert.rejects(second.restoreCheckpoint({ ...snap, checksum: "b".repeat(64) }), /checksum mismatch/);
+      // A tampered state with the original checksum is refused too.
+      await assert.rejects(second.restoreCheckpoint({ ...snap, state: { ...snap.state, processedCommandIds: ["evil"] } }), /checksum mismatch/);
+    } finally { await second.close(); }
+  } finally {
+    await rm(file.dir, { recursive: true, force: true });
+  }
+});
