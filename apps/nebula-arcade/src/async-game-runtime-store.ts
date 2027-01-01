@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { createAsyncJsonRecordStore } from "@spmt/async-json-store/factory";
 import type { AsyncJsonRecordStore, AsyncJsonRecordView } from "@spmt/async-json-store";
 import {
@@ -52,6 +53,24 @@ export class AsyncNebulaGameRuntimeStore {
     const normalized = normalizeNebulaGameRuntimeState(state);
     await this.records.put("game-runtime", tenant, key, { state: normalized, updatedAt: now.toISOString() });
     return structuredClone(normalized);
+  }
+
+  /** Restart checkpoint parity with SqliteNebulaGameRuntimeStore: return a
+   * checksummed snapshot of one tenant runtime (same shape, so a snapshot
+   * taken from either store restores into the other) so a restart/restore
+   * can prove nothing was lost in Turso/dev-store mode too. */
+  async checkpoint(tenantId: string, runtimeKey = "default") {
+    const tenant = cleanId(tenantId, "tenantId");
+    const key = cleanId(runtimeKey, "runtimeKey");
+    const state = await this.get(tenant, key);
+    const body = JSON.stringify(state);
+    return { schemaVersion: 1 as const, tenantId: tenant, runtimeKey: key, checksum: createHash("sha256").update(body).digest("hex"), state };
+  }
+
+  async restoreCheckpoint(snapshot: { tenantId: string; runtimeKey?: string; checksum: string; state: NebulaGameRuntimeStateV1 }, now = new Date()): Promise<NebulaGameRuntimeStateV1> {
+    const body = JSON.stringify(normalizeNebulaGameRuntimeState(snapshot.state));
+    if (createHash("sha256").update(body).digest("hex") !== snapshot.checksum) throw new Error("Nebula runtime checkpoint checksum mismatch; refusing restore");
+    return this.put(snapshot.tenantId, snapshot.state, snapshot.runtimeKey ?? "default", now);
   }
 
   async importState(tenantId: string, stateValue: NebulaGameRuntimeStateV1, migrationId: string, runtimeKey = "default", updatedAt = new Date().toISOString()): Promise<{ imported: boolean; duplicate: boolean }> {

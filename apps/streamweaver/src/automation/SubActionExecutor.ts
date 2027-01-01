@@ -7,7 +7,7 @@ import { getPokemonCollectionForUser, initiatePokemonTrade, openPokemonPackForUs
 import { getActionById } from './automation-host.js';
 import { generateTTS } from './automation-host.js';
 import { getAllAutomationCommands, sendChatMessage } from './automation-host.js';
-import { addPoints, getPoints, setPoints } from './automation-host.js';
+import { addPoints, getLeaderboard, getPoints, setPoints, transferPoints } from './automation-host.js';
 import { normalizeCardPackEvent } from './card-pack-event.js';
 import { cardPackOverlayAliases } from './card-pack-overlay-state.js';
 import { deliverCardPackGif } from './card-pack-render-client.js';
@@ -34,6 +34,7 @@ export interface ExecutionContext {
   loopDepth?: number;
   runActionById?: (actionId: string) => Promise<boolean>;
   actionStack?: string[];
+
 }
 
 export class SubActionExecutor {
@@ -296,6 +297,10 @@ export class SubActionExecutor {
         result = await this.handlePointsGet(subAction, context);
       } else if (subAction.type === SubActionType.POINTS_SET) {
         result = await this.handlePointsSet(subAction, context);
+      } else if (subAction.type === SubActionType.POINTS_LEADERBOARD) {
+        result = await this.handlePointsLeaderboard(subAction, context);
+      } else if (subAction.type === SubActionType.POINTS_TRANSFER) {
+        result = await this.handlePointsTransfer(subAction, context);
       }
 
       // Welcome wagon (registry id 9002)
@@ -1143,19 +1148,18 @@ export class SubActionExecutor {
    * identifier, or no collection road bound fails plainly and
    * invents no card.
    */
-  private async handlePokemonShowCard(subAction: SubAction, context: ExecutionContext): Promise<{ success: boolean; variables?: Record<string, any> }> {
+  private async handlePokemonShowCard(subAction: SubAction, context: ExecutionContext): Promise<{ success: boolean; variables?: Record<string, any>; error?: string }> {
     const username = context.user || context.userName || '';
     const identifier = this.replaceVariables(
       String(subAction.cardIdentifier || context.rawInput || ''),
       context,
     ).trim();
     if (!username || !identifier || identifier === '%rawInput%') {
-      console.error('[Pokemon] Show card failed: missing username or card identifier');
-      return { success: false };
+      return { success: false, error: 'Show Pokemon Card needs a triggering user and a card identifier, so no card was shown.' };
     }
     try {
       const collection = await getPokemonCollectionForUser(username, context.tenantId);
-      if (!collection) return { success: false };
+      if (!collection) return { success: false, error: 'Show Pokemon Card could not read the collection, so no card was shown.' };
       const wanted = identifier.toLowerCase();
       const card = collection.cards.find((candidate) => {
         const keys = [
@@ -1167,8 +1171,7 @@ export class SubActionExecutor {
         return keys.some((key) => String(key || '').toLowerCase() === wanted);
       });
       if (!card) {
-        console.error(`[Pokemon] Show card failed: no card matching "${identifier}" in ${username}'s collection`);
-        return { success: false };
+        return { success: false, error: `Show Pokemon Card found no card matching "${identifier}" in ${username}'s collection.` };
       }
       return {
         success: true,
@@ -1181,8 +1184,7 @@ export class SubActionExecutor {
         },
       };
     } catch (error) {
-      console.error('[Pokemon] Show card error:', error);
-      return { success: false };
+      return { success: false, error: error instanceof Error ? error.message : 'Show Pokemon Card failed, so no card was shown.' };
     }
   }
 
@@ -1192,7 +1194,7 @@ export class SubActionExecutor {
    * Pokemon store. Missing/self target or an unbound store fails
    * plainly; no trade is faked.
    */
-  private async handlePokemonTradeInitiate(subAction: SubAction, context: ExecutionContext): Promise<{ success: boolean; variables?: Record<string, any> }> {
+  private async handlePokemonTradeInitiate(subAction: SubAction, context: ExecutionContext): Promise<{ success: boolean; variables?: Record<string, any>; error?: string }> {
     const username = context.user || context.userName || '';
     const targetUser = this.replaceVariables(
       String(subAction.targetUser || context.rawInput || ''),
@@ -1200,27 +1202,24 @@ export class SubActionExecutor {
     ).trim().replace(/^@/, '').split(/\s+/)[0] || '';
     if (!username || !targetUser || targetUser === '%rawInput%' ||
         targetUser.toLowerCase() === username.toLowerCase()) {
-      console.error('[Pokemon] Trade failed: missing username or target, or target is self');
-      return { success: false };
+      return { success: false, error: 'Initiate Pokemon Trade needs a triggering user and a different target user, so no trade was started.' };
     }
     try {
       const started = await initiatePokemonTrade(username, targetUser, context.tenantId);
-      if (!started) return { success: false };
+      if (!started) return { success: false, error: 'Initiate Pokemon Trade could not start the trade, so no trade was started.' };
       return { success: true, variables: { pokemonTradeTarget: targetUser } };
     } catch (error) {
-      console.error('[Pokemon] Trade error:', error);
-      return { success: false };
+      return { success: false, error: error instanceof Error ? error.message : 'Initiate Pokemon Trade failed, so no trade was started.' };
     }
   }
 
-  private async handlePokemonPackOpen(subAction: SubAction, context: ExecutionContext): Promise<{ success: boolean; variables?: Record<string, any> }> {
+  private async handlePokemonPackOpen(subAction: SubAction, context: ExecutionContext): Promise<{ success: boolean; variables?: Record<string, any>; error?: string }> {
     const username = context.user || context.userName || '';
     
     try {
       const pack = await openPokemonPackForUser(username, context.tenantId);
       if (!pack) {
-        console.error('[Pokemon] Pack open failed: no pack available');
-        return { success: false };
+        return { success: false, error: 'Open Pokemon Pack found no pack available for the triggering user, so no pack was opened.' };
       }
 
       const { cards } = pack;
@@ -1256,30 +1255,27 @@ export class SubActionExecutor {
       
       return { success: true, variables: { pokemonCards: cards } };
     } catch (error) {
-      console.error('[Pokemon] Pack open error:', error);
-      return { success: false };
+      return { success: false, error: error instanceof Error ? error.message : 'Open Pokemon Pack failed, so no pack was opened.' };
     }
   }
 
-  private async handlePokemonCollectionView(subAction: SubAction, context: ExecutionContext): Promise<{ success: boolean; variables?: Record<string, any> }> {
+  private async handlePokemonCollectionView(subAction: SubAction, context: ExecutionContext): Promise<{ success: boolean; variables?: Record<string, any>; error?: string }> {
     const username = context.user || context.userName || '';
     
     try {
       const collection = await getPokemonCollectionForUser(username, context.tenantId);
       if (!collection) {
-        return { success: false };
+        return { success: false, error: 'Show Pokemon Collection could not read the collection, so nothing was shown.' };
       }
-      
-      return { 
-        success: true, 
-        variables: { 
+      return {
+        success: true,
+        variables: {
           pokemonCardCount: collection.cards.length,
           pokemonPackCount: collection.packs 
         } 
       };
     } catch (error) {
-      console.error('[Pokemon] Collection view error:', error);
-      return { success: false };
+      return { success: false, error: error instanceof Error ? error.message : 'Show Pokemon Collection failed, so nothing was shown.' };
     }
   }
 
@@ -1293,17 +1289,16 @@ export class SubActionExecutor {
    * failing. No username, or no collection road bound, fails
    * plainly and invents no cards.
    */
-  private async handlePokemonCardsList(subAction: SubAction, context: ExecutionContext): Promise<{ success: boolean; variables?: Record<string, any> }> {
+  private async handlePokemonCardsList(subAction: SubAction, context: ExecutionContext): Promise<{ success: boolean; variables?: Record<string, any>; error?: string }> {
     const username = context.user || context.userName || '';
     if (!username) {
-      console.error('[Pokemon] Cards list failed: no username in context');
-      return { success: false };
+      return { success: false, error: 'List Pokemon Cards needs a triggering user, so no cards were listed.' };
     }
 
     try {
       const collection = await getPokemonCollectionForUser(username, context.tenantId);
       if (!collection) {
-        return { success: false };
+        return { success: false, error: 'List Pokemon Cards could not read the collection, so no cards were listed.' };
       }
 
       const pageSizeRaw = Number((subAction as any).pageSize ?? 10);
@@ -1326,8 +1321,7 @@ export class SubActionExecutor {
         },
       };
     } catch (error) {
-      console.error('[Pokemon] Cards list error:', error);
-      return { success: false };
+      return { success: false, error: error instanceof Error ? error.message : 'List Pokemon Cards failed, so no cards were listed.' };
     }
   }
   /**
@@ -1393,5 +1387,35 @@ export class SubActionExecutor {
     }
   }
 
-}
+  private async handlePointsLeaderboard(subAction: SubAction, context: ExecutionContext): Promise<{ success: boolean; variables?: Record<string, any>; error?: string }> {
+    const rawLimit = this.replaceVariables(String(subAction.limit ?? ''), context).trim();
+    const limit = rawLimit === '' ? 5 : (/^\d+$/.test(rawLimit) ? Number(rawLimit) : NaN);
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 10) return { success: false, error: 'Get Points Leaderboard needs a whole-number limit from 1 to 10, so nothing was read.' };
+    try {
+      const leaderboard = await getLeaderboard(limit, context.tenantId);
+      const leaderboardText = leaderboard.length === 0
+        ? 'No users found on leaderboard'
+        : leaderboard.map((entry) => `${entry.rank}. ${entry.user} (${entry.pointsDisplay})`).join(' \u2022 ');
+      const variableName = String(subAction.variableName || 'leaderboardText').trim() || 'leaderboardText';
+      return { success: true, variables: { [variableName]: leaderboardText, leaderboard, leaderboardText, leaderboardCount: leaderboard.length } };
+    } catch (error: any) {
+      return { success: false, error: error?.message || 'Get Points Leaderboard failed, so nothing was read.' };
+    }
+  }
 
+  private async handlePointsTransfer(subAction: SubAction, context: ExecutionContext): Promise<{ success: boolean; variables?: Record<string, any>; error?: string }> {
+    const fromUser = this.pointsUsername(subAction, context);
+    const toUser = this.replaceVariables(String((subAction as any).targetUser || ''), context).trim().replace(/^@/, '');
+    if (!fromUser || fromUser === '%user%' || !toUser) return { success: false, error: 'Transfer Points needs a sender and a recipient, so no points were changed.' };
+    if (fromUser.toLowerCase() === toUser.toLowerCase()) return { success: false, error: 'Transfer Points cannot send points to the same user, so no points were changed.' };
+    const amount = this.pointsAmount(subAction, context);
+    if (amount === null || amount <= 0) return { success: false, error: 'Transfer Points needs a positive whole-number amount, so no points were changed.' };
+    try {
+      const result = await transferPoints(fromUser, toUser, amount, context.tenantId ? { tenantId: context.tenantId } : undefined);
+      return { success: true, variables: { points: result.from.points, pointsDisplay: result.from.pointsDisplay, pointsUser: fromUser, pointsRecipient: toUser, pointsRecipientBalance: result.to.points, pointsTransferred: amount } };
+    } catch (error: any) {
+      return { success: false, error: error?.message || 'Transfer Points failed, so no points were changed.' };
+    }
+  }
+
+}
