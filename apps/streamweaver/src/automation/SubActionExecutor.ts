@@ -7,7 +7,7 @@ import { getPokemonCollectionForUser, initiatePokemonTrade, openPokemonPackForUs
 import { getActionById } from './automation-host.js';
 import { generateTTS } from './automation-host.js';
 import { getAllAutomationCommands, sendChatMessage } from './automation-host.js';
-import { addPoints, getLeaderboard, getPoints, setPoints } from './automation-host.js';
+import { addPoints, getLeaderboard, getPoints, setPoints, transferPoints } from './automation-host.js';
 import { normalizeCardPackEvent } from './card-pack-event.js';
 import { cardPackOverlayAliases } from './card-pack-overlay-state.js';
 import { deliverCardPackGif } from './card-pack-render-client.js';
@@ -34,6 +34,7 @@ export interface ExecutionContext {
   loopDepth?: number;
   runActionById?: (actionId: string) => Promise<boolean>;
   actionStack?: string[];
+
 }
 
 export class SubActionExecutor {
@@ -298,6 +299,8 @@ export class SubActionExecutor {
         result = await this.handlePointsSet(subAction, context);
       } else if (subAction.type === SubActionType.POINTS_LEADERBOARD) {
         result = await this.handlePointsLeaderboard(subAction, context);
+      } else if (subAction.type === SubActionType.POINTS_TRANSFER) {
+        result = await this.handlePointsTransfer(subAction, context);
       }
 
       // Welcome wagon (registry id 9002)
@@ -1411,5 +1414,19 @@ export class SubActionExecutor {
     }
   }
 
-}
+  private async handlePointsTransfer(subAction: SubAction, context: ExecutionContext): Promise<{ success: boolean; variables?: Record<string, any>; error?: string }> {
+    const fromUser = this.pointsUsername(subAction, context);
+    const toUser = this.replaceVariables(String((subAction as any).targetUser || ''), context).trim().replace(/^@/, '');
+    if (!fromUser || fromUser === '%user%' || !toUser) return { success: false, error: 'Transfer Points needs a sender and a recipient, so no points were changed.' };
+    if (fromUser.toLowerCase() === toUser.toLowerCase()) return { success: false, error: 'Transfer Points cannot send points to the same user, so no points were changed.' };
+    const amount = this.pointsAmount(subAction, context);
+    if (amount === null || amount <= 0) return { success: false, error: 'Transfer Points needs a positive whole-number amount, so no points were changed.' };
+    try {
+      const result = await transferPoints(fromUser, toUser, amount, context.tenantId ? { tenantId: context.tenantId } : undefined);
+      return { success: true, variables: { points: result.from.points, pointsDisplay: result.from.pointsDisplay, pointsUser: fromUser, pointsRecipient: toUser, pointsRecipientBalance: result.to.points, pointsTransferred: amount } };
+    } catch (error: any) {
+      return { success: false, error: error?.message || 'Transfer Points failed, so no points were changed.' };
+    }
+  }
 
+}

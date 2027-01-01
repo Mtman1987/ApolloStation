@@ -1413,6 +1413,19 @@ export class SubActionRegistry {
       handler: 'handlePointsLeaderboard'
     });
 
+    this.register({
+      id: 9205,
+      name: 'Transfer Points',
+      category: 'Points/Economy',
+      description: 'Move points from one user to another',
+      fields: [
+        { name: 'username', type: 'text', label: 'From Username (blank = trigger user)', required: false, placeholder: '%user%' },
+        { name: 'targetUser', type: 'text', label: 'To Username', required: true, placeholder: '%rawInput%' },
+        { name: 'amount', type: 'text', label: 'Amount', required: true, placeholder: '100' }
+      ],
+      handler: 'handlePointsTransfer'
+    });
+
     console.log(`SubActionRegistry initialized with ${this.definitions.size} sub-actions`);
   }
 

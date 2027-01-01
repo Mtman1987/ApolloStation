@@ -539,6 +539,23 @@ export async function getLeaderboard(
     }));
 }
 
+export async function transferPoints(
+  fromUser: string,
+  toUser: string,
+  amount: bigint | number,
+  options?: { tenantId?: string },
+): Promise<{ from: AutomationPointsResult; to: AutomationPointsResult }> {
+  const economy = requireEconomy();
+  const tenantId = requireTenant(options?.tenantId);
+  const moved = economy.transfer(
+    tenantId,
+    resolveEconomyUserId(fromUser, options?.tenantId),
+    resolveEconomyUserId(toUser, options?.tenantId),
+    Math.trunc(Number(amount)),
+  );
+  return { from: pointsResult(moved.from), to: pointsResult(moved.to) };
+}
+
 /** Donor `sendChatMessage`: replies go out through the chat gateway egress
  * bound to the connection that triggered the automation. */
 export async function sendChatMessage(
