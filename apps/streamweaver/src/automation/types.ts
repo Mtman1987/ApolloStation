@@ -310,7 +310,8 @@ export enum SubActionType {
   // Points (donor economy; host roads existed with no sub-action)
   POINTS_ADD = 9201,
   POINTS_GET = 9202,
-  POINTS_SET = 9203
+  POINTS_SET = 9203,
+  POINTS_LEADERBOARD = 9204
 }
 
 export interface ActionQueue {

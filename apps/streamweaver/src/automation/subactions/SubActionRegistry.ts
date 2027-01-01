@@ -1401,6 +1401,18 @@ export class SubActionRegistry {
       handler: 'handlePointsSet'
     });
 
+    this.register({
+      id: 9204,
+      name: 'Get Points Leaderboard',
+      category: 'Points/Economy',
+      description: 'Read the top points holders into variables',
+      fields: [
+        { name: 'limit', type: 'text', label: 'How Many (1-10)', required: false, placeholder: '5' },
+        { name: 'variableName', type: 'variable', label: 'Variable Name', required: false, default: 'leaderboardText' }
+      ],
+      handler: 'handlePointsLeaderboard'
+    });
+
     console.log(`SubActionRegistry initialized with ${this.definitions.size} sub-actions`);
   }
 

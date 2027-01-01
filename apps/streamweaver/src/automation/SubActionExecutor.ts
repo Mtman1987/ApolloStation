@@ -7,7 +7,7 @@ import { getPokemonCollectionForUser, initiatePokemonTrade, openPokemonPackForUs
 import { getActionById } from './automation-host.js';
 import { generateTTS } from './automation-host.js';
 import { getAllAutomationCommands, sendChatMessage } from './automation-host.js';
-import { addPoints, getPoints, setPoints } from './automation-host.js';
+import { addPoints, getLeaderboard, getPoints, setPoints } from './automation-host.js';
 import { normalizeCardPackEvent } from './card-pack-event.js';
 import { cardPackOverlayAliases } from './card-pack-overlay-state.js';
 import { deliverCardPackGif } from './card-pack-render-client.js';
@@ -296,6 +296,8 @@ export class SubActionExecutor {
         result = await this.handlePointsGet(subAction, context);
       } else if (subAction.type === SubActionType.POINTS_SET) {
         result = await this.handlePointsSet(subAction, context);
+      } else if (subAction.type === SubActionType.POINTS_LEADERBOARD) {
+        result = await this.handlePointsLeaderboard(subAction, context);
       }
 
       // Welcome wagon (registry id 9002)
@@ -1390,6 +1392,22 @@ export class SubActionExecutor {
       return { success: true, variables: { points: result.points, pointsDisplay: result.pointsDisplay, pointsLevel: result.level, pointsUser: username } };
     } catch (error: any) {
       return { success: false, error: error?.message || 'Set Points failed, so no points were changed.' };
+    }
+  }
+
+  private async handlePointsLeaderboard(subAction: SubAction, context: ExecutionContext): Promise<{ success: boolean; variables?: Record<string, any>; error?: string }> {
+    const rawLimit = this.replaceVariables(String(subAction.limit ?? ''), context).trim();
+    const limit = rawLimit === '' ? 5 : (/^\d+$/.test(rawLimit) ? Number(rawLimit) : NaN);
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 10) return { success: false, error: 'Get Points Leaderboard needs a whole-number limit from 1 to 10, so nothing was read.' };
+    try {
+      const leaderboard = await getLeaderboard(limit, context.tenantId);
+      const leaderboardText = leaderboard.length === 0
+        ? 'No users found on leaderboard'
+        : leaderboard.map((entry) => `${entry.rank}. ${entry.user} (${entry.pointsDisplay})`).join(' \u2022 ');
+      const variableName = String(subAction.variableName || 'leaderboardText').trim() || 'leaderboardText';
+      return { success: true, variables: { [variableName]: leaderboardText, leaderboard, leaderboardText, leaderboardCount: leaderboard.length } };
+    } catch (error: any) {
+      return { success: false, error: error?.message || 'Get Points Leaderboard failed, so nothing was read.' };
     }
   }
 
