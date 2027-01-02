@@ -40,7 +40,7 @@ test("bridge-login validates an Apollo token in-process, heals tenants, and crea
   // The heal itself: owned active tenants are added and persisted, nothing
   // listed is ever removed.
   const healStart = service.indexOf("const healProfileTenantIds");
-  const heal = service.slice(healStart, service.indexOf("const resolveDonorWorkspace", healStart));
+  const heal = service.slice(healStart, service.indexOf("const resumeDonorSession", healStart));
   assert.match(heal, /tenant\.status === "active" && tenant\.ownerUserId === profile\.userId/);
   assert.match(heal, /\[\.\.\.new Set\(\[\.\.\.profile\.tenantIds, \.\.\.activeOwnedTenantIds\]\)\]/);
   assert.match(heal, /data\.setUserTenants\(profile\.userId, tenantIds\)/);

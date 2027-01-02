@@ -273,19 +273,9 @@ export function createSpmtService(options: SpmtServiceOptions) {
     ),
   });
 
-  // Shared owner resolution for SPMT donor identities: provider links (Discord, then
-  // Twitch), then username. Verified owner identity may bootstrap; non-owners require
-  // an existing workspace unless APOLLO_SPMT_BRIDGE_BOOTSTRAP=1.
-  type DonorWorkspace =
-    | { ok: true; profile: ReturnType<PlatformDataService["getProfileByUsername"]> & object; tenantIds: string[] }
-    | { ok: false; status: number; body: Record<string, unknown> };
-  const OWNER_SPMT_USERNAME = "mtman1987";
-  const OWNER_DISCORD_ID = "767875979561009173";
-  const OWNER_TWITCH_ID = "94371378";
   // Password sign-in issues the session straight from the profile's stored
   // tenantIds. Recovery and import paths can restore an owned tenant without
-  // restoring that array (resolveDonorWorkspace documents the same state for
-  // donor bridge sign-ins and repairs it there), which leaves the verified
+  // restoring that array, which leaves the verified
   // owner holding a session that tenant-scoped authorization rejects for
   // their own tenant. Heal the array from tenant ownership at login: owned
   // active tenants are added, nothing listed is ever removed, and the healed
@@ -297,80 +287,6 @@ export function createSpmtService(options: SpmtServiceOptions) {
     const tenantIds = [...new Set([...profile.tenantIds, ...activeOwnedTenantIds])];
     if (tenantIds.length !== profile.tenantIds.length) data.setUserTenants(profile.userId, tenantIds);
     return tenantIds;
-  };
-
-  const resolveDonorWorkspace = (donor: { id: string; username: string; discordId?: unknown; twitchId?: unknown }, allowBootstrap = true): DonorWorkspace => {
-    const donorUsername = donor.username.trim().toLowerCase();
-    const donorDiscordId = typeof donor.discordId === "string" ? donor.discordId.trim() : "";
-    const donorTwitchId = typeof donor.twitchId === "string" ? donor.twitchId.trim() : "";
-    // The verified owner's canonical SPMT username takes precedence over any
-    // stale provider-link mapping. For everyone else, retain provider-link-first
-    // resolution so linked Discord/Twitch identities continue to work as before.
-    const ownerBootstrap = donorUsername === OWNER_SPMT_USERNAME
-      || donorDiscordId === OWNER_DISCORD_ID
-      || donorTwitchId === OWNER_TWITCH_ID;
-    const usernameProfile = data.getProfileByUsername(donorUsername);
-    // Provider IDs are the account key for recovery. A stale shell username must
-    // never outrank the database link, because the shell's tenant context is what
-    // this handoff is intended to repair.
-    const linkedUserIds = [...new Set(([
-      ["discord", donorDiscordId],
-      ["twitch", donorTwitchId],
-    ] as const).flatMap(([provider, providerUserId]) => {
-      if (!providerUserId) return [];
-      const link = store.getProviderLink(provider, providerUserId);
-      return link && !link.revokedAt ? [link.userId] : [];
-    }))];
-    if (linkedUserIds.length > 1) {
-      return { ok: false, status: 409, body: { error: "identity_account_mismatch", message: "The verified Discord and Twitch identities point to different Apollo accounts. No account or tenant was changed." } };
-    }
-    const linkedUserId = linkedUserIds[0];
-    const linkedProfile = linkedUserId ? (() => { try { return data.getProfile(linkedUserId); } catch { return undefined; } })() : undefined;
-    if (linkedUserId && !linkedProfile) {
-      return { ok: false, status: 409, body: { error: "linked_account_unavailable", message: "The verified provider identity is linked, but its Apollo account record could not be loaded." } };
-    }
-    // Verified owner: canonical username profile wins over a stale
-    // provider-link mapping (see ownerBootstrap note above).
-    let profile: ReturnType<PlatformDataService["getProfileByUsername"]> | undefined =
-      (ownerBootstrap && usernameProfile) ? usernameProfile : linkedProfile ?? usernameProfile;
-    if (!profile && (!allowBootstrap || (!ownerBootstrap && process.env.APOLLO_SPMT_BRIDGE_BOOTSTRAP !== "1"))) {
-      return { ok: false, status: 403, body: { error: "workspace_not_linked", message: "No existing Apollo workspace is linked to this SPMT account. Sign-in will not create an empty workspace." } };
-    }
-    if (!profile) {
-      const userId = `usr_${donor.id.replace(/[^a-zA-Z0-9]/g, "")}`;
-      const tenantId = `tenant_${userId}`;
-      authority.ensureUser(userId);
-      if (!store.getUser(userId)) throw new Error("Apollo user could not be created.");
-      control.registerTenant({ tenantId, ownerUserId: userId, displayName: donor.username });
-      authority.getOrCreateWorkspace(tenantId);
-      // The profile is created without a credential, so password login
-      // stays closed for it until the account holder sets a password
-      // through recovery. A fabricated placeholder credential would be
-      // mirrored to the durable store and hydrated back as a real one
-      // (Slice 21 owner lockout, 2026-12-29).
-      profile = data.registerProfileOnly({ userId, username: donorUsername, displayName: donor.username, tenantIds: [tenantId] });
-      installSandboxApps(control, tenantId, options.sandboxApps ?? []);
-      ensureFirstPartyInstalls(control, tenantId);
-    }
-    if (!profile) return { ok: false, status: 403, body: { error: "workspace_not_linked", message: "No Apollo profile is linked to this SPMT account." } };
-    let resolvedProfile = profile;
-    const ownerUserId = resolvedProfile.userId;
-    // Reconcile profile links against the authoritative tenant ownership records.
-    // Recovery/import paths can restore an owned tenant without restoring the profile's
-    // tenantIds array; requiring both to be perfect locks the verified owner out.
-    const activeOwnedTenantIds = store.listTenants()
-      .filter((tenant) => tenant.status === "active" && tenant.ownerUserId === ownerUserId)
-      .map((tenant) => tenant.id);
-    const linkedActiveTenantIds = resolvedProfile.tenantIds.filter((tenantId) => {
-      try { const tenant = control.getTenant(tenantId); return tenant.status === "active" && tenant.ownerUserId === ownerUserId; }
-      catch { return false; }
-    });
-    const tenantIds = [...new Set([...linkedActiveTenantIds, ...activeOwnedTenantIds])];
-    if (!tenantIds.length) return { ok: false, status: 403, body: { error: "workspace_not_linked", message: "No active owner workspace is linked to this SPMT account." } };
-    if (tenantIds.length !== resolvedProfile.tenantIds.length || tenantIds.some((tenantId) => !resolvedProfile.tenantIds.includes(tenantId))) {
-      resolvedProfile = data.setUserTenants(ownerUserId, tenantIds);
-    }
-    return { ok: true, profile: resolvedProfile, tenantIds };
   };
 
   // Resume an Apollo browser session from the donor cookie when the browser has
@@ -1386,8 +1302,8 @@ export function createSpmtService(options: SpmtServiceOptions) {
       const link = store.getProviderLink("discord", ownerDiscordId);
       const activeLink = link && !link.revokedAt ? link : undefined;
       const usernameProfile = data.getProfileByUsername("mtman1987");
-      // Canonical owner username wins over a stale provider mapping
-      // (same doctrine as resolveDonorWorkspace); an existing tenant's
+      // Canonical owner username wins over a stale provider mapping;
+      // an existing tenant's
       // owner is never reassigned.
       const ownerUserId = tenant?.ownerUserId
         ?? usernameProfile?.userId
