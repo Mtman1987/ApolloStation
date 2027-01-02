@@ -15,6 +15,15 @@ const ACTION_CAPABILITY: Record<string, DeviceCommandCapabilityV1> = {
   "obs.record.stop": "obs.stream",
   "obs.stream.start": "obs.stream",
   "obs.stream.stop": "obs.stream",
+  "obs.source.visibility.toggle": "obs.scene",
+  "obs.scene.list": "obs.scene",
+  "obs.media.file.set": "obs.scene",
+  "obs.source.filter.set": "obs.scene",
+  "obs.browser.refresh": "obs.scene",
+  "obs.record.pause": "obs.stream",
+  "obs.record.resume": "obs.stream",
+  "obs.virtualcam.start": "obs.stream",
+  "obs.virtualcam.stop": "obs.stream",
   "overlay.window.open": "overlay.window",
   "overlay.window.close": "overlay.window",
   "media.play": "media.playback",
@@ -22,6 +31,8 @@ const ACTION_CAPABILITY: Record<string, DeviceCommandCapabilityV1> = {
   "media.seek": "media.playback",
   "media.volume.set": "media.playback",
   "media.mute.set": "media.playback",
+  "media.restart": "media.playback",
+  "media.stop": "media.playback",
   "local.transcode.submit": "local.transcode",
 };
 
@@ -96,7 +107,7 @@ export class SqliteCompanionDeviceRelay {
 }
 
 function validatePayload(command: DeviceRelayCommandV1): void {
-  if(command.action.startsWith("obs."))assertDeviceAutomationPayload(command.action,command.payload);
+  if(command.action.startsWith("obs.")||command.action==="media.restart"||command.action==="media.stop")assertDeviceAutomationPayload(command.action,command.payload);
   if (command.action === "media.volume.set") {
     const volume = Number(command.payload.volume);
     if (!Number.isFinite(volume) || volume < 0 || volume > 1) throw new Error("Companion volume must be from 0 through 1");

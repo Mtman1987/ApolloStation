@@ -624,13 +624,17 @@ export type DeviceCommandCapabilityV1 = (typeof DEVICE_COMMAND_CAPABILITIES)[num
 
 export const PAIRED_DEVICE_KINDS = ["companion", "phone", "bluetooth-headset", "glasses", "camera", "other"] as const;
 export type PairedDeviceKindV1 = (typeof PAIRED_DEVICE_KINDS)[number];
-export const DEVICE_AUTOMATION_ACTIONS = {"obs.scene.set":"obs.scene","obs.source.visibility.set":"obs.scene","obs.scene.get":"obs.scene","obs.source.text.set":"obs.scene","obs.browser.url.set":"obs.scene","obs.record.start":"obs.stream","obs.record.stop":"obs.stream","obs.stream.start":"obs.stream","obs.stream.stop":"obs.stream","media.play":"media.playback","media.pause":"media.playback","media.seek":"media.playback","media.volume.set":"media.playback","media.mute.set":"media.playback"} as const;
+export const DEVICE_AUTOMATION_ACTIONS = {"obs.scene.set":"obs.scene","obs.source.visibility.set":"obs.scene","obs.scene.get":"obs.scene","obs.source.text.set":"obs.scene","obs.browser.url.set":"obs.scene","obs.record.start":"obs.stream","obs.record.stop":"obs.stream","obs.stream.start":"obs.stream","obs.stream.stop":"obs.stream","obs.source.visibility.toggle":"obs.scene","obs.scene.list":"obs.scene","obs.media.file.set":"obs.scene","obs.source.filter.set":"obs.scene","obs.browser.refresh":"obs.scene","obs.record.pause":"obs.stream","obs.record.resume":"obs.stream","obs.virtualcam.start":"obs.stream","obs.virtualcam.stop":"obs.stream","media.play":"media.playback","media.pause":"media.playback","media.seek":"media.playback","media.volume.set":"media.playback","media.mute.set":"media.playback","media.restart":"media.playback","media.stop":"media.playback"} as const;
 export function assertDeviceAutomationPayload(action:string,value:Record<string,unknown>):Record<string,unknown>{
   if(!Object.hasOwn(DEVICE_AUTOMATION_ACTIONS,action))throw new Error("Unsupported device automation action");
   const name=(key:string)=>{const result=String(value[key]??"").trim();if(!result||result.length>200||/[\r\n\0]/.test(result))throw new Error(`Device ${key} is required`);return result};
   if(action==="obs.scene.set")return{sceneName:name("sceneName")};
   if(action==="obs.source.visibility.set"){if(typeof value.visible!=="boolean")throw new Error("Device visible must be boolean");return{sceneName:name("sceneName"),sourceName:name("sourceName"),visible:value.visible};}
-  if(action==="obs.scene.get"||action.startsWith("obs.record.")||action.startsWith("obs.stream."))return{};
+  if(action==="obs.scene.get"||action==="obs.scene.list"||action.startsWith("obs.record.")||action.startsWith("obs.stream.")||action.startsWith("obs.virtualcam."))return{};
+  if(action==="obs.source.visibility.toggle")return{sceneName:name("sceneName"),sourceName:name("sourceName")};
+  if(action==="obs.media.file.set"){const filePath=String(value.filePath??"").trim();if(!filePath||filePath.length>1024||/[\r\n\0]/.test(filePath)||/^[a-z][a-z0-9+.-]*:\/\//i.test(filePath))throw new Error("Device filePath must be a local file path");return{sourceName:name("sourceName"),filePath};}
+  if(action==="obs.source.filter.set"){if(typeof value.enabled!=="boolean")throw new Error("Device enabled must be boolean");return{sourceName:name("sourceName"),filterName:name("filterName"),enabled:value.enabled};}
+  if(action==="obs.browser.refresh")return{sourceName:name("sourceName")};
   if(action==="obs.source.text.set"){const text=String(value.text??"");if(text.length>2000||/[\0]/.test(text))throw new Error("Device text is invalid");return{sourceName:name("sourceName"),text};}
   if(action==="obs.browser.url.set"){const url=new URL(String(value.url??""));if(!["https:","http:"].includes(url.protocol)||url.username||url.password)throw new Error("Device browser URL must be HTTP(S)");return{sourceName:name("sourceName"),url:url.toString()};}
   const inputName=name("inputName");

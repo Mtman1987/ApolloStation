@@ -51,6 +51,17 @@ test('every pickable device action has its payload fields and defaults', () => {
     'media.seek': ['inputName', 'positionMs'],
     'media.volume.set': ['inputName', 'volume'],
     'media.mute.set': ['inputName', 'muted'],
+    'obs.source.visibility.toggle': ['sceneName', 'sourceName'],
+    'obs.scene.list': [],
+    'obs.media.file.set': ['sourceName', 'filePath'],
+    'obs.source.filter.set': ['sourceName', 'filterName', 'enabled'],
+    'obs.browser.refresh': ['sourceName'],
+    'obs.record.pause': [],
+    'obs.record.resume': [],
+    'obs.virtualcam.start': [],
+    'obs.virtualcam.stop': [],
+    'media.restart': ['inputName'],
+    'media.stop': ['inputName'],
   };
   assert.deepEqual(Object.keys(payloadFields).sort(), Object.keys(DEVICE_AUTOMATION_ACTIONS).sort());
 
@@ -64,7 +75,7 @@ test('every pickable device action has its payload fields and defaults', () => {
     }
   }
   assert.ok(segment.includes("c.action==='obs.scene.get'?field('Save current scene as','saveAs'"));
-  assert.ok(client.includes("['muted','visible'].includes(target.dataset.devicePayload)"));
+  assert.ok(client.includes("['muted','visible','enabled'].includes(target.dataset.devicePayload)"));
 });
 
 test('edited browser controller remains syntactically valid', () => {
