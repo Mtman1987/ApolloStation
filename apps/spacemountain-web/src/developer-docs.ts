@@ -96,6 +96,16 @@ Content-Type: application/json
 # MCP
 spmt.apps.register { ...manifest }</code></pre>
       <p>All four paths call the same <code>apps.register</code> operation, which submits the manifest for manual review instead of publishing it directly. <code>apps.submissions</code> lists the queue, <code>apps.review</code> publishes or rejects a submission, and <code>apps.suspend</code> immediately removes a published app from the catalog listing and blocks new installs. Installation adds a published app to an authorized tenant. SpaceMountain then discovers the installed app for its header dropdown and scrollable sidebar without a source edit or redeployment.</p>
+      <h3>Signed developer webhooks</h3>
+      <p>Create, list, and disable webhooks through <code>createWebhook()</code>, <code>listWebhooks()</code>, and <code>disableWebhook()</code> on the SDK, the <code>webhooks</code> CLI group, <code>/v1/webhooks</code>, or the <code>spmt.webhooks.*</code> MCP tools, under <code>webhooks:read</code> and <code>webhooks:write</code>. Creation returns the signing value once; store it server-side. Deliveries are at-least-once and signed over the exact raw body, so verify before parsing and deduplicate on the verified event id:</p>
+      <pre><code>import { verifySpmtWebhook } from "@spmt/sdk/webhooks";
+
+const verified = verifySpmtWebhook({
+  signingSecret: process.env.MY_WEBHOOK_SIGNING_VALUE,
+  headers: request.headers,
+  rawBody,
+});
+// verified.event: { id, type, tenantId, payload }</code></pre>
     </section>
 
     <section id="workspace">

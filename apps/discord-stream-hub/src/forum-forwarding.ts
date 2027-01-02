@@ -87,6 +87,7 @@ export type DshForumForwardMutationV1 = {
   embeds?:Array<{title?:string;description?:string;url?:string;imageUrl?:string;thumbnailUrl?:string}>;
   sourceMessageUrl?:string; occurredAt:string; sourceIsPublic:boolean;
   authorIsBot?:boolean; originatedFromForwarder?:boolean; operation?:"create"|"edit"|"delete";
+  replyTo?:{messageId:string;authorProviderUserId?:string;authorUsername?:string;authorIsBot?:boolean};
 };
 function discordSnowflake(value:string,name:string){if(value.length<5||value.length>30||Array.from(value).some(char=>char<"0"||char>"9"))throw new Error("Invalid "+name);return value;}
 function validateForwardRule(value:DshForumForwardRuleV1){
@@ -127,6 +128,7 @@ export class DshForumForwardingStore {
   getThread(tenant:string,guild:string,channel:string){const row=this.db.prepare("SELECT thread_id,pending FROM dsh_forum_threads WHERE tenant_id=? AND source_guild_id=? AND source_channel_id=?").get(tenant,guild,channel) as {thread_id:string|null;pending:number}|undefined;return row?{thread_id:row.thread_id,pending:row.pending}:undefined;}
   setThread(tenant:string,guild:string,channel:string,thread:string|null,pending:boolean,now:string){this.db.prepare("INSERT INTO dsh_forum_threads VALUES(?,?,?,?,?,?) ON CONFLICT(tenant_id,source_guild_id,source_channel_id) DO UPDATE SET thread_id=excluded.thread_id,pending=excluded.pending,updated_at=excluded.updated_at").run(tenant,guild,channel,thread,pending?1:0,now);}
   getMessage(tenant:string,guild:string,channel:string,message:string){return this.db.prepare("SELECT thread_id,forwarded_message_id,deleted FROM dsh_forum_messages WHERE tenant_id=? AND source_guild_id=? AND source_channel_id=? AND source_message_id=?").get(tenant,guild,channel,message) as {thread_id:string;forwarded_message_id:string;deleted:number}|undefined;}
+  listMessages(tenant:string,guild:string,channel:string){return this.db.prepare("SELECT source_message_id,thread_id,forwarded_message_id,deleted FROM dsh_forum_messages WHERE tenant_id=? AND source_guild_id=? AND source_channel_id=? ORDER BY source_message_id").all(tenant,guild,channel) as Array<{source_message_id:string;thread_id:string;forwarded_message_id:string;deleted:number}>;}
   setMessage(v:{tenant:string;guild:string;channel:string;message:string;thread:string;forwarded:string;deleted:boolean;now:string}){this.db.prepare("INSERT INTO dsh_forum_messages VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(tenant_id,source_guild_id,source_channel_id,source_message_id) DO UPDATE SET thread_id=excluded.thread_id,forwarded_message_id=excluded.forwarded_message_id,deleted=excluded.deleted,updated_at=excluded.updated_at").run(v.tenant,v.guild,v.channel,v.message,v.thread,v.forwarded,v.deleted?1:0,v.now);}
 }
 
@@ -195,9 +197,13 @@ export class DshForumForwardingService {
   async apply(event:DshForumForwardMutationV1){
     discordSnowflake(event.guildId,"guild");discordSnowflake(event.channelId,"channel");discordSnowflake(event.messageId,"message");
     if(event.authorIsBot||event.originatedFromForwarder)return{status:"skipped" as const,reason:"forward-loop"};
-    if(!event.sourceIsPublic)return{status:"skipped" as const,reason:"restricted-source"};
     if([10,11,12,15,16].includes(event.channelType))return{status:"skipped" as const,reason:"thread-or-forum-source"};
     const rule=this.store.getRule(event.tenantId,event.guildId);if(!rule)return{status:"unconfigured" as const};
+    // A source that stops being public must not leave earlier public copies
+    // behind (donor removeRestrictedMirror behavior). Cleanup runs even when
+    // forwarding is paused or the channel left the whitelist, and a cleanup
+    // failure throws so the worker retries instead of advancing past a leak.
+    if(!event.sourceIsPublic)return this.removeRestrictedCopies(rule,event);
     if(rule.paused)return{status:"skipped" as const,reason:"paused"};
     if(rule.restrictToWhitelist&&!rule.sourceChannelWhitelist.includes(event.channelId))return{status:"skipped" as const,reason:"not-whitelisted"};
     const prior=this.store.getMessage(event.tenantId,event.guildId,event.channelId,event.messageId),operation=event.operation??"create";
@@ -218,6 +224,33 @@ export class DshForumForwardingService {
     const thread=await this.ensureThread(rule,event),forwarded=await this.discord.createThreadMessage(event.tenantId,thread,payload);
     this.store.setMessage({tenant:event.tenantId,guild:event.guildId,channel:event.channelId,message:event.messageId,thread,forwarded,deleted:false,now:this.now()});
     return{status:"forwarded" as const,threadId:thread,forwardedMessageId:forwarded};
+  }
+  private async removeRestrictedCopies(rule:DshForumForwardRuleV1,event:DshForumForwardMutationV1){
+    const receipts=this.store.listMessages(event.tenantId,event.guildId,event.channelId);
+    const saved=rule.mode==="per-channel"?this.store.getThread(event.tenantId,event.guildId,event.channelId):undefined;
+    const threadIds=new Set<string>(receipts.filter(r=>!r.deleted).map(r=>r.thread_id));
+    if(saved?.thread_id)threadIds.add(saved.thread_id);
+    // Verify every destination thread before deleting anything, so a stale or
+    // forged mapping can never delete an unrelated channel's messages.
+    for(const threadId of threadIds){
+      const target=await this.discord.getChannel(event.tenantId,threadId);
+      const expectedParent=rule.mode==="single-thread"?undefined:rule.forumChannelId;
+      if(target.guild_id!==rule.destinationGuildId||![10,11,12].includes(Number(target.type))||(expectedParent!==undefined&&target.parent_id!==expectedParent)||(rule.mode==="single-thread"&&threadId!==rule.sharedThreadId))throw new Error("Refusing to clean up a forum thread outside the configured destination");
+    }
+    let removed=0;
+    for(const receipt of receipts){
+      if(receipt.deleted)continue;
+      await this.discord.deleteThreadMessage(event.tenantId,receipt.thread_id,receipt.forwarded_message_id);
+      this.store.setMessage({tenant:event.tenantId,guild:event.guildId,channel:event.channelId,message:receipt.source_message_id,thread:receipt.thread_id,forwarded:receipt.forwarded_message_id,deleted:true,now:this.now()});
+      removed++;
+    }
+    if(rule.mode==="per-channel"&&saved?.thread_id){
+      await this.discord.setThreadArchived(event.tenantId,saved.thread_id,true);
+      this.store.setThread(event.tenantId,event.guildId,event.channelId,null,false,this.now());
+    }
+    // cleanedReceipts includes already-deleted receipts so callers can finish
+    // native-record deletion and canonical state sync idempotently on retry.
+    return{status:"skipped" as const,reason:"restricted-source" as const,removed,cleanedReceipts:receipts.map(r=>({sourceMessageId:r.source_message_id,destinationThreadId:r.thread_id,destinationMessageId:r.forwarded_message_id}))};
   }
   private async ensureThread(rule:DshForumForwardRuleV1,event:DshForumForwardMutationV1){
     if(rule.mode==="single-thread"){
@@ -270,6 +303,7 @@ export class DshForumForwardingService {
 export function buildDshForumDiscordPayload(event:DshForumForwardMutationV1):Record<string,unknown>{
   const attachments=(event.attachments??[]).flatMap(a=>{const url=forumHttps(a.url??a.proxyUrl);return url?[{...a,url}]:[];}).slice(0,10),sourceEmbeds=(event.embeds??[]).slice(0,5);
   const fields:Array<{name:string;value:string}>=[];
+  if(event.replyTo&&/^[0-9]{5,30}$/.test(event.replyTo.messageId))fields.push({name:"Replying to",value:(event.replyTo.authorUsername?"@"+event.replyTo.authorUsername.slice(0,80)+" · ":"")+"[Original message](https://discord.com/channels/"+event.guildId+"/"+event.channelId+"/"+event.replyTo.messageId+")"});
   if(attachments.length)fields.push({name:"Attachments",value:attachments.map(a=>"[Open "+String(a.filename||"attachment").slice(0,80)+"]("+String(a.url??a.proxyUrl)+")").join("\n").slice(0,1024)});
   for(const e of sourceEmbeds)if(e.title||e.description)fields.push({name:String(e.title||"Source embed").slice(0,256),value:String(e.description||e.url||"Embedded content").slice(0,1024)});
   const imageUrls=[...new Set([...attachments.filter(a=>String(a.contentType??"").startsWith("image/")).map(a=>a.url??a.proxyUrl),...sourceEmbeds.flatMap(e=>[forumHttps(e.imageUrl),forumHttps(e.thumbnailUrl)])].filter((url):url is string=>typeof url==="string"))];
@@ -317,7 +351,7 @@ export class DshForumForwardingWorker {
                   const guild=await this.discord.getGuild(tenant,record.guildId??String(payload.guildId??""));
                   const attachments=(record.rich?.attachments??[]).map(item=>({url:item.url,filename:item.name,contentType:item.contentType}));
                   const embeds=(record.rich?.embeds??[]).map(item=>({title:item.title,description:item.description,url:item.url,imageUrl:item.imageUrl,thumbnailUrl:item.thumbnailUrl}));
-                  const guildId=record.guildId??String(payload.guildId),forwardEvent={tenantId:tenant,guildId,channelId:sourceChannel.id,channelName:String(sourceChannel.name??sourceChannel.id),channelType:Number(sourceChannel.type??0),messageId:record.messageId,authorId:record.providerUserId,authorName:record.displayName??record.username,content:record.text,attachments,embeds,sourceMessageUrl:"https://discord.com/channels/"+guildId+"/"+record.channelId+"/"+record.messageId,occurredAt:record.occurredAt,sourceIsPublic:isPublicDshForumSource(guild,sourceChannel),authorIsBot:record.isBot,operation:item.type==="spmt.chat.message.mutated.v1"?(payload.operation==="delete"?"delete":"edit"):"create"} as DshForumForwardMutationV1;
+                  const guildId=record.guildId??String(payload.guildId),forwardEvent={tenantId:tenant,guildId,channelId:sourceChannel.id,channelName:String(sourceChannel.name??sourceChannel.id),channelType:Number(sourceChannel.type??0),messageId:record.messageId,authorId:record.providerUserId,authorName:record.displayName??record.username,content:record.text,attachments,embeds,sourceMessageUrl:"https://discord.com/channels/"+guildId+"/"+record.channelId+"/"+record.messageId,occurredAt:record.occurredAt,sourceIsPublic:isPublicDshForumSource(guild,sourceChannel),authorIsBot:record.isBot,...(record.replyTo?{replyTo:record.replyTo}:{}),operation:item.type==="spmt.chat.message.mutated.v1"?(payload.operation==="delete"?"delete":"edit"):"create"} as DshForumForwardMutationV1;
                   const remoteState=await this.client.getCommlinkForumForwardState(tenant,guildId,sourceChannel.id,record.messageId);
                   if(remoteState.thread)this.store.setThread(tenant,guildId,sourceChannel.id,remoteState.thread.destinationThreadId,remoteState.thread.pending,remoteState.thread.updatedAt);
                   if(remoteState.receipt)this.store.setMessage({tenant,guild:guildId,channel:sourceChannel.id,message:record.messageId,thread:remoteState.receipt.destinationThreadId,forwarded:remoteState.receipt.destinationMessageId,deleted:remoteState.receipt.deleted,now:remoteState.receipt.updatedAt});
@@ -325,6 +359,10 @@ export class DshForumForwardingWorker {
                   try{result=await this.service.apply(forwardEvent);}finally{
                     const thread=this.store.getThread(tenant,guildId,sourceChannel.id),receipt=this.store.getMessage(tenant,guildId,sourceChannel.id,record.messageId);
                     if(thread||receipt)await this.client.putCommlinkForumForwardState(tenant,{...(thread?{thread:{sourceGuildId:guildId,sourceChannelId:sourceChannel.id,destinationThreadId:thread.thread_id,pending:Boolean(thread.pending),updatedAt:new Date().toISOString()}}:{}),...(receipt?{receipt:{sourceGuildId:guildId,sourceChannelId:sourceChannel.id,sourceMessageId:record.messageId,destinationThreadId:receipt.thread_id,destinationMessageId:receipt.forwarded_message_id,deleted:Boolean(receipt.deleted),updatedAt:new Date().toISOString()}}:{})});
+                  }
+                  if(Array.isArray(result?.cleanedReceipts))for(const cleaned of result.cleanedReceipts){
+                    try{await this.client.mutateCommlinkForumImport(tenant,{operation:"delete",origin:{provider:"discord",channelId:sourceChannel.id,messageId:cleaned.sourceMessageId}});}catch(error){if((error as {status?:number})?.status!==404)throw error;}
+                    await this.client.putCommlinkForumForwardState(tenant,{receipt:{sourceGuildId:guildId,sourceChannelId:sourceChannel.id,sourceMessageId:cleaned.sourceMessageId,destinationThreadId:cleaned.destinationThreadId,destinationMessageId:cleaned.destinationMessageId,deleted:true,updatedAt:new Date().toISOString()}});
                   }
                   if(result?.status==="forwarded")forwarded++;
                 }

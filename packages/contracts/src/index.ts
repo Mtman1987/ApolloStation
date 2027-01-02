@@ -589,6 +589,9 @@ export interface CommlinkLiveChatRecordV1 {
   displayName?: string;
   isBot: boolean;
   roles: Array<"broadcaster" | "moderator" | "member">;
+  /** Reply parent preserved from the normalized provider message so bridges
+      can show reply context instead of flattening replies into posts. */
+  replyTo?: { messageId: string; authorProviderUserId?: string; authorUsername?: string; authorIsBot?: boolean };
 }
 
 export interface CommlinkLiveChatQueryV1 {
