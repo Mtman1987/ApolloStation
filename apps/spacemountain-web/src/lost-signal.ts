@@ -12,9 +12,9 @@
 // ecosystem.easter-egg.signal.completed.v1 — the same record the shell's
 // egg-completion reconcile confirms against — so the egg record is read
 // from, and written to, that event stream here. Packet generation keeps the
-// bootstrap's shape exactly: proxy to StreamWeaver's internal transmission
-// route with the SPMT service key when configured, and on any failure serve
-// one of the four retained fallback packets below, verbatim.
+// bootstrap's shape exactly: proxy to Apollo StreamWeaver's internal
+// transmission route with the SPMT service key when configured, and on any
+// failure serve one of the four retained fallback packets below, verbatim.
 
 export const LOST_SIGNAL_APP_ID = "spacemountain-live";
 export const LOST_SIGNAL_NAMESPACE = "easter-eggs";
@@ -64,7 +64,7 @@ export async function generateLostSignalPacket(input: {
   env?: NodeJS.ProcessEnv;
 }): Promise<{ packet: LostSignalPacketV1; source: "ai" }> {
   const env = input.env ?? process.env;
-  const base = String(env.STREAMWEAVER_INTERNAL_URL || env.STREAMWEAVER_URL || "https://streamweaver-new.fly.dev").replace(/\/$/, "");
+  const base = String(env.STREAMWEAVER_INTERNAL_URL || env.STREAMWEAVER_URL || "https://apollo-node-2.hostless.app").replace(/\/$/, "");
   const key = String(env.SPMT_SYSTEM_KEY || env.SYSTEM_API_KEY || env.SPMT_API_KEY || "").trim();
   if (!key) throw new Error("SPMT/StreamWeaver service key is not configured");
   const controller = new AbortController();

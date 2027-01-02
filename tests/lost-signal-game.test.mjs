@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
 import {
   LOST_SIGNAL_APP_STATE_PATH,
   LOST_SIGNAL_EGG_EVENT_TYPE,
@@ -12,6 +13,7 @@ import {
   lostSignalRecordFromEvents,
   parseLostSignalWinWrite,
 } from "../apps/spacemountain-web/dist/lost-signal.js";
+import { LOST_SIGNAL_INTERNAL_TRANSMISSION_PATH, LostSignalTransmissionReceiver } from "../apps/streamweaver/dist/lost-signal-transmission.js";
 
 const page = readFileSync(new URL("../apps/spacemountain-web/assets/lost-signal.html", import.meta.url), "utf8");
 const server = readFileSync(new URL("../apps/spacemountain-web/src/server.ts", import.meta.url), "utf8");
@@ -75,6 +77,17 @@ test("packet generation proxies to StreamWeaver only with a service key, and thr
   assert.equal(seen[0].url, "https://streamweaver.example/api/internal/lost-signal/transmission");
   assert.equal(seen[0].init.headers["x-spmt-key"], "test-key");
   assert.deepEqual(JSON.parse(seen[0].init.body), { wins: 3, runSeed: "seed-1" });
+  const defaultSeen = [];
+  await generateLostSignalPacket({
+    wins: 0,
+    runSeed: "seed-default",
+    env: { SYSTEM_API_KEY: "test-key" },
+    fetchImpl: async (url) => {
+      defaultSeen.push(url);
+      return { ok: true, status: 200, json: async () => ({ packet }) };
+    },
+  });
+  assert.equal(defaultSeen[0], "https://apollo-node-2.hostless.app/api/internal/lost-signal/transmission");
   await assert.rejects(
     () => generateLostSignalPacket({
       wins: 0,
@@ -173,4 +186,95 @@ test("the signal roads answer through the real host and the host stays alive", a
   } finally {
     await host.close();
   }
+});
+
+async function withLostSignalReceiver(receiver, run) {
+  const server = createServer(async (request, response) => {
+    const url = new URL(request.url ?? "/", "http://lost-signal.local");
+    if (!await receiver.handle(request, response, url)) {
+      response.writeHead(404, { "content-type": "application/json" });
+      response.end(JSON.stringify({ error: "not_found" }));
+    }
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    return await run(`http://127.0.0.1:${server.address().port}`);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+
+test("the Apollo Lost Signal receiver keeps the donor auth, request, prompt, and packet contract", async () => {
+  const seen = [];
+  const receiver = new LostSignalTransmissionReceiver({
+    env: { SPMT_SYSTEM_KEY: "receiver-key" },
+    generateText: async (input) => {
+      seen.push(input);
+      return JSON.stringify({
+        fragments: ["...priority notice...", "...recipient response required...", "...window closing...", "...contents may expire...", "...final carrier warning..."],
+        message: ["Your space pizza is cold.", "Airlock B still has no porch light."],
+      });
+    },
+  });
+  await withLostSignalReceiver(receiver, async (base) => {
+    const post = (body, headers = {}) => fetch(`${base}${LOST_SIGNAL_INTERNAL_TRANSMISSION_PATH}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...headers },
+      body: JSON.stringify(body),
+    });
+    const denied = await post({ wins: 0, runSeed: "seed" });
+    assert.equal(denied.status, 401);
+    assert.deepEqual(await denied.json(), { ok: false, error: "SPMT service authentication required", code: "UNAUTHORIZED" });
+    const invalid = await post({ wins: 100, runSeed: "seed" }, { "x-spmt-key": "receiver-key" });
+    assert.equal(invalid.status, 400);
+    assert.equal((await invalid.json()).code, "INVALID_BODY");
+    const accepted = await post({ wins: 3, runSeed: " seed-1 " }, { "x-spmt-key": "receiver-key" });
+    assert.equal(accepted.status, 200);
+    const payload = await accepted.json();
+    assert.equal(payload.ok, true);
+    assert.equal(payload.source, "ai");
+    assert.equal(payload.packet.fragments.length, 5);
+    assert.deepEqual(payload.packet.message, ["Your space pizza is cold.", "Airlock B still has no porch light."]);
+  });
+  assert.equal(seen.length, 1);
+  assert.match(seen[0].systemPrompt, /THE LOST SIGNAL/);
+  assert.match(seen[0].systemPrompt, /Do not use the spacecraft extended-warranty joke/);
+  assert.equal(seen[0].prompt, "PLAYER PREVIOUS WINS: 3\nRANDOM RUN SEED: seed-1\nGenerate one fresh transmission packet now. Avoid repeating obvious stock jokes.");
+});
+
+test("the Apollo Lost Signal receiver refuses generation failures plainly so the caller can serve fallback", async () => {
+  for (const generateText of [
+    async () => "not json",
+    async () => { throw new Error("provider down"); },
+  ]) {
+    const receiver = new LostSignalTransmissionReceiver({
+      env: { SYSTEM_API_KEY: "receiver-key" },
+      generateText,
+    });
+    await withLostSignalReceiver(receiver, async (base) => {
+      const response = await fetch(`${base}${LOST_SIGNAL_INTERNAL_TRANSMISSION_PATH}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-spmt-key": "receiver-key" },
+        body: JSON.stringify({}),
+      });
+      assert.equal(response.status, 502);
+      assert.deepEqual(await response.json(), {
+        ok: false,
+        error: "Lost Signal transmission generation unavailable",
+        code: "AI_GENERATION_FAILED",
+      });
+    });
+  }
+  const unconfigured = new LostSignalTransmissionReceiver({
+    env: {},
+    generateText: async () => { throw new Error("must not run"); },
+  });
+  await withLostSignalReceiver(unconfigured, async (base) => {
+    const response = await fetch(`${base}${LOST_SIGNAL_INTERNAL_TRANSMISSION_PATH}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-spmt-key": "anything" },
+      body: JSON.stringify({}),
+    });
+    assert.equal(response.status, 401);
+  });
 });

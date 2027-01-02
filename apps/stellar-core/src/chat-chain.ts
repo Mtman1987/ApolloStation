@@ -1,4 +1,4 @@
-import { StellarProviderError, type StellarChatCompletionV1, type StellarChatMessageV1, type StellarChatProviderV1, looksIncompleteCompletion } from "./worker.js";
+import { StellarProviderError, type StellarChatCompletionOptionsV1, type StellarChatCompletionV1, type StellarChatMessageV1, type StellarChatProviderV1, looksIncompleteCompletion } from "./worker.js";
 
 /** Default failover order. Providers without a key are skipped, so adding a key later enables it with no code change. */
 /**
@@ -21,17 +21,17 @@ export class HostedChatCompletionsProvider implements StellarChatProviderV1 {
     if (!options.model.trim()) throw new Error(`${options.name} chat model is required`);
   }
   async healthy() { return true; }
-  async complete(messages: StellarChatMessageV1[]): Promise<StellarChatCompletionV1> {
+  async complete(messages: StellarChatMessageV1[], options: StellarChatCompletionOptionsV1 = {}): Promise<StellarChatCompletionV1> {
     let response: Response;
     try {
       response = await (this.options.fetchImpl ?? fetch)(`${this.options.baseUrl.replace(/\/$/, "")}/chat/completions`, {
         method: "POST",
         headers: { accept: "application/json", authorization: `Bearer ${this.options.apiKey}`, "content-type": "application/json", ...this.options.headers },
-        body: JSON.stringify({ model: this.options.model, messages, temperature: 0.4, max_tokens: 1_200, stream: false }),
+        body: JSON.stringify({ model: this.options.model, messages, temperature: options.temperature ?? 0.4, max_tokens: options.maxTokens ?? 1_200, stream: false }),
         redirect: "error",
         // 30s per provider: a hung slot must fail over inside the DM poll
         // budget instead of eating it whole (was 120s vs a 90s poll).
-        signal: AbortSignal.timeout(this.options.timeoutMs ?? 30_000),
+        signal: options.signal ? AbortSignal.any([AbortSignal.timeout(this.options.timeoutMs ?? 30_000), options.signal]) : AbortSignal.timeout(this.options.timeoutMs ?? 30_000),
       });
     } catch (error) { throw new StellarProviderError(`${this.options.name} request failed: ${error instanceof Error ? error.message : "network error"}`, true); }
     if (!response.ok) {
@@ -67,7 +67,7 @@ export class FallbackChatProvider implements StellarChatProviderV1 {
   }
   names() { return this.providers.map(p => p.name); }
   async healthy() { return (await Promise.all(this.providers.map(p => p.provider.healthy()))).some(Boolean); }
-  async complete(messages: StellarChatMessageV1[]): Promise<StellarChatCompletionV1> {
+  async complete(messages: StellarChatMessageV1[], completionOptions: StellarChatCompletionOptionsV1 = {}): Promise<StellarChatCompletionV1> {
     const now = this.options.now?.() ?? Date.now();
     // Round-robin start (MT doctrine): rotate who answers first so no
     // single free tier drains while the others sit idle. The old fixed
@@ -80,7 +80,7 @@ export class FallbackChatProvider implements StellarChatProviderV1 {
     const failures: string[] = [];
     const attempt = async ({ name, provider }: NamedChatProvider): Promise<StellarChatCompletionV1> => {
       try {
-        const result = await provider.complete(messages);
+        const result = await provider.complete(messages, completionOptions);
         this.cooldownUntil.delete(name);
         return { ...result, provider: name };
       } catch (error) {
@@ -93,6 +93,7 @@ export class FallbackChatProvider implements StellarChatProviderV1 {
     };
     let attempted = 0;
     for (const entry of ordered) {
+      if (completionOptions.signal?.aborted) throw new StellarProviderError("Chat completion aborted", true);
       if ((this.cooldownUntil.get(entry.name) ?? 0) > now) { failures.push(`${entry.name} cooling down`); continue; }
       attempted += 1;
       try { return await attempt(entry); } catch { /* next in rotation */ }

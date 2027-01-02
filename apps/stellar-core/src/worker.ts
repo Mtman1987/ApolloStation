@@ -5,7 +5,8 @@ import { STELLAR_CHAT_CAPABILITY_ID, STELLAR_CHAT_REQUEST_KIND, STELLAR_CHAT_RES
 
 export interface StellarChatMessageV1 { role: "system" | "user" | "assistant"; content: string; }
 export interface StellarChatCompletionV1 { text: string; finishReason?: string; provider?: string; model?: string; usage?: { inputTokens?: number; outputTokens?: number } }
-export interface StellarChatProviderV1 { healthy(): Promise<boolean>; complete(messages: StellarChatMessageV1[]): Promise<StellarChatCompletionV1>; }
+export interface StellarChatCompletionOptionsV1 { maxTokens?: number; temperature?: number; signal?: AbortSignal; }
+export interface StellarChatProviderV1 { healthy(): Promise<boolean>; complete(messages: StellarChatMessageV1[], options?: StellarChatCompletionOptionsV1): Promise<StellarChatCompletionV1>; }
 
 export class StellarProviderError extends Error {
   constructor(message: string, readonly retryable: boolean) { super(message); this.name = "StellarProviderError"; }
