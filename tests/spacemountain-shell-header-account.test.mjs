@@ -46,9 +46,11 @@ test("the header dropdown holds the legacy entries in the legacy order (D7)", ()
   const settings = menu.indexOf("SpaceMountain Settings");
   const logout = menu.indexOf("Logout");
   assert.ok(open > -1 && settings > open && logout > settings, "identity head, Open SPMT Account, SpaceMountain Settings, Logout");
-  // Open SPMT Account is the existing spmt.live link, the same road the dock
-  // menu and the account view already use.
-  assert.match(menu, /class="spmt-account-link" href="https:\/\/spmt\.live\/"/);
+  // Slice 21 brought the account road home: Open SPMT Account rides the
+  // shell's internal account view, never the retired off-system spmt.live
+  // deployment. The donor header's external link is superseded here.
+  assert.match(menu, /role="menuitem" data-account-open>Open SPMT Account<\/button>/);
+  assert.doesNotMatch(base, /href="https:\/\/spmt\.live\/"/);
   // SpaceMountain Settings rides the existing data-nav road.
   assert.match(menu, /data-nav="settings">SpaceMountain Settings/);
   // Logout is the one sign-out in the shell, styled as the legacy's red item
@@ -58,7 +60,7 @@ test("the header dropdown holds the legacy entries in the legacy order (D7)", ()
 });
 
 test("signed out, the header shows the shell's existing sign-in entry in the same place", () => {
-  assert.match(headerAccount, /class="spmt-header-signin" href="https:\/\/spmt\.live\/">Sign In with SPMT<\/a>/);
+  assert.match(headerAccount, /class="spmt-header-signin" href="\/">Sign In with SPMT<\/a>/);
   // The header renders the account block inside the cosmic header, after the
   // header actions, and the dropdown as a sibling in the header stack where
   // the cosmic header's overflow cannot clip it.
@@ -96,8 +98,8 @@ test("home carries the Account Overview card beside the hero (D12)", () => {
   // View Profile rides the existing account-view road.
   assert.match(home, /data-account-open>View Profile<\/button>/);
   // Signed out, the card shows the legacy guest line and the sign-in road.
-  assert.match(home, /Sign in with spmt\.live/);
-  assert.match(home, /spmt-account-overview-action" href="https:\/\/spmt\.live\/">Sign In with SPMT<\/a>/);
+  assert.match(home, /Sign in with SPMT/);
+  assert.match(home, /spmt-account-overview-action" href="\/">Sign In with SPMT<\/a>/);
   // The layout: a 280px rail beside the hero on wide screens; on phone the
   // rail takes the first row so the card is never clipped by the fixed
   // home box.

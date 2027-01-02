@@ -38,8 +38,11 @@ test("the dock keeps its account block; its menu keeps Profile and SPMT Account 
   const menu = dock.slice(dock.indexOf("spmt-dock-profile-menu"));
   // Label block first, then Profile and SPMT Account inside the menu.
   assert.match(menu, /spmt-dock-profile-menu-head/);
-  assert.match(menu, /data-account-open/);
-  assert.match(menu, /spmt-account-link/);
+  assert.match(menu, /data-account-open>Profile<\/button>/);
+  // Slice 21: SPMT Account is the shell's internal account view, not an
+  // off-system spmt.live link.
+  assert.match(menu, /data-account-open>SPMT Account<\/button>/);
+  assert.doesNotMatch(menu, /href="https:\/\/spmt\.live\/"/);
   // Sign out moved to the header dropdown, the only place the legacy design
   // carries it (D7); the dock menu no longer carries it. Named disposition
   // in SLICE-19-HEADER-ACCOUNT.md.
