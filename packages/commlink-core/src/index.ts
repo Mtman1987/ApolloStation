@@ -154,6 +154,7 @@ function toLiveChatRecord(message: NormalizedChatMessageV1): CommlinkLiveChatRec
     ...(message.actor.displayName ? { displayName: message.actor.displayName } : {}),
     isBot: message.actor.isBot,
     roles: [...message.actor.roles],
+    ...(message.replyTo ? { replyTo: { ...message.replyTo } } : {}),
   };
 }
 function acceptsProvider(provider: ChatProviderV1) { return provider === "twitch" || provider === "discord" || provider === "kick" || provider === "youtube"; }
