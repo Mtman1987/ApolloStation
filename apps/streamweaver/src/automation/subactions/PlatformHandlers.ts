@@ -51,15 +51,21 @@ export class DiscordHandlers {
         return { success: false, error: 'Discord channelId is required for send message.' };
       }
 
-      if (embed && this.discordService?.sendEmbed) {
-        await this.discordService.sendEmbed(channelId, {
-          description: message,
-          color: subAction.embedColor || 0x5865F2
-        });
-      } else if (this.discordService?.sendMessage) {
+      // Embed set carries the donor embed shape (message as
+      // description, embedColor or the donor default) through the
+      // tenant grant host road, so Send as Embed really sends an
+      // embed instead of silently falling back to plain text. Embed
+      // unset sends plain content exactly as before, and an unbound
+      // host road fails plainly in both cases.
+      const embedPayload = embed
+        ? { description: message, color: subAction.embedColor || 0x5865F2 }
+        : undefined;
+      if (embedPayload && this.discordService?.sendEmbed) {
+        await this.discordService.sendEmbed(channelId, embedPayload);
+      } else if (!embedPayload && this.discordService?.sendMessage) {
         await this.discordService.sendMessage(channelId, message);
       } else {
-        await sendDiscordMessage(channelId, message, context.tenantId);
+        await sendDiscordMessage(channelId, message, context.tenantId, embedPayload);
       }
       
       return { success: true };
