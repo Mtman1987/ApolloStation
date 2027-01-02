@@ -460,14 +460,14 @@ async function registerDeveloperApp(event: SubmitEvent) {
   try {
     const manifest = manifestFromForm();
     if (!acknowledgement.checked) throw new Error("Review and acknowledge the exact registration payload first.");
-    if (registeredAppIds.has(manifest.appId) && !window.confirm(`${manifest.appId} already exists. Register this manifest as its updated catalog record?`)) return;
+    if (registeredAppIds.has(manifest.appId) && !window.confirm(`${manifest.appId} already exists. Submit this manifest as a pending update for review? The live version stays published until a reviewer publishes the update.`)) return;
     registerDeveloperButton.disabled = true;
-    setStatus(`Registering ${manifest.name} through the public SPMT SDK…`, "working");
+    setStatus(`Submitting ${manifest.name} for review through the public SPMT SDK…`, "working");
     await spmt.registerApp(manifest);
     developerDialog.close();
     window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
     await loadShell();
-    setStatus(`${manifest.name} is registered. Install it from Shipyard when you are ready to grant tenant scopes.`, "ready");
+    setStatus(`${manifest.name} is submitted and pending review. It appears in Shipyard only after a reviewer publishes it.`, "ready");
   } catch (error) { setStatus(message(error), "error"); }
   finally { registerDeveloperButton.disabled = false; }
 }

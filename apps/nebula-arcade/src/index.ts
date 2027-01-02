@@ -13,6 +13,7 @@ export * from "./nebula-tag-overlay-http.js";
 export * from "./nebula-tag-migration.js";
 export * from "./nebula-tag-experience.js";
 export * from "./game-hub.js";
+export * from "./rocket-arena.js";
 export * from "./game-runtime.js";
 export * from "./game-runtime-store.js";
 export * from "./game-actions.js";

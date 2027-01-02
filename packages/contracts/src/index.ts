@@ -836,6 +836,56 @@ export function createAppCatalogRegistrationV1(
   });
 }
 
+export type AppSubmissionStateV1 = "pending-review" | "published" | "rejected";
+
+export interface AppSubmissionFindingV1 {
+  code: "wildcard-scope" | "write-scope" | "local-launch-url" | "missing-icon";
+  severity: "info" | "review";
+  message: string;
+}
+
+/**
+ * One reviewed-marketplace submission. The manifest is the exact catalog
+ * record under review; manifestDigest pins its canonical bytes so a later
+ * edit cannot silently change what was reviewed. The digest is tamper
+ * evidence, not a publisher signature.
+ */
+export interface AppSubmissionV1 {
+  schemaVersion: 1;
+  submissionId: string;
+  appId: string;
+  publisherUserId: string;
+  manifest: AppCatalogRegistrationV1;
+  manifestDigest: string;
+  state: AppSubmissionStateV1;
+  findings: AppSubmissionFindingV1[];
+  submittedAt: string;
+  updatedAt: string;
+  reviewedByUserId?: string;
+  reviewedAt?: string;
+  reviewNote?: string;
+}
+
+/**
+ * Automated validation findings for a submission. Every submission still
+ * needs manual review before publishing; findings only tell the reviewer
+ * where to look first. The write-scope pattern is advisory until the crew
+ * names the definitive high-risk scope list.
+ */
+export function appSubmissionFindingsV1(manifest: AppCatalogRegistrationV1): AppSubmissionFindingV1[] {
+  const findings: AppSubmissionFindingV1[] = [];
+  const wildcard = manifest.allowedScopes.filter((scope) => scope.includes("*"));
+  if (wildcard.length) findings.push({ code: "wildcard-scope", severity: "review", message: `Wildcard scopes need explicit review: ${wildcard.join(", ")}` });
+  const write = manifest.allowedScopes.filter((scope) => /(?:^|:)(?:write|invoke|command|pair|register|admin|any)(?::|$)/.test(scope));
+  if (write.length) findings.push({ code: "write-scope", severity: "review", message: `Write-like scopes need explicit review: ${write.join(", ")}` });
+  const launch = new URL(manifest.launchUrl);
+  if (launch.hostname === "localhost" || launch.hostname === "127.0.0.1" || launch.hostname === "::1" || launch.hostname === "[::1]") {
+    findings.push({ code: "local-launch-url", severity: "review", message: "Launch URL points at a local host and cannot serve marketplace tenants" });
+  }
+  if (!manifest.iconUrl) findings.push({ code: "missing-icon", severity: "info", message: "No icon URL declared" });
+  return findings;
+}
+
 function appCatalogText(value: unknown, name: string, max: number): string {
   if (typeof value !== "string" || !value.trim() || value.trim() !== value || value.length > max) throw new Error(`${name} is required and must be at most ${max} characters`);
   return value;

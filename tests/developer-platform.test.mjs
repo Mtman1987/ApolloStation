@@ -70,7 +70,7 @@ test("API and modern stateless MCP converge on one workspace authority", async (
   } finally { cleanup(env); }
 });
 
-test("SDK, HTTP API, CLI and MCP register applications through one catalog authority", async () => {
+test("SDK, HTTP API, CLI and MCP submit applications through one reviewed catalog authority", async () => {
   const env = setup();
   try {
     const publisherToken = env.auth.issueHumanSession({ userId: "viewer-1", scopes: ["apps:read", "apps:register"], tenantIds: ["tenant-a"] }).accessToken;
@@ -94,6 +94,11 @@ test("SDK, HTTP API, CLI and MCP register applications through one catalog autho
     const mcpResult = mcp.handle({ jsonrpc: "2.0", id: 31, method: "tools/call", params: { name: "spmt.apps.register", arguments: manifest("mcp-app") } }, { accessToken: publisherToken, protocolVersion: SPMT_MCP_PROTOCOL_VERSION });
     assert.equal(mcpResult.result.structuredContent.appId, "mcp-app");
 
+    assert.deepEqual((await publisher.listApps()).map((app) => app.appId), ["reference-app"], "submissions stay unpublished until review");
+    const submissions = await publisher.listAppSubmissions();
+    assert.equal(submissions.length, 5);
+    assert.ok(submissions.every((item) => item.state === "pending-review" && item.manifestDigest.startsWith("sha256:")));
+    for (const submission of submissions) await publisher.reviewAppSubmission(submission.submissionId, "publish");
     assert.deepEqual((await publisher.listApps()).map((app) => app.appId).sort(), ["api-app", "cli-app", "mcp-app", "reference-app", "sdk-app", "space-owned-app"]);
     assert.equal(env.store.listAudit().filter((item) => item.action === "apps.register" && item.actorId === "viewer-1").length, 5);
   } finally { cleanup(env); }
