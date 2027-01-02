@@ -182,9 +182,11 @@ test("SpaceMountain carries account identity in the header (D7) and the dock pod
   assert.match(base, /@\$\{escapeHtml\(username\)\}/);
   assert.match(base, /this\.snapshot\.xp\?\.balance/);
   assert.match(base, /class="spmt-dock-profile"/);
-  assert.match(base, /data-account-open/);
-  assert.match(base, /href="https:\/\/spmt\.live\//);
-  assert.match(base, /spmt-account-link/);
+  assert.match(base, /data-account-open>Open SPMT Account<\/button>/);
+  assert.match(base, /data-account-open>SPMT Account<\/button>/);
+  // Slice 21 geography ruling: no shell account/sign-in road points at the
+  // retired off-system spmt.live deployment.
+  assert.doesNotMatch(base, /href="https:\/\/spmt\.live\/"/);
   assert.match(base, /\.spmt-dock-profile-menu\{position:fixed/);
   assert.match(base, /spmt-header-account-button/);
   assert.match(base, /astronaut-avatar\.jpg/);
