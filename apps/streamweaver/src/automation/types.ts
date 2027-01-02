@@ -312,7 +312,14 @@ export enum SubActionType {
   POINTS_GET = 9202,
   POINTS_SET = 9203,
   POINTS_LEADERBOARD = 9204,
-  POINTS_TRANSFER = 9205
+  POINTS_TRANSFER = 9205,
+
+  // Kick (donor handlers existed with no id, registry entry, or route;
+  // 6501-6503 is the free platform sub-block between YouTube 6001-6011
+  // and Voice 7001, since the donor assigned no Kick ids)
+  KICK_SEND_MESSAGE = 6501,
+  KICK_TIMEOUT_USER = 6502,
+  KICK_BAN_USER = 6503
 }
 
 export interface ActionQueue {
