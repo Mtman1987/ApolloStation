@@ -496,9 +496,6 @@ export class SubActionExecutor {
       case SubActionType.SEND_MESSAGE:
         return await this.executeSendMessage(subAction, context);
       
-      case SubActionType.PLAY_SOUND:
-        return await this.executePlaySound(subAction, context);
-      
       case SubActionType.WAIT:
         return await this.executeWait(subAction, context);
       
@@ -626,22 +623,6 @@ export class SubActionExecutor {
     const stored = await listUserVariables(username, tenantId);
     const generation = Number(stored.aiMemoryGeneration);
     return Number.isSafeInteger(generation) && generation >= 0 ? generation : 0;
-  }
-
-  private async executePlaySound(subAction: SubAction, context: ExecutionContext): Promise<boolean> {
-    const soundFile = this.replaceVariables(subAction.soundFile || '', context);
-    const volume = subAction.volume ?? 1.0;
-    const finishBeforeContinuing = subAction.finishBeforeContinuing ?? false;
-    
-    // Play sound file
-    console.log(`Playing sound: ${soundFile} at volume ${volume}`);
-    
-    if (finishBeforeContinuing) {
-      // Wait for sound to finish
-      await new Promise(resolve => setTimeout(resolve, 1000)); // Placeholder
-    }
-    
-    return true;
   }
 
   private async executeWait(subAction: SubAction, context: ExecutionContext): Promise<boolean> {
