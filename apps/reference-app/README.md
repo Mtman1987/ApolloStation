@@ -55,6 +55,12 @@ From repository root:
     npm test
     npm run test:offline
 
+Targeted conformance evidence (imports the reference app itself against the
+public contracts, SDK, embed, and UI packages; no CLI dist needed):
+
+    npm run build --workspace @spmt/reference-app
+    node --test tests/reference-app-conformance.test.mjs
+
 Package-local build:
 
     npm run build --workspace @spmt/reference-app
