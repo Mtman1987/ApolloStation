@@ -5,7 +5,7 @@
 
 import { SubAction } from '../types.js';
 import { ExecutionContext } from '../SubActionExecutor.js';
-import { applySavedSink, getAllAutomationCommands, setAutomationActionState } from '../automation-host.js';
+import { applySavedSink, getAllAutomationCommands, playAutomationSound, setAutomationActionState } from '../automation-host.js';
 import { readAutomationFile, writeAutomationFile } from '../automation-variables-store.js';
 
 export interface SubActionHandlerResult {
@@ -521,53 +521,65 @@ export class FileHandlers {
  */
 export class MediaHandlers {
   static async handlePlaySound(subAction: SubAction, context: ExecutionContext): Promise<SubActionHandlerResult> {
-    const soundFile = replaceVariables(subAction.soundFile || '', context);
-    const volume = (subAction.volume || 100) / 100;
+    const soundFile = replaceVariables(subAction.soundFile || '', context).trim();
+    const rawVolume = Number(subAction.volume ?? 100);
+    const volume = (Number.isFinite(rawVolume) ? Math.min(100, Math.max(0, rawVolume)) : 100) / 100;
     const finishBeforeContinuing = subAction.finishBeforeContinuing || false;
-    
+
+    // The overlay player can only fetch a public HTTPS URL. A local
+    // path or non-HTTPS address can never play there, so it fails
+    // plainly instead of queueing a sound nobody hears.
+    let soundUrl: URL;
+    try {
+      soundUrl = new URL(soundFile);
+    } catch {
+      return { success: false, error: `Play sound needs an HTTPS sound URL; "${soundFile}" is a local path or not a URL, so nothing was played.` };
+    }
+    if (soundUrl.protocol !== 'https:' || soundUrl.username || soundUrl.password) {
+      return { success: false, error: `Play sound needs an HTTPS sound URL without credentials; "${soundFile}" cannot play on the overlay, so nothing was played.` };
+    }
+
     try {
       if (typeof Audio === 'undefined') {
-        // Server runtime: playback needs a connected overlay/companion
-        // broadcast road. Nothing in Apollo assigns globalThis.broadcast,
-        // so without one the sound never plays and must not fake success.
-        const broadcast = (globalThis as any).broadcast;
-        if (typeof broadcast !== 'function') {
-          return {
-            success: false,
-            error: 'Play sound is not connected in Apollo yet, so nothing was played.',
-          };
-        }
-        broadcast({
-          type: 'play-sound',
-          payload: { soundFile, volume, finishBeforeContinuing },
-        });
-        console.log(`[Media] Requested sound playback: ${soundFile} at ${volume}`);
-        return { success: true, variables: { soundFile } };
+        // Server runtime: queue streamweaver.media.playback.v1
+        // (kind sound-player) through the automation host road bound
+        // to the tenant overlay outbox. Queued is all Apollo can
+        // prove; whether the overlay finished playing is not
+        // reported back, so wait-for-finish is named, never faked.
+        await playAutomationSound({ soundUrl: soundUrl.href, volume }, context.tenantId);
+        return {
+          success: true,
+          variables: {
+            soundFile: soundUrl.href,
+            soundQueued: true,
+            soundFinishWaited: false,
+            ...(finishBeforeContinuing
+              ? { soundWaitNote: 'Apollo queued the sound on the overlay but cannot prove playback finished, so the automation did not wait.' }
+              : {}),
+          },
+        };
       }
 
       // In browser, we can use the Audio API
-      const audio = new Audio(soundFile);
+      const audio = new Audio(soundUrl.href);
       audio.volume = volume;
-
       try {
         await applySavedSink(audio);
       } catch (e) {
         console.warn('applySavedSink failed', e);
       }
-
       if (finishBeforeContinuing) {
         await new Promise((resolve, reject) => {
           audio.onended = resolve;
           audio.onerror = reject;
           audio.play();
         });
-      } else {
-        audio.play();
+        return { success: true, variables: { soundFile: soundUrl.href, soundQueued: false, soundFinishWaited: true } };
       }
-      
-      return { success: true };
+      audio.play();
+      return { success: true, variables: { soundFile: soundUrl.href, soundQueued: false, soundFinishWaited: false } };
     } catch (error) {
-      return { success: false, error: `Failed to play sound: ${error}` };
+      return { success: false, error: error instanceof Error ? error.message : `Failed to play sound: ${error}` };
     }
   }
 }

@@ -178,6 +178,14 @@ export interface AutomationAiMemoryResult {
   jobId: string;
 }
 
+export interface AutomationPlaySoundRequest {
+  /** HTTPS sound URL the overlay player can fetch; local paths never reach here. */
+  soundUrl: string;
+  /** Playback volume, 0 to 1. */
+  volume: number;
+  tenantId: string;
+}
+
 export interface AutomationHostServices {
   economy?: StreamWeaverEconomyStoreV1;
   pokemon?: StreamWeaverPokemonStore;
@@ -397,6 +405,14 @@ export interface AutomationHostServices {
    * overlay-only welcome messages (the presentation settings the
    * welcome observer reads) and returns the new mode. */
   welcomeWagonToggle?: (tenantId: string) => "chat" | "overlay";
+  /** Queues a Play Sound (registry id 1) overlay event
+   * (streamweaver.media.playback.v1, kind sound-player) for the
+   * tenant. Resolves once queued; Apollo cannot prove the overlay
+   * finished playing, so no completion is claimed. */
+  playSound?: (
+    tenantId: string,
+    request: AutomationPlaySoundRequest,
+  ) => Promise<void>;
 }
 
 let services: AutomationHostServices = {};
@@ -1277,6 +1293,21 @@ export function toggleWelcomeWagonMode(
     );
   }
   return services.welcomeWagonToggle(requireTenant(tenantId));
+}
+
+/** Queues one Play Sound overlay event through the bound host road.
+ * Unbound fails plainly: nothing was queued and nothing played. */
+export async function playAutomationSound(
+  request: Omit<AutomationPlaySoundRequest, "tenantId">,
+  tenantId?: string,
+): Promise<void> {
+  if (!services.playSound) {
+    throw new Error(
+      "Play sound is not connected in Apollo yet, so nothing was played.",
+    );
+  }
+  const tenant = requireTenant(tenantId);
+  await services.playSound(tenant, { ...request, tenantId: tenant });
 }
 
 export type { Action };

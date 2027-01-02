@@ -22,6 +22,7 @@ import {
   type AutomationTwitchUserInfoRequest,
   type AutomationAiMemoryRequest,
   type AutomationAiMemoryResult,
+  type AutomationPlaySoundRequest,
   type AutomationYouTubeStreamInfo,
 } from "./automation-host.js";
 import { bindAutomationVariablesStore } from "./automation-variables-store.js";
@@ -98,6 +99,7 @@ export interface StreamWeaverAutomationConsumerOptions {
   youtubeSetBroadcastDescription?: (tenantId: string, description: string) => Promise<void>;
   youtubeStreamInfo?: (tenantId: string) => Promise<AutomationYouTubeStreamInfo>;
   welcomeWagonToggle?: (tenantId: string) => "chat" | "overlay";
+  playSound?: (tenantId: string, request: AutomationPlaySoundRequest) => Promise<void>;
   botName?: (tenantId: string) => string | undefined;
   broadcastUser?: (tenantId: string) => string | undefined;
   log?: (message: string) => void;
@@ -197,6 +199,7 @@ export class StreamWeaverAutomationConsumer {
       ...(options.youtubeSetBroadcastDescription ? { youtubeSetBroadcastDescription: options.youtubeSetBroadcastDescription } : {}),
       ...(options.youtubeStreamInfo ? { youtubeStreamInfo: options.youtubeStreamInfo } : {}),
       ...(options.welcomeWagonToggle ? { welcomeWagonToggle: options.welcomeWagonToggle } : {}),
+      ...(options.playSound ? { playSound: options.playSound } : {}),
       ...(options.botName ? { botName: options.botName } : {}),
       ...(options.broadcastUser
         ? { broadcastUser: options.broadcastUser }

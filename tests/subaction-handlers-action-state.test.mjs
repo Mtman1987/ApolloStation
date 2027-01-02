@@ -68,30 +68,28 @@ test("set action state fails plainly unbound, then really flips via the host roa
 
 test("play sound and run action fail plainly when nothing can happen", async () => {
   const ctx = { tenantId: "tenant-a", userName: "chatter" };
-  delete globalThis.broadcast;
   const silent = await SubActionHandlers.Media.handlePlaySound(
-    { soundFile: "ding.mp3", volume: 50 },
+    { soundFile: "https://assets.test/ding.mp3", volume: 50 },
     ctx,
   );
   assert.equal(silent.success, false);
   assert.match(silent.error, /Play sound is not connected/);
 
   const sent = [];
-  globalThis.broadcast = (message) => sent.push(message);
+  bindAutomationHostServices({
+    playSound: async (tenantId, request) => sent.push([tenantId, request]),
+  });
   try {
     const played = await SubActionHandlers.Media.handlePlaySound(
-      { soundFile: "ding.mp3", volume: 50 },
+      { soundFile: "https://assets.test/ding.mp3", volume: 50 },
       ctx,
     );
     assert.equal(played.success, true);
     assert.deepEqual(sent, [
-      {
-        type: "play-sound",
-        payload: { soundFile: "ding.mp3", volume: 0.5, finishBeforeContinuing: false },
-      },
+      ["tenant-a", { soundUrl: "https://assets.test/ding.mp3", volume: 0.5, tenantId: "tenant-a" }],
     ]);
   } finally {
-    delete globalThis.broadcast;
+    bindAutomationHostServices({ playSound: undefined });
   }
 
   const noId = await SubActionHandlers.Actions.handleRunAction({}, ctx);
