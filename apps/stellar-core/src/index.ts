@@ -54,6 +54,8 @@ export function stellarCoreCatalogRegistration(launchUrl: string): AppCatalogReg
 }
 
 export {StellarResearchService,BraveStellarSearchProvider} from "./research.js";
+export { buildChatChainFromEnv, FallbackChatProvider, HostedChatCompletionsProvider } from "./chat-chain.js";
+export type { StellarChatCompletionOptionsV1, StellarChatMessageV1, StellarChatProviderV1 } from "./worker.js";
 
 export * from "./speech-provider.js";
 export * from "./speech-worker.js";

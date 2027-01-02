@@ -169,3 +169,47 @@ test('unknown paths fall through to the caller',async()=>{
  assert.equal(r.status,404);
  assert.equal(r.body,'not-media');
 });
+
+// Canonical-only media surface (parity ledger REPLACE row: legacy duplicate
+// media routes). The seven routes below are the whole media-proxy surface:
+// each is matched (an unauthenticated caller gets the route's own 401, never
+// a fall-through) and no duplicate-shaped alias is matched beside them.
+// This pins Apollo's surface only; it is not zero-use evidence for any
+// legacy route on the donor or live deployment.
+test('canonical media routes are the only media-proxy surface',async()=>{
+ const canonical=[
+  ['GET','/api/watch/proxy'],
+  ['POST','/api/hearmeout/youtube-proxy'],
+  ['POST','/api/hearmeout/youtube-stream/register'],
+  ['GET','/api/hearmeout/youtube-audio/proxy'],
+  ['GET','/api/hearmeout/youtube-video/proxy'],
+  ['GET','/api/watch/xtream/status'],
+  ['GET','/api/watch/xtream/direct-test/7'],
+ ];
+ for(const [method,path] of canonical){
+  const r=await run({authed:false,fetchImpl:()=>ok('x')},path,{method});
+  assert.equal(r.status,401,`${method} ${path} must be a matched canonical route`);
+  assert.equal(r.calls.length,0,path);
+ }
+ const duplicateShaped=[
+  ['GET','/api/media/proxy'],
+  ['GET','/api/hearmeout/watch/proxy'],
+  ['GET','/api/watch/proxy/'],
+  ['POST','/api/watch/youtube-proxy'],
+  ['POST','/api/hearmeout/youtube/proxy'],
+  ['GET','/api/hearmeout/youtube-audio'],
+  ['GET','/api/hearmeout/youtube-video'],
+  ['GET','/api/watch/xtream-status'],
+  ['GET','/api/hearmeout/xtream/status'],
+  ['GET','/api/watch/xtream/status/'],
+  ['GET','/api/watch/xtream/direct-test'],
+  ['POST','/api/watch/proxy'],
+  ['GET','/api/hearmeout/youtube-proxy'],
+ ];
+ for(const [method,path] of duplicateShaped){
+  const r=await run({authed:false,fetchImpl:()=>ok('x')},path,{method});
+  assert.equal(r.status,404,`${method} ${path} must not be a duplicate media route`);
+  assert.equal(r.body,'not-media',path);
+  assert.equal(r.calls.length,0,path);
+ }
+});

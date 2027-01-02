@@ -1,7 +1,7 @@
 export const OVERLAY_SOURCE_KINDS = ["widget","web","image","video","frame","text","camera","screen","xbox","alert","links","ticker","weather","nebula"] as const;
 export type OverlaySourceKindV1 = (typeof OVERLAY_SOURCE_KINDS)[number];
 export interface OverlaySceneSourceV1 { schemaVersion:1; id:string; name:string; kind:OverlaySourceKindV1; x:number; y:number; width:number; height:number; zIndex:number; visible:boolean; locked:boolean; opacity:number; interactive:boolean; parallax:number; config:Record<string,unknown>; }
-export interface OverlaySceneV1 { schemaVersion:1; id:string; name:string; canvasWidth:number; canvasHeight:number; sources:OverlaySceneSourceV1[]; createdAt:string; updatedAt:string; }
+export interface OverlaySceneV1 { schemaVersion:1; id:string; name:string; canvasWidth:number; canvasHeight:number; sources:OverlaySceneSourceV1[]; createdAt:string; updatedAt:string; legacyImport?:OverlaySceneLegacyImportV1; }
 export const OVERLAY_BROADCAST_SLOTS = Object.freeze({
   main: Object.freeze({label:"Main stage",x:2.5,y:4.5,width:69.5,height:67}),
   alerts: Object.freeze({label:"Alerts",x:75.5,y:4.5,width:22,height:7.5}),
@@ -56,7 +56,7 @@ export function loungeOverlayRendererUrl(origin:string,tenantId="spacemountainli
 export function createLoungeOverlayScene(origin:string,tenantId="spacemountainlive",name="SpaceMountainLive Lounge",now=new Date().toISOString()):OverlaySceneV1{return createBroadcastOverlayScene(name,now,{origin,tenantId});}
 export function fitOverlaySourceToBroadcastSlot(source:OverlaySceneSourceV1,slot:OverlayBroadcastSlotV1):OverlaySceneSourceV1{const target=OVERLAY_BROADCAST_SLOTS[slot];return{...source,x:target.x,y:target.y,width:target.width,height:target.height,config:{...source.config,layoutSlot:slot}};}
 export function normalizeOverlayScenes(value:unknown):OverlaySceneV1[]{if(value==null)return[];if(!Array.isArray(value)||value.length>MAX_SCENES)throw new Error("Overlay scenes are invalid");const seen=new Set<string>();return value.map((scene)=>{const result=normalizeOverlayScene(scene);if(seen.has(result.id))throw new Error("Overlay scene IDs must be unique");seen.add(result.id);return result;});}
-export function normalizeOverlayScene(value:unknown):OverlaySceneV1{const item=object(value,"Overlay scene");if(item.schemaVersion!==1)throw new Error("Overlay scene schemaVersion must be 1");const raw=Array.isArray(item.sources)?item.sources:[];if(raw.length>MAX_SOURCES)throw new Error("Overlay scene has too many sources");const ids=new Set<string>();const sources=raw.map(normalizeSource).sort((a,b)=>a.zIndex-b.zIndex).map((source,zIndex)=>({...source,zIndex}));for(const source of sources){if(ids.has(source.id))throw new Error("Overlay source IDs must be unique");ids.add(source.id);}return{schemaVersion:1,id:id(item.id,"sceneId"),name:text(item.name,"scene name",100),canvasWidth:int(item.canvasWidth,320,7680,"canvasWidth"),canvasHeight:int(item.canvasHeight,180,4320,"canvasHeight"),sources,createdAt:iso(item.createdAt),updatedAt:iso(item.updatedAt)};}
+export function normalizeOverlayScene(value:unknown):OverlaySceneV1{const item=object(value,"Overlay scene");if(item.schemaVersion!==1)throw new Error("Overlay scene schemaVersion must be 1");const raw=Array.isArray(item.sources)?item.sources:[];if(raw.length>MAX_SOURCES)throw new Error("Overlay scene has too many sources");const ids=new Set<string>();const sources=raw.map(normalizeSource).sort((a,b)=>a.zIndex-b.zIndex).map((source,zIndex)=>({...source,zIndex}));for(const source of sources){if(ids.has(source.id))throw new Error("Overlay source IDs must be unique");ids.add(source.id);}const scene:OverlaySceneV1={schemaVersion:1,id:id(item.id,"sceneId"),name:text(item.name,"scene name",100),canvasWidth:int(item.canvasWidth,320,7680,"canvasWidth"),canvasHeight:int(item.canvasHeight,180,4320,"canvasHeight"),sources,createdAt:iso(item.createdAt),updatedAt:iso(item.updatedAt)};if(item.legacyImport!==undefined)scene.legacyImport=normalizeLegacyImport(item.legacyImport);return scene;}
 export function saveOverlayScene(scene:OverlaySceneV1,patch:Partial<Pick<OverlaySceneV1,"name"|"canvasWidth"|"canvasHeight"|"sources">>,now=new Date().toISOString()){return normalizeOverlayScene({...scene,...patch,schemaVersion:1,id:scene.id,createdAt:scene.createdAt,updatedAt:iso(now)});}
 export function sourceLabel(kind:OverlaySourceKindV1){return({widget:"App Widget",web:"Web / Overlay URL",image:"Image",video:"Looping Video",frame:"Panel Frame",text:"Text",camera:"Camera",screen:"Screen / Window",xbox:"Xbox Bridge",alert:"Alert",links:"Links",ticker:"Ticker",weather:"Weather",nebula:"Nebula Arcade"} as Record<OverlaySourceKindV1,string>)[kind];}
 function normalizeSource(value:unknown):OverlaySceneSourceV1{const item=object(value,"Overlay source"),kind=String(item.kind??"") as OverlaySourceKindV1;if(!KINDS.has(kind))throw new Error("Overlay source kind is invalid");const config=object(item.config??{},"source config"),encoded=JSON.stringify(config);if(encoded.length>32768)throw new Error("Overlay source config is too large");return{schemaVersion:1,id:id(item.id,"sourceId"),name:text(item.name,"source name",100),kind,x:num(item.x,0,100,"x"),y:num(item.y,0,100,"y"),width:num(item.width,1,100,"width"),height:num(item.height,1,100,"height"),zIndex:int(item.zIndex,0,MAX_SOURCES-1,"zIndex"),visible:bool(item.visible,"visible"),locked:bool(item.locked,"locked"),opacity:num(item.opacity,0,1,"opacity"),interactive:bool(item.interactive,"interactive"),parallax:num(item.parallax,0,100,"parallax"),config:JSON.parse(encoded) as Record<string,unknown>};}
@@ -88,4 +88,121 @@ export function mergeOverlaySceneEdits(base:OverlaySceneV1[],local:OverlaySceneV
     return [...result.values()];
   }
   return normalizeOverlayScenes(collection(base,local,remote,(before,edited,current)=>({...fields(before as unknown as Record<string,unknown>,edited as unknown as Record<string,unknown>,current as unknown as Record<string,unknown>),sources:collection(before.sources,edited.sources,current.sources,(a,b,c)=>fields(a as unknown as Record<string,unknown>,b as unknown as Record<string,unknown>,c as unknown as Record<string,unknown>) as unknown as OverlaySceneSourceV1)} as unknown as OverlaySceneV1)));
+}
+
+/**
+ * Legacy overlay workspace blob import (parity ledger REPLACE row:
+ * "Legacy overlay workspace blobs" -> versioned scene contracts, import as
+ * disabled/validated scene records, import/rollback test).
+ *
+ * Donor shape (spmt-live `overlay_workspaces.layout`, capped at 100,000
+ * serialized characters on write; SDK `WorkspaceOverlayLayoutV1`):
+ *   { enabled: boolean,
+ *     widgets: [{ id, title, kind, url, visible, locked, interactive,
+ *                 x, y, width, height, opacity, ... }],
+ *     workflows: [{ id, trigger, condition, action, destination, enabled }] }
+ * Donor geometry is mixed-unit: x/y are percentages of the scene, while
+ * width/height are pixels on the donor scene canvas (960x540 unless the
+ * blob carries its own `scene: { width, height }`). Apollo sources are
+ * percentage geometry on every axis, so width/height convert through the
+ * donor canvas. Legacy widget kinds chat/media/avatar/audio/custom/embed
+ * are URL surfaces and become Apollo `widget` sources; the tenant-overlay
+ * kinds (xbox/camera/screen/image/video/frame/text/alert) map to the
+ * same-named Apollo kinds.
+ *
+ * Disabled means both halves: the imported scene is never selected as an
+ * active public or personal output by the import patch, and every source
+ * imports with visible:false. The donor visibility of each widget is kept
+ * in config.legacyVisible and the donor enabled flag and workflows are
+ * kept in scene.legacyImport, so nothing is silently dropped and the
+ * owner re-enables deliberately in Overlay Bay.
+ */
+export interface LegacyOverlayWorkflowV1 { id:string; trigger:string; condition:string; action:string; destination:string; enabled:boolean; }
+export interface OverlaySceneLegacyImportV1 { source:"overlay-workspaces"; blobHash:string; legacyEnabled:boolean; workflows:LegacyOverlayWorkflowV1[]; importedAt:string; }
+const LEGACY_KIND_MAP:Record<string,OverlaySourceKindV1>={chat:"widget",media:"widget",avatar:"widget",audio:"widget",custom:"widget",embed:"widget",xbox:"xbox",camera:"camera",screen:"screen",image:"image",video:"video",frame:"frame",text:"text",alert:"alert"};
+const LEGACY_WIDGET_FIELDS=new Set(["id","title","kind","url","visible","locked","interactive","interactionMode","hoverReveal","x","y","width","height","opacity","rotation","zIndex","parallaxEnabled","parallaxDepth","groupId"]);
+function legacyBool(value:unknown,fallback:boolean,name:string){if(value===undefined)return fallback;if(typeof value!=="boolean")throw new Error(`Legacy overlay ${name} is invalid`);return value;}
+function legacyText(value:unknown,fallback:string,max:number,name:string){if(value===undefined)return fallback;const v=String(value??"").trim();if(!v||v.length>max||v.includes("\0"))throw new Error(`Legacy overlay ${name} is invalid`);return v;}
+function legacyNum(value:unknown,min:number,max:number,name:string){if(typeof value!=="number"||!Number.isFinite(value)||value<min||value>max)throw new Error(`Legacy overlay ${name} is invalid`);return value;}
+function legacyUrl(value:unknown){if(value===undefined||value==="")return undefined;if(typeof value!=="string"||value.length>2048||value.includes("\0"))throw new Error("Legacy overlay widget url is invalid");if(value.startsWith("/")&&!value.startsWith("//"))return value;let url:URL;try{url=new URL(value);}catch{throw new Error("Legacy overlay widget url is invalid");}if(url.protocol!=="https:"&&url.protocol!=="http:")throw new Error("Legacy overlay widget url is invalid");return value;}
+function legacyWorkflow(value:unknown):LegacyOverlayWorkflowV1{const item=object(value,"Legacy overlay workflow");return{id:id(item.id,"workflowId"),trigger:legacyText(item.trigger,"",200,"workflow trigger"),condition:legacyText(item.condition,"",200,"workflow condition"),action:legacyText(item.action,"",200,"workflow action"),destination:legacyText(item.destination,"",200,"workflow destination"),enabled:legacyBool(item.enabled,true,"workflow enabled")};}
+function normalizeLegacyImport(value:unknown):OverlaySceneLegacyImportV1{const item=object(value,"Overlay scene legacyImport");if(item.source!=="overlay-workspaces")throw new Error("Overlay scene legacyImport source is invalid");const blobHash=String(item.blobHash??"");if(!/^[0-9a-f]{8}$/.test(blobHash))throw new Error("Overlay scene legacyImport blobHash is invalid");if(typeof item.legacyEnabled!=="boolean")throw new Error("Overlay scene legacyImport legacyEnabled is invalid");if(!Array.isArray(item.workflows)||item.workflows.length>MAX_SOURCES)throw new Error("Overlay scene legacyImport workflows are invalid");return{source:"overlay-workspaces",blobHash,legacyEnabled:item.legacyEnabled,workflows:item.workflows.map(legacyWorkflow),importedAt:iso(item.importedAt)};}
+function legacyBlobHash(serialized:string){let hash=0x811c9dc5;for(let i=0;i<serialized.length;i++){hash^=serialized.charCodeAt(i);hash=Math.imul(hash,0x01000193)>>>0;}return hash.toString(16).padStart(8,"0");}
+export function importLegacyOverlayWorkspaceBlob(blob:unknown,options:{sceneId?:string;name?:string;now?:string}={}):OverlaySceneV1{
+  let parsed:unknown=blob;
+  if(typeof blob==="string"){if(blob.length>100000)throw new Error("Legacy overlay workspace blob is too large");try{parsed=JSON.parse(blob);}catch{throw new Error("Legacy overlay workspace blob is not valid JSON");}}
+  const layout=object(parsed,"Legacy overlay workspace blob");
+  const serialized=JSON.stringify(layout);
+  if(serialized.length>100000)throw new Error("Legacy overlay workspace blob is too large");
+  const legacyEnabled=legacyBool(layout.enabled,true,"enabled");
+  if(!Array.isArray(layout.widgets)||layout.widgets.length>MAX_SOURCES)throw new Error("Legacy overlay widgets are invalid");
+  const rawWorkflows=layout.workflows===undefined?[]:layout.workflows;
+  if(!Array.isArray(rawWorkflows)||rawWorkflows.length>MAX_SOURCES)throw new Error("Legacy overlay workflows are invalid");
+  const workflows=rawWorkflows.map(legacyWorkflow);
+  let canvasWidth=960,canvasHeight=540;
+  if(layout.scene!==undefined){const scene=object(layout.scene,"Legacy overlay scene");canvasWidth=int(scene.width,320,7680,"canvasWidth");canvasHeight=int(scene.height,180,4320,"canvasHeight");}
+  const now=iso(options.now??new Date().toISOString());
+  const blobHash=legacyBlobHash(serialized);
+  const seen=new Set<string>();
+  const ordered=layout.widgets.map((value,index)=>{
+    const widget=object(value,"Legacy overlay widget");
+    const widgetId=id(widget.id,"sourceId");
+    if(seen.has(widgetId))throw new Error("Legacy overlay widget IDs must be unique");
+    seen.add(widgetId);
+    const legacyKind=String(widget.kind??"");
+    const kind=LEGACY_KIND_MAP[legacyKind];
+    if(!kind)throw new Error("Legacy overlay widget kind is invalid");
+    const legacyVisible=legacyBool(widget.visible,true,"widget visible");
+    const interactionMode=widget.interactionMode===undefined?undefined:String(widget.interactionMode);
+    if(interactionMode!==undefined&&!["click-through","interactive","hybrid"].includes(interactionMode))throw new Error("Legacy overlay widget interactionMode is invalid");
+    const legacyFields:Record<string,unknown>={};
+    for(const [key,field] of Object.entries(widget))if(!LEGACY_WIDGET_FIELDS.has(key))legacyFields[key]=field;
+    const config:Record<string,unknown>={legacyKind,legacyVisible};
+    const url=legacyUrl(widget.url);
+    if(url!==undefined)config.url=url;
+    if(interactionMode!==undefined)config.interactionMode=interactionMode;
+    if(widget.hoverReveal!==undefined)config.hoverReveal=legacyBool(widget.hoverReveal,false,"widget hoverReveal");
+    if(widget.rotation!==undefined)config.rotation=legacyNum(widget.rotation,-360,360,"widget rotation");
+    if(widget.groupId!==undefined&&widget.groupId!==null)config.groupId=id(widget.groupId,"groupId");
+    if(Object.keys(legacyFields).length)config.legacyFields=legacyFields;
+    const zIndex=widget.zIndex===undefined?index:int(widget.zIndex,-100000,100000,"zIndex");
+    return{zIndex,index,source:{schemaVersion:1 as const,id:widgetId,name:legacyText(widget.title,sourceLabel(kind),100,"widget title"),kind,
+      x:legacyNum(widget.x,0,100,"widget x"),y:legacyNum(widget.y,0,100,"widget y"),
+      width:Math.min(100,Math.max(1,Math.round(legacyNum(widget.width,1,canvasWidth*2,"widget width")/canvasWidth*1000000)/10000)),
+      height:Math.min(100,Math.max(1,Math.round(legacyNum(widget.height,1,canvasHeight*2,"widget height")/canvasHeight*1000000)/10000)),
+      zIndex:0,visible:false,locked:legacyBool(widget.locked,false,"widget locked"),
+      opacity:widget.opacity===undefined?1:legacyNum(widget.opacity,0,1,"widget opacity"),
+      interactive:interactionMode!==undefined?interactionMode!=="click-through":legacyBool(widget.interactive,true,"widget interactive"),
+      parallax:legacyBool(widget.parallaxEnabled,false,"widget parallaxEnabled")&&widget.parallaxDepth!==undefined?legacyNum(widget.parallaxDepth,0,100,"widget parallaxDepth"):0,
+      config}};
+  }).sort((a,b)=>a.zIndex-b.zIndex||a.index-b.index).map((entry,zIndex)=>({...entry.source,zIndex}));
+  return normalizeOverlayScene({schemaVersion:1,id:options.sceneId??`legacy-overlay-${blobHash}`,
+    name:legacyText(options.name,"Imported legacy overlay",100,"scene name"),
+    canvasWidth,canvasHeight,sources:ordered,createdAt:now,updatedAt:now,
+    legacyImport:{source:"overlay-workspaces",blobHash,legacyEnabled,workflows,importedAt:now}});
+}
+/** Append an imported scene disabled; the patch touches overlayScenes only, never an active-output pointer. Re-importing the same blob is a no-op. */
+export function applyLegacyOverlayImport(scenesValue:unknown,blob:unknown,options:{sceneId?:string;name?:string;now?:string}={}){
+  const existing=normalizeOverlayScenes(scenesValue);
+  const scene=importLegacyOverlayWorkspaceBlob(blob,options);
+  const found=existing.find((item)=>item.id===scene.id);
+  if(found){
+    if(found.legacyImport?.blobHash===scene.legacyImport?.blobHash)return{scenes:existing,scene:found,imported:false,patch:{overlayScenes:existing}};
+    throw new Error("Overlay scene ID already exists with different content; choose another sceneId");
+  }
+  if(existing.length>=MAX_SCENES)throw new Error("Overlay Bay may contain at most 32 scenes");
+  const scenes=normalizeOverlayScenes([...existing,scene]);
+  return{scenes,scene,imported:true,patch:{overlayScenes:scenes}};
+}
+/** Remove an imported scene; active pointers naming it are nulled in the same patch so the workspace never points at a missing scene. */
+export function rollbackLegacyOverlayImport(workspace:{overlayScenes?:unknown;activeOverlaySceneId?:string|null;activePublicOverlaySceneId?:string|null;activePersonalOverlaySceneId?:string|null},sceneId:string){
+  const existing=normalizeOverlayScenes(workspace.overlayScenes);
+  const found=existing.find((item)=>item.id===sceneId);
+  if(!found)throw new Error("Overlay scene not found");
+  if(!found.legacyImport)throw new Error("Overlay scene was not created by legacy import");
+  const patch:{overlayScenes:OverlaySceneV1[];activeOverlaySceneId?:string|null;activePublicOverlaySceneId?:string|null;activePersonalOverlaySceneId?:string|null}={overlayScenes:existing.filter((item)=>item.id!==sceneId)};
+  if(workspace.activeOverlaySceneId===sceneId)patch.activeOverlaySceneId=null;
+  if(workspace.activePublicOverlaySceneId===sceneId)patch.activePublicOverlaySceneId=null;
+  if(workspace.activePersonalOverlaySceneId===sceneId)patch.activePersonalOverlaySceneId=null;
+  return{patch};
 }

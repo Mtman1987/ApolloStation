@@ -32,6 +32,7 @@ import { LocalGpuQueueWeb } from "./local-gpu-queue.js";
 import { LOCAL_GPU_TEST_HTML, LOCAL_GPU_TEST_JS } from "./local-gpu-test-page.js";
 import { XBOX_AUDIO_TEST_HTML, XBOX_AUDIO_TEST_TRACK_BASE64 } from "./xbox-audio-test-page.js";
 import { randomBytes } from "node:crypto";
+import { LostSignalTransmissionReceiver } from "./lost-signal-transmission.js";
 
 const COMMAND_UI: Array<{ trigger: string; family: string; aliases: readonly string[]; cooldownSeconds: number }> = [];
 const commandTriggers = new Set<string>();
@@ -116,6 +117,7 @@ export function createStreamWeaverWebServer(options: StreamWeaverWebServerOption
   const localGpuQueue=new LocalGpuQueueWeb({...(options.fetchImpl?{fetchImpl:options.fetchImpl}:{})});
   const secureChoice=options.databasePath?new StreamWeaverSecureChoiceWeb({databasePath:options.databasePath,spmtOrigin:options.spmtOrigin,publicOrigin:options.publicOrigin??process.env.STREAMWEAVER_PUBLIC_ORIGIN??options.spmtOrigin}):undefined;
   const killSwitch=options.databasePath?new KillSwitchCoverStore(options.databasePath):undefined;
+  const lostSignalTransmission=new LostSignalTransmissionReceiver({...(options.fetchImpl?{fetchImpl:options.fetchImpl}:{})});
   return createProductAppWebServer({ descriptor: STREAMWEAVER_WEB_DESCRIPTOR, trustedParentOrigins, port: options.port, host: options.host, buildSha: options.buildSha, extraCss: STREAMWEAVER_CONTROL_CSS + STREAMWEAVER_FLOW_CSS + STREAMWEAVER_CONNECTIONS_CSS, browserJs: appSurfaceBrowserJs(SURFACE) + streamWeaverBrowserJs() + streamWeaverPublicPersonaBrowserJs() + streamWeaverMediaBrowserJs() + streamWeaverResearchBrowserJs() + streamWeaverAssetsBrowserJs() + streamWeaverAssistantBrowserJs() + streamWeaverPrivateAssistantBrowserJs() + streamWeaverPublicMemoryBrowserJs() + streamWeaverGenerationBrowserJs() + streamWeaverChatDeskBrowserJs() + streamWeaverPokemonBrowserJs() + streamWeaverPokemonCatalogBrowserJs() + streamWeaverOperationsBrowserJs() + streamWeaverCheckinRoleBrowserJs() + streamWeaverPointsRateBrowserJs() + streamWeaverTikTokBrowserJs() + streamWeaverAvatarStudioBrowserJs(), handleApi: async (request, response, url) => {
     if (request.method === "GET" && ["/overlay/card-pack", "/apps/streamweaver/overlay/card-pack"].includes(url.pathname)) {
       const overlay = handleCardPackOverlay(url.searchParams.get("event"), url.searchParams.get("capture") === "1");
@@ -172,7 +174,7 @@ export function createStreamWeaverWebServer(options: StreamWeaverWebServerOption
       response.end(renderAvatarStudioPage(nonce));
       return true;
     }
-    return await localGpuQueue.handle(request,response,url) || await dmGallery.handle(request,response,url) || await privateDmControl.handle(request,response,url) || await proxyAppMedia({appId:"streamweaver",spmtOrigin:options.spmtOrigin,request,response,url,...(options.fetchImpl?{fetchImpl:options.fetchImpl}:{})}) || await secureChoice?.handle(request,response,url) || await controls.handle(request, response, url) || await snapshot(request, response, url);
+    return await lostSignalTransmission.handle(request,response,url) || await localGpuQueue.handle(request,response,url) || await dmGallery.handle(request,response,url) || await privateDmControl.handle(request,response,url) || await proxyAppMedia({appId:"streamweaver",spmtOrigin:options.spmtOrigin,request,response,url,...(options.fetchImpl?{fetchImpl:options.fetchImpl}:{})}) || await secureChoice?.handle(request,response,url) || await controls.handle(request, response, url) || await snapshot(request, response, url);
   }, close: async () => {secureChoice?.close();await controls.close();} });
 }
 
