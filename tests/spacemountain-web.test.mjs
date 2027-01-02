@@ -18,18 +18,32 @@ test("restoring a session goes straight to loadShell without the cookie-only sho
   assert.match(restore, /await loadShell\(\);/);
 });
 
-test("bridge-login bootstraps the owner workspace on first sign-in and reuses it afterwards", () => {
-  const start = service.indexOf("const resolveDonorWorkspace");
-  assert.notEqual(start, -1, "resolveDonorWorkspace helper must exist");
-  const block = service.slice(start, start + 8000);
-  assert.match(service, /resolveDonorWorkspace\(\{ id: donorId/);
-  assert.match(block, /data\.getProfileByUsername\(donorUsername\)/);
-  assert.match(block, /linkedProfile \?\? usernameProfile/, "verified provider-linked account outranks stale shell username");
-  assert.match(block, /linkedUserIds\.length > 1/, "conflicting Discord and Twitch links fail closed");
-  assert.match(block, /data\.setUserTenants\(ownerUserId, tenantIds\)/, "canonical owned tenant IDs replace stale profile tenant links");
-  assert.match(block, /control\.registerTenant\(\{ tenantId, ownerUserId: userId/);
-  assert.match(block, /data\.registerUser\(\{ userId, username: donorUsername/);
-  assert.match(service, /issueHumanSession\(\{ userId: profile\.userId, scopes: USER_SCOPES, tenantIds \}\)/);
+test("bridge-login validates an Apollo token in-process, heals tenants, and creates no profile", () => {
+  // Slice 21 Part 2 (f00d8335) brought sign-in home to the node addresses:
+  // Apollo is the identity authority, so a pasted bridge token is an Apollo
+  // token validated in-process against the profile it was issued to. The
+  // old donor-bridge road bootstrapped an owner workspace from an external
+  // donor identity (resolveDonorWorkspace); that bootstrap is gone from
+  // this road and no profile or tenant is created here.
+  const start = service.indexOf('url.pathname === "/v1/auth/session/bridge-login"');
+  const end = service.indexOf('url.pathname === "/v1/auth/spmt/start"', start);
+  assert.ok(start > 0 && end > start, "bridge-login route exists before the SPMT start route");
+  const block = service.slice(start, end);
+  assert.match(block, /auth\.authenticateAccessToken\(bridgeToken\)/);
+  assert.match(block, /principal\.actorType !== "user"/);
+  assert.match(block, /error: "spmt_token_rejected"/);
+  assert.match(block, /data\.getProfile\(principal\.actorId\)/);
+  assert.match(block, /healProfileTenantIds\(profile\)/, "owned tenants are healed onto the session, as the other sign-in roads do");
+  assert.match(block, /issueHumanSession\(\{ userId: profile\.userId, scopes: USER_SCOPES, tenantIds \}\)/);
+  assert.match(block, /auth\.issueBrowserSession\(issued\.accessToken\)/);
+  assert.doesNotMatch(block, /resolveDonorWorkspace|registerTenant|registerUser|registerProfileOnly/, "bridge-login must not bootstrap a workspace");
+  // The heal itself: owned active tenants are added and persisted, nothing
+  // listed is ever removed.
+  const healStart = service.indexOf("const healProfileTenantIds");
+  const heal = service.slice(healStart, service.indexOf("const resolveDonorWorkspace", healStart));
+  assert.match(heal, /tenant\.status === "active" && tenant\.ownerUserId === profile\.userId/);
+  assert.match(heal, /\[\.\.\.new Set\(\[\.\.\.profile\.tenantIds, \.\.\.activeOwnedTenantIds\]\)\]/);
+  assert.match(heal, /data\.setUserTenants\(profile\.userId, tenantIds\)/);
 });
 
 test("the retired /v1/auth/session/bridge path answers 404", () => {
@@ -40,12 +54,20 @@ test("SPMT sign-in starts and completes through a PKCE public client with no cli
   const start = service.indexOf('url.pathname === "/v1/auth/spmt/start"');
   const callback = service.indexOf('url.pathname === "/v1/auth/spmt/callback"');
   assert.ok(start > 0 && callback > start, "start and callback routes exist in order");
-  const flow = service.slice(start, service.indexOf('url.pathname === "/v1/auth/login"', callback));
-  assert.match(flow, /client_id: SPMT_APOLLO_CLIENT_ID/);
+  const flow = service.slice(start, service.indexOf('url.pathname === "/v1/auth/linked-provider-recovery/start"', callback));
+  // Slice 21 Part 2 (f00d8335): the authorize and exchange roads live on
+  // this authority at the node address, not on the retired spmt.live
+  // deployment. Start requires an existing Apollo session, sends the
+  // browser to this authority's own /v1/oauth/authorize, and the callback
+  // exchanges the code in-process; no donor workspace is bootstrapped.
+  assert.match(flow, /spmtError", "session_required"/);
+  assert.match(flow, /new URL\(`\$\{publicBaseUrl\}\/v1\/oauth\/authorize`\)/);
+  assert.match(flow, /authorize\.searchParams\.set\("client_id", SPMT_APOLLO_CLIENT_ID\)/);
   assert.match(flow, /code_challenge_method", "S256"/);
-  assert.match(flow, /code_verifier: pending\.verifier/);
+  assert.match(flow, /data\.exchangeCode\(\{ code, clientId: SPMT_APOLLO_CLIENT_ID, redirectUri: `\$\{publicBaseUrl\}\/v1\/auth\/spmt\/callback`, codeVerifier: pending\.verifier \}\)/);
   assert.doesNotMatch(flow, /client_secret/i);
-  assert.match(flow, /resolveDonorWorkspace\(\{ id: donorId/);
+  assert.doesNotMatch(flow, /resolveDonorWorkspace/, "the PKCE road must not bootstrap a donor workspace");
+  assert.match(flow, /healProfileTenantIds\(profile\)/);
   assert.match(flow, /issueBrowserSession\(issued\.accessToken\)/);
   assert.match(flow, /timingSafeEqual\(Buffer\.from\(state\)/);
 });
