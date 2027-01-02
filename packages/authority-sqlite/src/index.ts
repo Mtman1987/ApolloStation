@@ -8,9 +8,9 @@ import type { AccessSessionV1, AuthStore, RefreshTokenV1, ServiceIdentityV1 } fr
 import type { AppInstallV1, AppManifestV1, ControlStore, EntitlementV1, StoredOverlayOutputGrantV1, TenantRecordV1 } from "@spmt/control-core";
 import type { AppRuntimeProjectionV1, AppSubmissionV1, RegisteredOverlayWidgetV1 } from "@spmt/contracts";
 import type { MeteredResourceV1, UsageEventV1 } from "@spmt/contracts";
-import type { UsageLedgerStoreV1 } from "@spmt/monetization";
+import type { CheckoutEventStoreV1, ProcessedCheckoutEventV1, UsageLedgerStoreV1 } from "@spmt/monetization";
 
-export class SqliteAuthorityStore implements AuthorityStore, AuthStore, ControlStore, UsageLedgerStoreV1 {
+export class SqliteAuthorityStore implements AuthorityStore, AuthStore, ControlStore, UsageLedgerStoreV1, CheckoutEventStoreV1 {
   private readonly db: DatabaseSync;
   private transactionDepth = 0;
 
@@ -126,6 +126,8 @@ export class SqliteAuthorityStore implements AuthorityStore, AuthStore, ControlS
   find(tenantId: string, idempotencyKey: string) { return this.oneJson<UsageEventV1>("SELECT body FROM usage_events WHERE tenant_id = ? AND idempotency_key = ?", tenantId, idempotencyKey); }
   total(tenantId: string, userId: string, period: string, resource: MeteredResourceV1, executionTarget: UsageEventV1["executionTarget"]) { const row = this.db.prepare("SELECT COALESCE(SUM(delta), 0) AS used FROM usage_events WHERE tenant_id = ? AND user_id = ? AND period = ? AND resource = ? AND execution_target = ?").get(tenantId, userId, period, resource, executionTarget) as { used?: number } | undefined; return Math.max(0, Number(row?.used ?? 0)); }
   commit(event: UsageEventV1, limit: number | null) { return this.transaction(() => { const prior = this.find(event.tenantId, event.idempotencyKey); if (prior) { if (JSON.stringify(prior) !== JSON.stringify(event)) throw new Error("Usage idempotency key was reused for a different event"); return { duplicate: true, used: this.total(event.tenantId, event.userId, event.period, event.resource, event.executionTarget), event: prior }; } const used = this.total(event.tenantId, event.userId, event.period, event.resource, event.executionTarget), delta = event.operation === "release" ? -event.quantity : event.quantity, next = Math.max(0, used + delta); if (limit !== null && next > limit) throw new Error("usage-limit-exceeded"); this.db.prepare("INSERT INTO usage_events(tenant_id, user_id, idempotency_key, period, resource, execution_target, delta, occurred_at, body) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)").run(event.tenantId, event.userId, event.idempotencyKey, event.period, event.resource, event.executionTarget, delta, event.occurredAt, json(event)); this.journal("usage", `${event.tenantId}:${event.idempotencyKey}`, event, event.tenantId); return { duplicate: false, used: next, event }; }); }
+  findProcessedCheckoutEvent(eventId: string) { return this.oneJson<ProcessedCheckoutEventV1>("SELECT body FROM checkout_events WHERE event_id = ?", eventId); }
+  recordProcessedCheckoutEvent(record: ProcessedCheckoutEventV1) { const prior = this.findProcessedCheckoutEvent(record.eventId); if (prior) { if (prior.digest !== record.digest) throw new Error("Checkout event id was already processed with different bytes"); return; } this.db.prepare("INSERT INTO checkout_events(event_id, tenant_id, digest, body) VALUES(?, ?, ?, ?)").run(record.eventId, record.tenantId, record.digest, json(record)); }
   list(tenantId: string, userId: string, period: string) { return this.allJson<UsageEventV1>("SELECT body FROM usage_events WHERE tenant_id = ? AND user_id = ? AND period = ? ORDER BY occurred_at, idempotency_key", tenantId, userId, period); }
   getAuthorityEpoch() { const row = this.db.prepare("SELECT value FROM authority_meta WHERE key = 'epoch'").get() as { value: string } | undefined; return Number(row?.value ?? 1); }
   promoteAuthorityEpoch(nextEpoch: number) { return this.transaction(() => { const current = this.getAuthorityEpoch(); if (!Number.isSafeInteger(nextEpoch) || nextEpoch <= current) throw new AuthorityConflictError(`Authority epoch must increase beyond ${current}`); this.db.prepare("UPDATE authority_meta SET value = ? WHERE key = 'epoch'").run(String(nextEpoch)); return nextEpoch; }); }
@@ -159,6 +161,7 @@ export class SqliteAuthorityStore implements AuthorityStore, AuthStore, ControlS
       CREATE INDEX IF NOT EXISTS overlay_output_grants_tenant_app ON overlay_output_grants(tenant_id, app_id, created_at DESC);
       CREATE TABLE IF NOT EXISTS runtime_projections(tenant_id TEXT NOT NULL, app_id TEXT NOT NULL, state TEXT NOT NULL, updated_at TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(tenant_id, app_id)) STRICT;
       CREATE TABLE IF NOT EXISTS usage_events(tenant_id TEXT NOT NULL, user_id TEXT NOT NULL, idempotency_key TEXT NOT NULL, period TEXT NOT NULL, resource TEXT NOT NULL, execution_target TEXT NOT NULL, delta INTEGER NOT NULL, occurred_at TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(tenant_id, idempotency_key)) STRICT;
+      CREATE TABLE IF NOT EXISTS checkout_events(event_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, digest TEXT NOT NULL, body TEXT NOT NULL) STRICT;
       CREATE TABLE IF NOT EXISTS authority_journal(sequence INTEGER PRIMARY KEY AUTOINCREMENT, epoch INTEGER NOT NULL, kind TEXT NOT NULL, tenant_id TEXT, record_id TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL) STRICT;
       CREATE INDEX IF NOT EXISTS xp_events_tenant_user ON xp_events(tenant_id, user_id);
       CREATE INDEX IF NOT EXISTS platform_events_tenant ON platform_events(tenant_id);

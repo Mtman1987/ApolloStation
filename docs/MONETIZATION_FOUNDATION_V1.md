@@ -21,3 +21,7 @@ Warnings are emitted at 70%, 90%, and 100%. Mission Control receives only bounde
 ## Rollout gate
 
 The foundation is safe to deploy before checkout exists. Assigning paid plans, accepting payment, enabling prepaid packs, or turning on automatic overages requires verified checkout webhooks, refund/cancellation handling, tax review, and measured production cost telemetry.
+
+## Shop catalog and checkout events
+
+The shop catalog is derived from the same manifest by `shopCatalog` in `@spmt/monetization`; checkout is offered only where a real external storefront URL is configured for a paid plan, and the catalog states plainly when none is. `CheckoutEventProcessor` in the same package is the only road from a provider event to a plan entitlement: it verifies the HMAC signature over the exact raw body, enforces a fresh timestamp, checks amount and currency against the catalog, refuses a checkout grant of the free plan, applies each event id at most once (processed ids persist in the authority SQLite `checkout_events` table), and returns the tenant to Free on cancellation or refund. It is deliberately not wired to a live route yet: choosing the payment provider and storefront, approving the specific signing-secret road, tax review, and the walked catalog to checkout to signed event to entitlement proof remain open decisions, and no credential is created or named by this code.
