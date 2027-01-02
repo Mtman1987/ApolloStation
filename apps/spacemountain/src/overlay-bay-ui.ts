@@ -44,6 +44,11 @@ export class OverlayBayParityController {
   private dragging = false;
   private saveMessage = "All changes saved";
   private output: "public" | "personal" = "public";
+  // Camera/screen streams are session-local consent, never scene config:
+  // they live only in this map, are re-asked every browser session, and
+  // disconnect, source removal, or scene deletion stops their tracks.
+  private localStreams = new Map<string, MediaStream>();
+  private localSourceStatus = new Map<string, string>();
 
   constructor(private readonly root: HTMLElement, snapshot: SpaceMountainShellSnapshotV1) {
     this.snapshot = snapshot;
@@ -96,6 +101,7 @@ export class OverlayBayParityController {
     bay.innerHTML = `<style>${OVERLAY_EDITOR_CSS}</style><header class="ob-head"><div style="display:flex;align-items:center;gap:14px"><img src="${overlayIconUrl(this.snapshot)}" alt="" style="width:72px;height:72px;object-fit:contain;filter:drop-shadow(0 0 16px var(--accent2))"><div><span>OVERLAY BAY</span><h2>Canonical ecosystem overlay editor</h2><p>Public is the OBS program. Personal is the private workspace HUD. They can use the same scene or different scenes.</p></div></div><div class="ob-head-actions"><button type="button" data-ob-output="public" class="${this.output === "public" ? "active" : ""}">Public</button><button type="button" data-ob-output="personal" class="${this.output === "personal" ? "active" : ""}">Personal</button>${headActions.join("")}</div></header><div class="ob-output-note">Editing <strong>${this.output === "public" ? "Public · OBS/browser source" : "Personal · signed-in workspace"}</strong></div><div class="ob-tabs">${tabs}</div>${body}${this.outputs(owner)}`;
     for (const section of bay.querySelectorAll<HTMLDetailsElement>("details[data-ob-section]")) if (expanded.has(section.dataset.obSection)) section.open = expanded.get(section.dataset.obSection)!;
     this.bind(bay);
+    this.restoreLocalMedia(bay);
   }
 
   private editor(scene: OverlaySceneV1, owner: boolean) {
@@ -114,7 +120,7 @@ export class OverlayBayParityController {
     const appFrameButtons=this.snapshot.apps.filter(app=>app.installed&&app.enabled&&app.launchUrl&&app.surfaces.some(surface=>surface==="shell"||surface==="standalone")).map(app=>`<button type="button" data-ob-add-app-frame="${esc(app.appId)}">${esc(app.name)} · App frame</button>`).join("");
     const savedUrls=this.scenes.flatMap(saved=>saved.sources.filter(source=>source.kind==="web"||source.kind==="widget").map(source=>`<button type="button" data-ob-reuse-source="${esc(saved.id)}|${esc(source.id)}">${esc(source.name)}<small>${esc(saved.name)}</small></button>`)).join("");
     const sources = scene.sources.filter((source) => source.visible).map((source) => this.sourceCard(source)).join("") || `<div class="ob-empty">Add a source from the left. Nebula Arcade can contain any combination of all 20 games inside one source.</div>`;
-    const issueButtons = owner ? `<button type="button" data-ob-copy-output="public">Copy Public URL</button><button type="button" data-ob-copy-output="personal">Copy Personal URL</button>` : "";
+    const issueButtons = owner ? `<button type="button" data-ob-copy-output="public">Copy Public URL</button><button type="button" data-ob-copy-output="personal">Copy Personal URL</button><button type="button" data-ob-issue="public">Issue temporary Public URL</button><button type="button" data-ob-issue="personal">Issue temporary Personal URL</button>` : "";
     return `<div class="ob-shell"><aside class="ob-palette"><details data-ob-section="source-types"><summary>Add source</summary><div class="ob-source-kinds">${paletteKinds}</div></details><details data-ob-section="app-widgets" open><summary>App overlays</summary><button type="button" data-ob-refresh-widgets>Refresh app overlays</button><p class="ob-discovery-status">${esc(this.discoveryMessage)}</p>${widgets}</details><details data-ob-section="bulletin-components"><summary>Bulletin components</summary><div class="ob-widgets">${bulletinWidgets}</div></details><details data-ob-section="app-frames"><summary>Installed app frames</summary><div class="ob-widgets">${appFrameButtons||"<small>No installed apps expose an embeddable shell or standalone URL.</small>"}</div></details><details data-ob-section="saved-urls"><summary>Saved overlay sources</summary><div class="ob-widgets">${savedUrls||"<p>No saved URL or widget sources.</p>"}</div></details><details data-ob-section="scene-sources" open><summary>Scene sources · ${scene.sources.length}</summary><div class="ob-layer-list">${scene.sources.map(source=>`<div><button type="button" data-ob-select="${esc(source.id)}" class="${source.id===this.selectedSourceId?"active":""}">${esc(source.name)}</button><label><input type="checkbox" data-ob-source-visible="${esc(source.id)}" ${source.visible?"checked":""}>Show</label><label><input type="checkbox" data-ob-source-locked="${esc(source.id)}" ${source.locked?"checked":""}>Lock</label></div>`).join("")||"<p>No sources yet.</p>"}</div></details></aside><main class="ob-stage-wrap"><div class="ob-stage-head"><input data-ob-scene-name maxlength="100" value="${esc(scene.name)}" aria-label="Scene name"><span>${scene.canvasWidth} × ${scene.canvasHeight}</span><button type="button" data-ob-preview>Preview in rooms</button><button type="button" data-ob-save class="primary">Save</button><span data-ob-save-state role="status">${esc(this.saveMessage)}</span>${issueButtons}</div><div class="ob-stage" data-ob-stage style="aspect-ratio:${scene.canvasWidth}/${scene.canvasHeight}">${sources}</div></main><aside class="ob-inspector"><details data-ob-section="source-properties" open><summary>${this.selectedSource()?"Source properties":"Scene properties"}</summary>${this.inspector(scene)}</details></aside></div>`;
   }
 
@@ -124,8 +130,16 @@ export class OverlayBayParityController {
 
   private preview(source: OverlaySceneSourceV1) {
     const config = source.config;
-    if (source.kind === "image" && typeof config.url === "string") return `<img src="${esc(config.url)}" alt="">`;
-    if (source.kind === "video" && typeof config.url === "string") return `<video src="${esc(config.url)}" autoplay muted loop playsinline></video>`;
+    if (source.kind === "camera" || source.kind === "screen") {
+      const connected = this.localStreams.get(source.id)?.active === true;
+      const status = this.localSourceStatus.get(source.id) ?? (connected ? "Connected locally for this browser session." : "Local permission is required each browser session. Detached OBS output stays transparent until a persistent adapter supplies media.");
+      const button = connected
+        ? `<button type="button" data-ob-disconnect-local="${esc(source.id)}">Disconnect</button>`
+        : `<button type="button" data-ob-connect-local="${esc(source.id)}">${source.kind === "camera" ? "Connect camera" : "Share screen / window"}</button>`;
+      return `<video data-ob-local-video="${esc(source.id)}" autoplay muted playsinline></video><span>${esc(status)}</span>${button}`;
+    }
+    if (source.kind === "image" && safePreviewUrl(config.url, true)) return `<img src="${esc(safePreviewUrl(config.url, true)!)}" alt="" referrerpolicy="no-referrer">`;
+    if (source.kind === "video" && safePreviewUrl(config.url)) return `<video src="${esc(safePreviewUrl(config.url)!)}" autoplay muted loop playsinline referrerpolicy="no-referrer"></video>`;
     if (source.kind === "frame") return broadcastFrameMarkup();
     if (source.kind === "web" && typeof config.url === "string") return `<span>${esc(config.url)}</span>`;
     if (["text","alert","ticker","links","weather"].includes(source.kind)) return `<strong>${esc(String(config.text ?? source.name))}</strong>`;
@@ -147,7 +161,12 @@ export class OverlayBayParityController {
     if (source.kind === "frame") return `<p>Responsive transparent neon geometry for the 24/7 channel slots. It stays resolution-independent and should remain above content.</p>`;
     if (["text","alert","ticker","links","weather"].includes(source.kind)) return `<label>Content<textarea data-ob-config="text" rows="4">${esc(String(config.text ?? ""))}</textarea></label>${source.kind === "alert" ? `<button type="button" data-ob-test-alert>Test alert</button>` : ""}`;
     if (source.kind === "nebula") return this.nebulaEditor(source);
-    if (source.kind === "widget") return `<p>Renderer: ${esc(String(config.appId ?? ""))} / ${esc(String(config.widgetId ?? ""))}</p>`;
+    if (source.kind === "widget") return `<p>Renderer: ${esc(String(config.appId ?? ""))} / ${esc(String(config.widgetId ?? ""))}</p><div class="ob-checks"><label><input data-ob-config="allowMicrophone" type="checkbox" ${config.allowMicrophone === true ? "checked" : ""}>Allow microphone</label><label><input data-ob-config="allowCamera" type="checkbox" ${config.allowCamera === true ? "checked" : ""}>Allow camera</label></div><p>Device permission is off unless this source explicitly allows it.</p>`;
+    if (source.kind === "camera" || source.kind === "screen") {
+      const connected = this.localStreams.get(source.id)?.active === true;
+      return `<p>${source.kind === "camera" ? "Camera" : "Screen / window"} is a local permissioned source. Consent is asked in this browser session only, audio is never captured with it, and Disconnect revokes it immediately. The detached OBS browser source stays transparent until a persistent Companion or bridge adapter supplies the media.</p>${connected ? `<button type="button" data-ob-disconnect-local="${esc(source.id)}">Disconnect</button>` : `<button type="button" data-ob-connect-local="${esc(source.id)}">${source.kind === "camera" ? "Connect camera" : "Share screen / window"}</button>`}`;
+    }
+    if (source.kind === "xbox") return `<label>Xbox mode<select data-ob-config="mode"><option value="cloud" ${config.mode !== "remote" ? "selected" : ""}>Cloud Gaming</option><option value="remote" ${config.mode === "remote" ? "selected" : ""}>Remote Play</option></select></label><label>Isolated bridge renderer URL<input data-ob-config="rendererUrl" value="${esc(String(config.rendererUrl ?? ""))}" placeholder="https://…"></label><p>The Xbox picture comes from an isolated bridge renderer behind the scene contract. Without one this source stays transparent in OBS; sign-in stays inside that bridge, never in scene config.</p>`;
     return `<p>This source is capability-backed. Capture or bridge permission is granted at runtime; Overlay Bay owns its position, visibility, interaction, opacity, parallax, and layering.</p>`;
   }
 
@@ -185,7 +204,10 @@ export class OverlayBayParityController {
     bay.querySelector<HTMLElement>("[data-ob-save]")?.addEventListener("click", () => void this.persist(true).then(() => this.render(bay)).catch(showError));
     bay.querySelector<HTMLElement>("[data-ob-preview]")?.addEventListener("click", () => void this.previewScene().catch(showError));
     bay.querySelectorAll<HTMLElement>("[data-ob-copy-output]").forEach((node) => node.onclick = () => void this.copyOutput(node.dataset.obCopyOutput === "personal" ? "personal" : "public"));
+    bay.querySelectorAll<HTMLElement>("[data-ob-issue]").forEach((node) => node.onclick = () => this.issue(node.dataset.obIssue === "personal", bay));
     bay.querySelectorAll<HTMLElement>("[data-ob-revoke]").forEach((node) => node.onclick = () => void this.revoke(node.dataset.obRevoke ?? "", bay));
+    bay.querySelectorAll<HTMLElement>("[data-ob-connect-local]").forEach((node) => node.onclick = (event) => { event.stopPropagation(); void this.connectLocalSource(node.dataset.obConnectLocal ?? "", bay); });
+    bay.querySelectorAll<HTMLElement>("[data-ob-disconnect-local]").forEach((node) => node.onclick = (event) => { event.stopPropagation(); this.disconnectLocalSource(node.dataset.obDisconnectLocal ?? "", bay); });
     bay.querySelectorAll<HTMLElement>("[data-ob-add-kind]").forEach((node) => node.onclick = () => this.addKind(node.dataset.obAddKind as OverlaySourceKindV1, bay));
     bay.querySelectorAll<HTMLElement>("[data-ob-reuse-source]").forEach(node=>node.onclick=()=>{const [sceneId,sourceId]=(node.dataset.obReuseSource??"").split("|"),source=this.scenes.find(scene=>scene.id===sceneId)?.sources.find(source=>source.id===sourceId);if(source)this.addSource({...structuredClone(source),id:`source-${crypto.randomUUID()}`},bay);});
     bay.querySelectorAll<HTMLElement>("[data-ob-add-widget]").forEach((node) => node.onclick = () => this.addWidget(node, bay));
@@ -204,6 +226,48 @@ export class OverlayBayParityController {
     bay.querySelector<HTMLElement>("[data-ob-copy]")?.addEventListener("click", () => this.copySource(bay));
     bay.querySelector<HTMLElement>("[data-ob-remove]")?.addEventListener("click", () => this.removeSource(bay));
     bay.querySelector<HTMLElement>("[data-ob-test-alert]")?.addEventListener("click", () => void this.testAlert(bay).catch(showError));
+  }
+
+  private async connectLocalSource(sourceId: string, bay: HTMLElement) {
+    const source = this.scenes.flatMap((scene) => scene.sources).find((item) => item.id === sourceId);
+    if (!source || (source.kind !== "camera" && source.kind !== "screen")) return;
+    this.disconnectLocalSource(sourceId, bay, false);
+    try {
+      if (window.isSecureContext === false || !navigator.mediaDevices) throw new Error("Local capture needs a secure browser page.");
+      const stream = source.kind === "camera"
+        ? await navigator.mediaDevices.getUserMedia({ video: true, audio: false })
+        : await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 60, max: 60 } }, audio: false });
+      this.localStreams.set(sourceId, stream);
+      this.localSourceStatus.set(sourceId, "Connected locally for this browser session.");
+      stream.getVideoTracks()[0]?.addEventListener("ended", () => {
+        if (this.localStreams.get(sourceId) !== stream) return;
+        this.localStreams.delete(sourceId);
+        this.localSourceStatus.set(sourceId, "Local capture ended. Connect again to grant permission.");
+        this.render(bay);
+      }, { once: true });
+    } catch (error) {
+      this.localSourceStatus.set(sourceId, `${source.name} could not connect: ${error instanceof Error ? error.message : "permission denied"}`);
+    }
+    this.render(bay);
+  }
+
+  private disconnectLocalSource(sourceId: string, bay: HTMLElement, render = true) {
+    const stream = this.localStreams.get(sourceId);
+    if (stream) {
+      this.localStreams.delete(sourceId);
+      for (const track of stream.getTracks()) track.stop();
+      this.localSourceStatus.set(sourceId, "Disconnected. Local permission will be asked again.");
+    }
+    if (render) this.render(bay);
+  }
+
+  private restoreLocalMedia(bay: HTMLElement) {
+    for (const node of bay.querySelectorAll<HTMLVideoElement>("[data-ob-local-video]")) {
+      const stream = this.localStreams.get(node.dataset.obLocalVideo ?? "");
+      if (!stream?.active) continue;
+      if (node.srcObject !== stream) node.srcObject = stream;
+      void node.play?.().catch(() => {});
+    }
   }
 
   private async discoverWidgets(bay:HTMLElement){
@@ -260,12 +324,12 @@ export class OverlayBayParityController {
   private newLoungeScene(bay: HTMLElement) { const scene=createLoungeOverlayScene(window.location.origin,this.snapshot.tenantId||"spacemountainlive");this.scenes.push(scene);this.activeSceneId=scene.id;this.selectedSourceId="";this.changed();this.render(bay); }
   private newBroadcastScene(bay: HTMLElement) { const scene=createBroadcastOverlayScene("24/7 Channel",new Date().toISOString(),{origin:window.location.origin,tenantId:this.snapshot.tenantId||"spacemountainlive"});this.scenes.push(scene);this.activeSceneId=scene.id;this.selectedSourceId="";this.changed();this.render(bay); }
   private duplicateScene(bay: HTMLElement) { const scene = this.activeScene(); if (!scene) return; const now = new Date().toISOString(); const copy: OverlaySceneV1 = { ...structuredClone(scene), id: `scene-${crypto.randomUUID()}`, name: `${scene.name} Copy`, createdAt: now, updatedAt: now, sources: scene.sources.map((source) => ({ ...source, id: `source-${crypto.randomUUID()}` })) }; this.scenes.push(copy); this.activeSceneId = copy.id; this.selectedSourceId = ""; this.changed(); this.render(bay); }
-  private async deleteScene(bay: HTMLElement) { const scene = this.activeScene(); if (!scene || !window.confirm(`Delete “${scene.name}”?`)) return; this.scenes = this.scenes.filter((item) => item.id !== scene.id); this.activeSceneId = this.scenes[0]?.id ?? ""; this.selectedSourceId = ""; this.changed(); await this.persist(false); this.render(bay); }
+  private async deleteScene(bay: HTMLElement) { const scene = this.activeScene(); if (!scene || !window.confirm(`Delete “${scene.name}”?`)) return; for (const source of scene.sources) this.disconnectLocalSource(source.id, bay, false); this.scenes = this.scenes.filter((item) => item.id !== scene.id); this.activeSceneId = this.scenes[0]?.id ?? ""; this.selectedSourceId = ""; this.changed(); await this.persist(false); this.render(bay); }
   private addKind(kind: OverlaySourceKindV1, bay: HTMLElement) { const source = createOverlaySource(kind, kind === "nebula" ? "Nebula Arcade Game Mix" : sourceLabel(kind)); if (kind === "nebula") source.config = { mixId: `mix-${crypto.randomUUID()}`, gameIds: ["tag"], mode: "simultaneous", rotationSeconds: 20, gameStyles: { tag: "full" } };if(kind==="video")source.config={url:"/assets/overlay-bay/starfield-pingpong.mp4",fit:"cover",loop:true,muted:true};if(kind==="frame")source.config={preset:"broadcast-v1",accent:"#21e6ff",secondary:"#7557ff"}; this.addSource(source, bay); }
   private addWidget(node: HTMLElement, bay: HTMLElement) { const [appId = "", widgetId = ""] = String(node.dataset.obAddWidget ?? "").split("|"); const source = createOverlaySource("widget", node.textContent?.trim().slice(0, 100) || widgetId); source.config = { appId, widgetId, rendererUrl: node.dataset.renderer ?? "" }; this.addSource(source, bay); }
   private addSource(source: OverlaySceneSourceV1, bay: HTMLElement) { const scene = this.activeScene(); if (!scene) return; const frameIndex=scene.sources.findIndex(item=>item.kind==="frame"),sources=[...scene.sources];if(source.kind!=="frame"&&frameIndex>=0)sources.splice(frameIndex,0,source);else sources.push(source);this.updateScene({ sources: sources.map((item,zIndex)=>({...item,zIndex})) }); this.selectedSourceId = source.id; this.render(bay); }
   private copySource(bay: HTMLElement) { const scene = this.activeScene(); const source = this.selectedSource(); if (!scene || !source) return; const copy = { ...structuredClone(source), id: `source-${crypto.randomUUID()}`, name: `${source.name} Copy`, zIndex: scene.sources.length }; this.addSource(copy, bay); }
-  private removeSource(bay: HTMLElement) { const scene = this.activeScene(); const source = this.selectedSource(); if (!scene || !source) return; this.updateScene({ sources: scene.sources.filter((item) => item.id !== source.id).map((item, zIndex) => ({ ...item, zIndex })) }); this.selectedSourceId = ""; this.render(bay); }
+  private removeSource(bay: HTMLElement) { const scene = this.activeScene(); const source = this.selectedSource(); if (!scene || !source) return; this.disconnectLocalSource(source.id, bay, false); this.updateScene({ sources: scene.sources.filter((item) => item.id !== source.id).map((item, zIndex) => ({ ...item, zIndex })) }); this.selectedSourceId = ""; this.render(bay); }
   private reorder(direction: number, bay: HTMLElement) { const scene = this.activeScene(); const source = this.selectedSource(); if (!scene || !source) return; const ordered = [...scene.sources].sort((a, b) => a.zIndex - b.zIndex); const index = ordered.findIndex((item) => item.id === source.id); const target = clamp(index + direction, 0, ordered.length - 1); if (index < 0 || target === index) return; const [moved] = ordered.splice(index, 1); if (!moved) return; ordered.splice(target, 0, moved); this.updateScene({ sources: ordered.map((item, zIndex) => ({ ...item, zIndex })) }); this.render(bay); }
   private updateScene(patch: Partial<Pick<OverlaySceneV1, "name" | "canvasWidth" | "canvasHeight" | "sources">>) { const scene = this.activeScene(); if (!scene) return; const updated = saveOverlayScene(scene, patch); this.scenes = this.scenes.map((item) => item.id === scene.id ? updated : item); this.changed(); }
   private updateSelected(patch: Partial<OverlaySceneSourceV1>) { this.updateSource(this.selectedSourceId, patch); }
@@ -347,11 +411,12 @@ export class OverlayBayParityController {
   private async issue(personal: boolean, bay: HTMLElement) {
     try {
       await this.persist(true); const scene = this.activeScene(); if (!scene) return;
-      const registration = await fetch("/v1/overlay/scenes/register", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ tenantId: this.snapshot.tenantId, sceneId: scene.id }) });
+      const registration = await fetch("/v1/overlay/scenes/register", { method: "POST", headers: { "content-type": "application/json", "x-spmt-tenant": this.snapshot.tenantId }, body: JSON.stringify({ tenantId: this.snapshot.tenantId, sceneId: scene.id }) });
       if (!registration.ok) throw new Error(`Scene registration failed (${registration.status})`);
       const payload: Record<string, unknown> = { appId: "overlay-bay", widgetId: `scene:${scene.id}` }; if (personal) payload.viewerUserId = this.snapshot.userId;
       const issued = await fetch("/v1/overlay/outputs", { method: "POST", headers: { "content-type": "application/json", "x-spmt-tenant": this.snapshot.tenantId }, body: JSON.stringify(payload) });
       const result = record(await safeJson(issued)); if (!issued.ok) throw new Error(String(result?.message ?? `Output issue failed (${issued.status})`));
+      const grant = record(result?.grant); if (grant) this.snapshot.overlayOutputs = [...(this.snapshot.overlayOutputs ?? []), grant];
       const url = text(result?.browserSourceUrl); if (url) window.prompt("Copy this browser-source URL now. It is intentionally shown only once.", url);
       this.render(bay);
     } catch (error) { showError(error); }
@@ -360,6 +425,29 @@ export class OverlayBayParityController {
   private async copyOutput(output: "public" | "personal") { const url = this.snapshot.tenantOutputs?.[output].url; if (!url) return showError(new Error("Canonical tenant output URL is unavailable")); if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(url); else window.prompt(`Copy ${output} overlay URL`, url); }
 
   private async revoke(grantId: string, bay: HTMLElement) { if (!grantId || !window.confirm("Revoke this browser source?")) return; const response = await fetch(`/v1/overlay/outputs/${encodeURIComponent(grantId)}/revoke`, { method: "POST", headers: { "content-type": "application/json", "x-spmt-tenant": this.snapshot.tenantId }, body: "{}" }); if (!response.ok) showError(new Error(`Revoke failed (${response.status})`)); else { this.snapshot.overlayOutputs = this.snapshot.overlayOutputs.map((item) => text(item.grantId) === grantId ? { ...item, revokedAt: new Date().toISOString() } : item); this.render(bay); } }
+}
+
+// Editor preview follows the browser-source policy: HTTPS or same-origin
+// relative media only (plus data:image), no credentials, no private hosts,
+// so opening the editor cannot make the browser reach a private network.
+function safePreviewUrl(value: unknown, allowDataImage = false) {
+  if (typeof value !== "string") return undefined;
+  const url = value.trim();
+  if (!url || /[\s\0]/.test(url)) return undefined;
+  if (allowDataImage && /^data:image\/(?:png|jpeg|gif|webp|svg\+xml)[;,]/i.test(url)) return url;
+  if (/^\/(?!\/)/.test(url) || /^\.\.?\//.test(url)) return url;
+  let parsed: URL;
+  try { parsed = new URL(url); } catch { return undefined; }
+  if (parsed.protocol !== "https:" || parsed.username || parsed.password || privatePreviewHost(parsed.hostname)) return undefined;
+  return parsed.toString();
+}
+function privatePreviewHost(hostname: string) {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal") || host === "::1" || host === "::" || host.startsWith("fe80:") || (host.startsWith("fc") && host.includes(":")) || (host.startsWith("fd") && host.includes(":"))) return true;
+  const parts = host.split(".");
+  if (parts.length !== 4 || parts.some((part) => !/^\d{1,3}$/.test(part))) return false;
+  const a = Number(parts[0]), b = Number(parts[1]);
+  return a === 0 || a === 10 || a === 127 || a >= 240 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 192 && b === 0) || (a === 198 && (b === 18 || b === 19));
 }
 
 function gridLayers(gameIds: string[], styles: Record<string, unknown>) { const columns = Math.ceil(Math.sqrt(gameIds.length)); const rows = Math.ceil(gameIds.length / columns); const width = 100 / columns; const height = 100 / rows; return gameIds.map((gameId, index) => ({ gameId, enabled: true, zIndex: index, x: (index % columns) * width, y: Math.floor(index / columns) * height, width, height, opacity: 1, style: ["compact","minimal"].includes(String(styles[gameId])) ? String(styles[gameId]) : "full" })); }
