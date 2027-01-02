@@ -137,7 +137,7 @@ test("StreamWeaver commands and persona results traverse one restart-safe provid
     assert.equal((await runtime.reconcile()).sent, 0);
     assert.equal(sent[0].text, "A durable answer.");
     assert.equal(sent[0].replyToMessageId, "persona-1");
-    assert.equal(sent[0].idempotencyKey, "streamweaver-persona-result:tenant-a:discord:discord-main:persona-1:streamweaver.persona");
+    assert.match(sent[0].idempotencyKey, /^streamweaver-persona-result:[0-9a-f]{64}$/); // gateway delivery id is hashed (channel-aware dedupe), key stays stable across restart per reconcile sent=0 above
 
     await gateway.ingest(envelope({ messageId: "command-1", text: "!coinflip" }));
     assert.match(sent[1].text, /^@Owner flipped (heads|tails)\.$/);

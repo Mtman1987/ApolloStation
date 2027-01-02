@@ -143,6 +143,11 @@ export class SqliteProviderConnectionStore {
   }
 
   saveCursor(connection: ProviderConnectionConfigV1, owner: string, cursor: string, now: string): void {
+    if (cursor === "") { // driver-declared dead session: next open identifies fresh
+      const cleared = this.db.prepare("UPDATE provider_connections SET cursor=NULL,updated_at=? WHERE id=? AND lease_owner=?").run(iso(now), connectionKey(connection), owner);
+      if (!cleared.changes) throw new Error("Provider connection lease was lost");
+      return;
+    }
     if (!cursor || cursor.length > 2_000) throw new Error("Provider cursor is invalid");
     const result = this.db.prepare("UPDATE provider_connections SET cursor=?,updated_at=? WHERE id=? AND lease_owner=?").run(cursor, iso(now), connectionKey(connection), owner);
     if (!result.changes) throw new Error("Provider connection lease was lost");
