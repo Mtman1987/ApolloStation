@@ -53,3 +53,20 @@ test("a bound Twitch service still runs and reports real success", async () => {
     TwitchHandlers.setTwitchService(undefined);
   }
 });
+
+test("get user info never fake-succeeds on missing user or a rejected lookup", async () => {
+  const ctx = { tenantId: "tenant-a" };
+  const missing = await TwitchHandlers.handleTwitchGetUserInfo({}, ctx);
+  assert.equal(missing.success, false);
+  assert.match(missing.error, /needs a user name/);
+  TwitchHandlers.setTwitchService({
+    getUserInfo: async () => { throw new Error("helix rejected"); },
+  });
+  try {
+    const rejected = await TwitchHandlers.handleTwitchGetUserInfo({ userName: "someone" }, ctx);
+    assert.equal(rejected.success, false);
+    assert.match(rejected.error, /Failed to get user info/);
+  } finally {
+    TwitchHandlers.setTwitchService(undefined);
+  }
+});

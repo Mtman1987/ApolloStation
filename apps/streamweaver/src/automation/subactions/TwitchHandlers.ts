@@ -263,24 +263,11 @@ export class TwitchHandlers {
     
     console.log(`[Twitch] Get user info: ${userName}`);
     
-    // If no username provided, set empty variables and continue
+    // No username and no trigger user: fail plainly instead of
+    // reporting success with invented empty variables for a lookup
+    // that never happened.
     if (!userName) {
-      console.log(`[Twitch] No username provided for Get User Info, setting empty variables`);
-      return { 
-        success: true, 
-        variables: {
-          targetUser: '',
-          targetUserId: '',
-          targetUserName: '',
-          targetDisplayName: '',
-          targetUserType: '',
-          targetBroadcasterType: '',
-          targetDescription: '',
-          targetProfileImage: '',
-          targetCreatedAt: '',
-          accountCreated: ''
-        }
-      };
+      return { success: false, error: 'Get user info needs a user name, so no lookup was done.' };
     }
     
     try {
@@ -317,22 +304,9 @@ export class TwitchHandlers {
         }
       };
     } catch (error) {
-      console.log(`[Twitch] Get User Info failed for '${userName}', setting empty variables`);
-      return { 
-        success: true, 
-        variables: {
-          targetUser: '',
-          targetUserId: '',
-          targetUserName: '',
-          targetDisplayName: '',
-          targetUserType: '',
-          targetBroadcasterType: '',
-          targetDescription: '',
-          targetProfileImage: '',
-          targetCreatedAt: '',
-          accountCreated: ''
-        }
-      };
+      // A rejected lookup fails plainly; it never reports success
+      // with invented empty variables.
+      return { success: false, error: `Failed to get user info for '${userName}': ${error}` };
     }
   }
 
