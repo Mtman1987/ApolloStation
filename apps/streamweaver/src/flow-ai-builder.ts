@@ -12,9 +12,20 @@ export const STREAMWEAVER_AI_FLOW_REPAIR_LIMIT=2;
 export function buildStreamWeaverAiFlowPrompt(idea: string, context: StreamWeaverAiFlowPromptContextV1 = {}) {
   const suiteGroups=new Map<string,string[]>();
   for(const item of SPMT_SUITE_ACTION_CATALOG){const key=`${item.minimumRole}/${item.risk}`,group=suiteGroups.get(key)??[];group.push(item.id);suiteGroups.set(key,group);}
-  const suite = [...suiteGroups].map(([authority,ids])=>`[${authority}] ${ids.join(",")}`).join("; ");
-  const native = STREAMWEAVER_DONOR_COMMANDS.filter(item=>item.donorId!=="secure-choice-session").map((item) => `${item.donorId}=${item.trigger}`).join(",");
-  const deviceActions = Object.entries(DEVICE_AUTOMATION_ACTIONS).map(([action, capability]) => `${action}:${capability}`).join(",");
+  // Lossless compact catalog encoding: every registered tool stays listed, but
+  // repeated prefixes/capabilities and derivable native triggers are stated
+  // once so the complete catalog fits the 8,000-character developer budget
+  // alongside a maximum-length idea and maximum device/connection context.
+  const suite = [...suiteGroups].map(([authority,ids])=>{
+    const byPrefix=new Map<string,string[]>();
+    for(const id of ids){const dot=id.indexOf("."),prefix=id.slice(0,dot),group=byPrefix.get(prefix)??[];group.push(id.slice(dot+1));byPrefix.set(prefix,group);}
+    return `[${authority}] ${[...byPrefix].map(([prefix,suffixes])=>`${prefix}{${suffixes.join(",")}}`).join(",")}`;
+  }).join("; ");
+  const native = STREAMWEAVER_DONOR_COMMANDS.filter(item=>item.donorId!=="secure-choice-session")
+    .map((item) => item.trigger===`!${item.donorId.replaceAll("-","")}` ? item.donorId : `${item.donorId}=${item.trigger}`).join(",");
+  const deviceGroups=new Map<string,string[]>();
+  for(const [action,capability] of Object.entries(DEVICE_AUTOMATION_ACTIONS)){const group=deviceGroups.get(capability)??[];group.push(action);deviceGroups.set(capability,group);}
+  const deviceActions = [...deviceGroups].map(([capability,actions])=>`${capability}{${actions.join(",")}}`).join(";");
   const devices = context.devices?.slice(0, 40).flatMap((value) => {
     const item = record(value), id = clean(item?.deviceId);
     return id ? [`${id}:${clean(item?.kind) || "device"}:${list(item?.capabilities).join("+")}`] : [];
@@ -38,9 +49,9 @@ export function buildStreamWeaverAiFlowPrompt(idea: string, context: StreamWeave
     "Templates: %userName% %user% %message% %rawInput% %args% %targetUser% {{args.0}} {{vars.name}} {{name}}. saveAs outputs feed later steps.",
     "Flow Code is the safe pure gap filler inside string fields: {{= argsText | trim | upper }}. Sources message,argsText,userName,user,targetUser,lastOutput,args[n],argN,vars.name,literals. Ops trim,lower,upper,string,number,length,add,subtract,multiply,divide,mod,abs,round,floor,ceil,min,max,contains,startsWith,endsWith,replace,slice,split,join,pick,default,json. No network/files/secrets/eval/JS.",
     "Prefer registered native/run-action/device/AI tools over Flow Code. Never invent tool IDs, devices, connections, secrets, provider APIs or hidden routes. If capability is missing, build the supported portion and say what setup is missing in description.",
-    `Suite actions: ${suite}`,
-    `Native commands: ${native}`,
-    `Device actions: ${deviceActions}`,
+    `Suite actions (prefix{suffix,...} expands to prefix.suffix): ${suite}`,
+    `Native commands donorId (trigger=!donorId without hyphens unless =trigger shown): ${native}`,
+    `Device actions by capability{action,...}: ${deviceActions}`,
     `Paired devices: ${devices}`,
     `Chat connections: ${connections}`,
   ].join("\n");
@@ -63,4 +74,4 @@ export function buildStreamWeaverAiFlowRepairPrompt(originalPrompt:string,invali
 
 function record(value: unknown) { return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined; }
 function clean(value: unknown) { return typeof value === "string" ? value.replace(/[\r\n\0,:+]/g, "").trim().slice(0, 160) : ""; }
-function list(value: unknown) { return Array.isArray(value) ? value.flatMap((item) => typeof item === "string" ? [clean(item)] : []).filter(Boolean).slice(0, 20) : []; }
+function list(value: unknown) { return Array.isArray(value) ? [...new Set(value.flatMap((item) => typeof item === "string" ? [clean(item)] : []).filter(Boolean))].slice(0, 20) : []; }
