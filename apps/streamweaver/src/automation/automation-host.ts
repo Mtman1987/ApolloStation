@@ -201,10 +201,19 @@ export interface AutomationHostServices {
     actionId: string,
     state: "enable" | "disable" | "toggle",
   ) => boolean;
-  /** Lists a tenant's automation commands for the donor's command-list helper. */
+  /** Lists a tenant's automation commands for the donor's command-list helper.
+   * The id is the command-to-action link Process Voice Command needs:
+   * enabled actions carry it on their COMMAND triggers. */
   commandsList?: (
     tenantId: string,
-  ) => Array<{ command: string; enabled: boolean }>;
+  ) => Array<{ id?: string; command: string; enabled: boolean }>;
+  /** Executes one already-matched tenant command through the tenant
+   * engine, so grant rules, cooldowns, enabled actions, and the
+   * command-trigger action lookup stay on the existing command road. */
+  executeCommand?: (
+    tenantId: string,
+    request: AutomationExecuteCommandRequest,
+  ) => Promise<AutomationExecuteCommandResult>;
   /** Performs Twitch moderation through the tenant's SPMT provider grant. */
   twitchModeration?: (
     request: AutomationTwitchModerationRequest,
@@ -1267,9 +1276,25 @@ export async function initiatePokemonTrade(
   }
 }
 
+export interface AutomationExecuteCommandRequest {
+  commandId: string;
+  user?: string;
+  message: string;
+  platform?: string;
+  /** Run Action / voice-command stack, carried so a command whose
+   * action contains Process Voice Command cannot recurse into itself. */
+  actionStack?: string[];
+}
+
+export interface AutomationExecuteCommandResult {
+  executed: boolean;
+  actionCount: number;
+  reason?: string;
+}
+
 export async function getAllAutomationCommands(
   tenantId?: string,
-): Promise<Array<{ command: string; enabled: boolean }>> {
+): Promise<Array<{ id?: string; command: string; enabled: boolean }>> {
   // Unbound must not look like "this tenant has no commands": the
   // consumer binds commandsList to the tenant engine's CommandManager,
   // and a host without it cannot answer honestly.
@@ -1279,6 +1304,21 @@ export async function getAllAutomationCommands(
     );
   }
   return services.commandsList(requireTenant(tenantId));
+}
+
+/** Executes a matched command through the tenant engine. Unbound must
+ * not look like a command that ran: Process Voice Command fails
+ * plainly instead of reporting a match as an execution. */
+export async function executeAutomationCommand(
+  request: AutomationExecuteCommandRequest,
+  tenantId?: string,
+): Promise<AutomationExecuteCommandResult> {
+  if (!services.executeCommand) {
+    throw new Error(
+      "Command execution is not connected to the Apollo automation host, so the matched command was not executed.",
+    );
+  }
+  return services.executeCommand(requireTenant(tenantId), request);
 }
 
 export function toggleWelcomeWagonMode(

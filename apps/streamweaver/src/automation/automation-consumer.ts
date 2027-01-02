@@ -145,9 +145,21 @@ export class StreamWeaverAutomationConsumer {
           .getCommandManager()
           .getAllCommands()
           .map((command) => ({
+            id: command.id,
             command: command.command,
             enabled: command.enabled,
           })),
+      executeCommand: (tenantId, request) =>
+        this.engineFor(tenantId).executeCommandById(request.commandId, {
+          type: "command",
+          platform: request.platform ?? "voice",
+          ...(request.user !== undefined ? { user: request.user } : {}),
+          message: request.message,
+          tenantId,
+          ...(request.actionStack !== undefined
+            ? { actionStack: request.actionStack }
+            : {}),
+        }),
       ...(options.twitchModeration
         ? { twitchModeration: options.twitchModeration }
         : {}),

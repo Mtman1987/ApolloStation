@@ -11,6 +11,14 @@ export interface AutomationEvent {
   message?: string;
   data?: any;
   tenantId?: string;
+  /** Internal recursion stack carried into the action context. */
+  actionStack?: string[];
+}
+
+export interface AutomationCommandExecutionResult {
+  executed: boolean;
+  actionCount: number;
+  reason?: string;
 }
 
 export class AutomationEngine {
@@ -46,7 +54,49 @@ export class AutomationEngine {
     }
 
     console.log(`[AutomationEngine] Found command: ${command.name} (ID: ${command.id})`);
+    await this.executeMatchedCommand(command, event);
+  }
 
+  /**
+   * Executes an already-matched command by id for Process Voice
+   * Command. Voice is an internal source, so the chat platform-source
+   * bitfield is not rechecked here; the command must still exist and
+   * be enabled, and grant rules, cooldowns, enabled COMMAND-trigger
+   * actions, argument parsing, and cooldown recording are exactly the
+   * chat command road's. A command with no enabled action, a denied
+   * grant, a cooldown, or a recursive voice dispatch reports plainly
+   * instead of looking executed.
+   */
+  async executeCommandById(
+    commandId: string,
+    event: AutomationEvent,
+  ): Promise<AutomationCommandExecutionResult> {
+    const command = this.commandManager.getCommand(commandId);
+    if (!command || !command.enabled) {
+      return {
+        executed: false,
+        actionCount: 0,
+        reason: `Process Voice Command: matched command ${commandId} is missing or disabled, so nothing was executed.`,
+      };
+    }
+    const marker = `voice-command:${command.id}`;
+    if ((event.actionStack ?? []).includes(marker)) {
+      return {
+        executed: false,
+        actionCount: 0,
+        reason: `Process Voice Command: prevented recursive voice dispatch of ${command.command}.`,
+      };
+    }
+    return this.executeMatchedCommand(command, {
+      ...event,
+      actionStack: [...(event.actionStack ?? []), marker],
+    });
+  }
+
+  private async executeMatchedCommand(
+    command: Command,
+    event: AutomationEvent,
+  ): Promise<AutomationCommandExecutionResult> {
     // Donor grant rules: a SPECIFIC_USERS_GROUPS command runs only for its
     // permitted users or members of its permitted groups (the groups the
     // Twitch group sub-actions maintain). EVERYONE commands, the default,
@@ -54,13 +104,21 @@ export class AutomationEngine {
     // rather than silently becoming public.
     if (!(await this.isCommandPermitted(command, event))) {
       console.log(`[AutomationEngine] User ${event.user || '(none)'} is not permitted to run command ${command.name}`);
-      return;
+      return {
+        executed: false,
+        actionCount: 0,
+        reason: `Process Voice Command: ${event.user || 'this user'} is not permitted to run ${command.command}, so nothing was executed.`,
+      };
     }
 
     // Check cooldowns
     if (!this.checkCooldowns(command, event.user || '')) {
       console.log(`[AutomationEngine] Command ${command.name} is on cooldown`);
-      return;
+      return {
+        executed: false,
+        actionCount: 0,
+        reason: `Process Voice Command: ${command.command} is on cooldown, so nothing was executed.`,
+      };
     }
 
     // Find actions triggered by this command
@@ -69,6 +127,13 @@ export class AutomationEngine {
     });
 
     console.log(`[AutomationEngine] Found ${actions.length} actions for command ${command.name}`);
+    if (actions.length === 0) {
+      return {
+        executed: false,
+        actionCount: 0,
+        reason: `Process Voice Command: ${command.command} has no enabled action, so nothing was executed.`,
+      };
+    }
 
     // Execute all matching actions
     for (const action of actions) {
@@ -77,6 +142,7 @@ export class AutomationEngine {
 
     // Set cooldowns
     this.setCooldowns(command, event.user || '');
+    return { executed: true, actionCount: actions.length };
   }
 
   private async processStreamEvent(event: AutomationEvent): Promise<void> {
@@ -113,7 +179,7 @@ export class AutomationEngine {
         rawInput,
       },
       breakRequested: false,
-      actionStack: [],
+      actionStack: [...(event.actionStack ?? [])],
     };
 
     context.runActionById = async (actionId: string): Promise<boolean> => {
