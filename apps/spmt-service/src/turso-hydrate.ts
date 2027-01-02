@@ -344,8 +344,9 @@ export async function hydrateSpmtFromTurso(options: { authority: AuthorityLike; 
     const flushXp = () => {
       if (!pending.length) return;
       if (appendXpBatch) {
-        try { const inserted = appendXpBatch(pending.splice(0)); counters.inserted += inserted; }
-        catch { counters.skipped += pending.length; pending.length = 0; }
+        const batch = pending.splice(0);
+        try { const inserted = appendXpBatch(batch); counters.inserted += inserted; counters.skipped += batch.length - inserted; }
+        catch { counters.skipped += batch.length; }
       } else {
         for (const event of pending.splice(0)) { try { appendXp(event); counters.inserted++; } catch { counters.skipped++; } }
       }

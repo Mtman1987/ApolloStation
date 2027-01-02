@@ -314,7 +314,18 @@ export class AuthorityService {
       if (!Number.isSafeInteger(input.delta) || input.delta === 0) throw new AuthorityValidationError("XP delta must be a non-zero safe integer");
       if (input.eventType !== undefined) requireId(input.eventType, "eventType");
       const existing = this.store.findIdempotent<XpEventV1>("xp", input.tenantId, input.idempotencyKey);
-      if (existing) return { duplicate: true, value: existing };
+      if (existing) {
+        // Provenance reconciliation: a replay must carry the same terms.
+        // Silently returning another user/delta/source event would mask a
+        // producer key collision and leave surfaces disagreeing about what
+        // the canonical ledger actually recorded.
+        if (existing.userId !== input.userId || existing.delta !== input.delta || existing.sourceAppId !== input.sourceAppId
+          || (existing.eventType ?? undefined) !== (input.eventType ?? undefined)
+          || (existing.metadata?.lifetimeEligible === false) !== (input.metadata?.lifetimeEligible === false)) {
+          throw new AuthorityConflictError("XP award identifier was used with different terms");
+        }
+        return { duplicate: true, value: existing };
+      }
       const event: XpEventV1 = { ...cloneJson(input), id: this.idFactory("xp"), createdAt: this.now() };
       this.store.appendXp(event);
       this.store.putIdempotent("xp", input.tenantId, input.idempotencyKey, event);
@@ -323,8 +334,13 @@ export class AuthorityService {
   }
 
   getXpBalance(tenantId: string, userId: string) {
+    requireId(tenantId, "tenantId"); requireId(userId, "userId");
     this.refreshXpTotalsCache();
-    return this.xpTotalsCache.get(`${tenantId}\0${userId}`)?.spendableXp ?? 0;
+    // Same clamp as wallet/leaderboard: the raw ledger net may go negative
+    // on a migration adjustment, but every surface must show one exact
+    // canonical balance. The negative net is not maxed away in the cache,
+    // so a later award still offsets it before spendable XP rises.
+    return Math.max(0, this.xpTotalsCache.get(`${tenantId}\0${userId}`)?.spendableXp ?? 0);
   }
 
   /** Outstanding spendable units, never lifetime earnings. Only the aggregate leaves authority. */
