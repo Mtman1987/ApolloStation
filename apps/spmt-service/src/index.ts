@@ -1618,7 +1618,7 @@ function ensureDshIdentity(auth: AuthService, credential: string, production:boo
   auth.reconcileServiceIdentity({ serviceId: "discord-stream-hub", credential, scopes: ["events:read", "assistants:invoke", "jobs:write", "identity:read", "providers:grant", "events:write", "jobs:read", "jobs:work", "runtime:write", "commlink:read", "commlink:write", ...(production?["xp:read","xp:write","identity:write","identity:onboard"]:[])], tenantMode: "any" });
 }
 function ensureNebulaArcadeIdentity(auth: AuthService, credential: string) {
-  auth.reconcileServiceIdentity({ serviceId: "nebula-arcade", credential, scopes: ["events:write", "xp:write", "runtime:write", "jobs:read", "jobs:write"], tenantMode: "any" });
+  auth.reconcileServiceIdentity({ serviceId: "nebula-arcade", credential, scopes: ["events:write", "xp:read", "xp:write", "runtime:write", "jobs:read", "jobs:write"], tenantMode: "any" });
 }
 function ensureHearMeOutIdentity(auth: AuthService, credential: string) {
   auth.reconcileServiceIdentity({ serviceId: "hearmeout", credential, scopes: ["identity:read", "assistants:read", "assistants:invoke", "providers:grant", "events:write", "jobs:read", "jobs:write", "jobs:work", "runtime:write"], tenantMode: "any" });

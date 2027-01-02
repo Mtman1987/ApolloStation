@@ -43,7 +43,7 @@ export function nebulaGuideReplies(text: string, activeGameIds: readonly string[
   const kind = parsed.command === "rules" ? "rules" : "commands";
   const ids = parsed.gameId ? [parsed.gameId] : activeGameIds;
   const replies = ids.map(id => { const guide = nebulaGameGuide(id); return `${guide.game.name}: ${kind === "rules" ? guide.rules : guide.commands.join(" · ")}`; });
-  if(!parsed.gameId)replies.push("spmt join joins the player pool across chats; spmt leave leaves it. spmt <game> leave skips one game. spmt score shows active-game scores; spmt points shows your wallet; spmt leaderboard shows Game Points leaders.");
+  if(!parsed.gameId)replies.push("spmt join joins the player pool across chats; spmt leave leaves it. spmt <game> leave skips one game. spmt score shows active-game scores; spmt points shows your SPMT XP wallet; spmt leaderboard shows SPMT XP leaders.");
   replies.push(`${kind === "rules" ? "All game rules" : "All game commands"}${!ids.length ? " — no games are active in this channel" : ""}: ${nebulaGuideLink(kind, publicOrigin, parsed.gameId)}`);
   return replies;
 }
