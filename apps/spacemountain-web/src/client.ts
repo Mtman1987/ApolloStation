@@ -2,7 +2,7 @@ import type { SpaceMountainShellSnapshotV1 } from "@spmt/spacemountain";
 import { SpmtApiError, SpmtClient } from "@spmt/sdk";
 import { saveRestreamLogin } from "@spmt/sdk/provider-identity";
 import type { AppCatalogRegistrationV1, OperationsLogV1 } from "@spmt/contracts";
-import { SpaceMountainShellController, buildAppFrameTarget, type SpaceMountainAppCardV1 } from "@spmt/spacemountain";
+import { SpaceMountainShellController, buildAppFrameTarget, shipyardRegistrySignature, type SpaceMountainAppCardV1 } from "@spmt/spacemountain";
 import { SpaceMountainShellUi } from "@spmt/spacemountain/ui";
 import { SpaceMountainSessionRecoveryGate, classifySpaceMountainSessionFailure } from "./session-resilience.js";
 import { createBrowserEcosystemEggCompletionQueue, EcosystemEggRetryCoordinator, reconcileEcosystemEggCompletions } from "./egg-completion-retry.js";
@@ -208,6 +208,7 @@ window.addEventListener("online", () => void retryEggCompletions());
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") void retryEggCompletions(); });
 let watchingWorkspace = false;
 let watchingEvents = false;
+let watchingRegistry = false;
 async function watchWorkspace() {
   if (watchingWorkspace || !currentPrincipal || loading || document.visibilityState !== "visible") return;
   watchingWorkspace = true;
@@ -351,7 +352,7 @@ async function loadShell() {
   try {
     const principal = parsePrincipal(await spmt.getSession());
     const snapshot = await controller.load({ tenantId: principal.tenantIds[0]!, userId: principal.actorId });
-    registryFingerprint = registrySignature(snapshot.apps);
+    registryFingerprint = shipyardRegistrySignature(snapshot.apps);
     registeredAppIds = new Set(snapshot.apps.map((app) => app.appId));
     currentPrincipal = principal;
     void retryEggCompletions();
@@ -942,16 +943,18 @@ async function watchEvents() {
   finally { watchingEvents = false; }
 }
 async function watchRegistry() {
-  if (!currentPrincipal || loading || document.visibilityState !== "visible") return;
+  if (watchingRegistry || !currentPrincipal || loading || document.visibilityState !== "visible") return;
+  watchingRegistry = true;
   try {
-    const apps = await spmt.listApps();
-    const next = registrySignature(apps);
+    const next = await controller.loadRegistrySignature(currentPrincipal.tenantIds[0]!);
     if (next !== registryFingerprint) {
       setStatus("SPMT published a registry change · refreshing Shipyard…", "working");
       await loadShell();
     }
   } catch (error) {
     setStatus(`Registry watch degraded · ${message(error)}`, "error");
+  } finally {
+    watchingRegistry = false;
   }
 }
 
@@ -1104,10 +1107,6 @@ function authInput(form: HTMLFormElement) {
 function requirePrincipal() {
   if (!currentPrincipal) throw new Error("Sign in to your SPMT account first.");
   return currentPrincipal;
-}
-
-function registrySignature(apps: Array<{ appId?: unknown; name?: unknown; version?: unknown }>) {
-  return JSON.stringify(apps.map((app) => [String(app.appId ?? ""), String(app.name ?? ""), String(app.version ?? "")]).sort((left, right) => left[0]!.localeCompare(right[0]!)));
 }
 
 function messageCard(value: Record<string, unknown>) {

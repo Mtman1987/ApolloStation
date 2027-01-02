@@ -245,6 +245,12 @@ export class SpaceMountainShellController {
     return this.spmt.disableApp(tenantId, appId);
   }
 
+  async loadRegistrySignature(tenantId: string) {
+    requireId(tenantId, "tenantId");
+    const [apps, installs] = await Promise.all([this.spmt.listApps(), this.spmt.listInstalls(tenantId)]);
+    return shipyardRegistrySignature(joinApps(records(apps), records(installs)));
+  }
+
   async saveWorkspace(tenantId: string, expectedRevision: number, patch: Record<string, unknown>) {
     return this.spmt.updateWorkspaceProfile(tenantId, expectedRevision, patch);
   }
@@ -318,6 +324,26 @@ export class SpaceMountainShellController {
   }
 }
 
+export function shipyardRegistrySignature(apps: readonly SpaceMountainAppCardV1[]): string {
+  return JSON.stringify(
+    [...apps]
+      .sort((left, right) => left.appId.localeCompare(right.appId))
+      .map((app) => [
+        app.appId,
+        app.name,
+        app.description,
+        app.version,
+        app.launchUrl,
+        app.iconUrl ?? "",
+        [...app.surfaces].sort(),
+        [...app.allowedScopes].sort(),
+        app.installed,
+        app.enabled,
+        [...app.grantedScopes].sort(),
+      ]),
+  );
+}
+
 export function resolveShellAppLaunchUrl(app: SpaceMountainAppCardV1): string {
   const shellOrigin = typeof window === "undefined" ? "https://spacemountain.live" : window.location.origin;
   const target = new URL(app.launchUrl, shellOrigin);
@@ -354,7 +380,7 @@ export function buildAppFrameTarget(app: SpaceMountainAppCardV1, tenantId: strin
       appId: app.appId,
       surfaceMode: mode,
       tenantId: requireId(tenantId, "tenantId"),
-      requestedScopes: [...app.grantedScopes],
+      requestedScopes: app.grantedScopes.filter((scope) => app.allowedScopes.includes(scope)),
     },
   };
 }
@@ -370,6 +396,7 @@ function joinApps(apps: Array<Record<string, unknown>>, installs: Array<Record<s
   return apps.map((app) => {
     const appId = String(app.appId ?? "");
     const install = installByApp.get(appId);
+    const allowedScopes = strings(app.allowedScopes);
     return {
       appId,
       name: String(app.name ?? appId),
@@ -378,10 +405,10 @@ function joinApps(apps: Array<Record<string, unknown>>, installs: Array<Record<s
       launchUrl: String(app.launchUrl ?? ""),
       ...(typeof app.iconUrl === "string" && app.iconUrl ? { iconUrl: app.iconUrl } : {}),
       surfaces: surfaceModes(app.surfaces),
-      allowedScopes: strings(app.allowedScopes),
+      allowedScopes,
       installed: Boolean(install),
       enabled: Boolean(install?.enabled),
-      grantedScopes: strings(install?.grantedScopes),
+      grantedScopes: strings(install?.grantedScopes).filter((scope) => allowedScopes.includes(scope)),
     };
   }).sort((a, b) => a.name.localeCompare(b.name));
 }
