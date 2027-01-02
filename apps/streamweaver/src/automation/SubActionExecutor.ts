@@ -17,7 +17,6 @@ import {
   listUserVariables,
   setGlobalVariable,
   setUserVariable,
-  writeAutomationFile,
 } from './automation-variables-store.js';
 import { toggleWelcomeWagonMode } from './automation-host.js';
 
@@ -400,7 +399,11 @@ export class SubActionExecutor {
         } else if (legacyType === 'pokemon-collection-view') {
         result = await this.handlePokemonCollectionView(subAction, context);
         } else {
-        return await this.executeLegacySubAction(subAction, context);
+        // Every registered type is routed above, so anything reaching
+        // here is unknown and did nothing; fail plainly instead of
+        // reporting success (tests/automation-unknown-subaction).
+        console.warn(`Unknown sub-action type: ${subAction.type}`);
+        return false;
         }
       }
 
@@ -489,59 +492,6 @@ export class SubActionExecutor {
   }
 
   /**
-   * Legacy sub-action execution for backward compatibility
-   */
-  private async executeLegacySubAction(subAction: SubAction, context: ExecutionContext): Promise<boolean> {
-    switch (subAction.type) {
-      case SubActionType.SEND_MESSAGE:
-        return await this.executeSendMessage(subAction, context);
-      
-      case SubActionType.WAIT:
-        return await this.executeWait(subAction, context);
-      
-      case SubActionType.SET_ARGUMENT:
-        return this.executeSetArgument(subAction, context);
-      
-      case SubActionType.SET_GLOBAL_VAR:
-        return await this.executeSetGlobalVar(subAction, context);
-      
-      case SubActionType.GET_GLOBAL_VAR:
-        return await this.executeGetGlobalVar(subAction, context);
-      
-      case SubActionType.HTTP_REQUEST:
-        return await this.executeHttpRequest(subAction, context);
-      
-      case SubActionType.WRITE_TO_FILE:
-        return await this.executeWriteToFile(subAction, context);
-      
-      case SubActionType.GET_USER_INFO:
-        return await this.executeGetUserInfo(subAction, context);
-      
-      default:
-        // An unrouted/unknown type did nothing, so it must fail plainly
-        // instead of reporting success (tests/automation-unknown-subaction).
-        console.warn(`Unknown sub-action type: ${subAction.type}`);
-        return false;
-    }
-  }
-
-  private async executeSendMessage(subAction: SubAction, context: ExecutionContext): Promise<boolean> {
-    const text = this.replaceVariables(subAction.text || '', context);
-    const useBot = subAction.useBot ?? false;
-    
-    // Send message to appropriate platform
-    if (context.platform === 'twitch') {
-      // Send to Twitch chat
-      console.log(`[Twitch${useBot ? ' Bot' : ''}] ${text}`);
-    } else if (context.platform === 'discord') {
-      // Send to Discord
-      console.log(`[Discord${useBot ? ' Bot' : ''}] ${text}`);
-    }
-    
-    return true;
-  }
-
-  /**
    * AI Conversation with Memory (registry id 7010): one turn through
    * the SPMT community assistant with remember=true on a stable
    * per-user conversation id, so the server-side two-tier memory
@@ -623,132 +573,6 @@ export class SubActionExecutor {
     const stored = await listUserVariables(username, tenantId);
     const generation = Number(stored.aiMemoryGeneration);
     return Number.isSafeInteger(generation) && generation >= 0 ? generation : 0;
-  }
-
-  private async executeWait(subAction: SubAction, context: ExecutionContext): Promise<boolean> {
-    const value = parseInt(this.replaceVariables(subAction.value?.toString() || '1000', context));
-    const maxValue = parseInt(this.replaceVariables(subAction.maxValue?.toString() || '0', context));
-    const random = subAction.random ?? false;
-    
-    let waitTime = value;
-    if (random && maxValue > value) {
-      waitTime = Math.floor(Math.random() * (maxValue - value + 1)) + value;
-    }
-    
-    await new Promise(resolve => setTimeout(resolve, waitTime));
-    return true;
-  }
-
-  private executeSetArgument(subAction: SubAction, context: ExecutionContext): boolean {
-    const variableName = subAction.variableName || '';
-    const value = this.replaceVariables(subAction.value?.toString() || '', context);
-    
-    this.executionArgs.set(variableName, value);
-    if (context.args) {
-      context.args[variableName] = value;
-    }
-    
-    return true;
-  }
-
-  private async executeSetGlobalVar(subAction: SubAction, context: ExecutionContext): Promise<boolean> {
-    const variableName = subAction.variableName || '';
-    const value = this.replaceVariables(subAction.value?.toString() || '', context);
-    const persisted = subAction.persisted ?? false;
-    
-    this.globalVariables.set(variableName, value);
-    
-    if (persisted) {
-      await setGlobalVariable(variableName, value, context.tenantId);
-    }
-    
-    return true;
-  }
-
-  private async executeGetGlobalVar(subAction: SubAction, context: ExecutionContext): Promise<boolean> {
-    const variableName = subAction.variableName || '';
-    const destinationVariable = subAction.destinationVariable || variableName;
-    const defaultValue = subAction.defaultValue;
-    
-    let value = this.globalVariables.get(variableName);
-    
-    if (value === undefined && subAction.persisted) {
-      const stored = await listGlobalVariables(context.tenantId);
-      value = stored[variableName] ?? defaultValue;
-      this.globalVariables.set(variableName, value);
-    }
-    
-    if (value === undefined) {
-      value = defaultValue;
-    }
-    
-    this.executionArgs.set(destinationVariable, value);
-    if (context.args) {
-      context.args[destinationVariable] = value;
-    }
-    
-    return true;
-  }
-
-  private async executeHttpRequest(subAction: SubAction, context: ExecutionContext): Promise<boolean> {
-    const url = this.replaceVariables(subAction.url || '', context);
-    const variableName = subAction.variableName || 'httpResponse';
-    const headers = subAction.headers || {};
-    const parseAsJson = subAction.parseAsJson ?? false;
-    
-    try {
-      const response = await fetch(url, { headers });
-      let result = await response.text();
-      
-      if (parseAsJson) {
-        try {
-          result = JSON.parse(result);
-        } catch {
-          // Keep as text if JSON parsing fails
-        }
-      }
-      
-      this.executionArgs.set(variableName, result);
-      if (context.args) {
-        context.args[variableName] = result;
-      }
-      
-      return true;
-    } catch (error) {
-      console.error('HTTP request failed:', error);
-      return false;
-    }
-  }
-
-  private async executeWriteToFile(subAction: SubAction, context: ExecutionContext): Promise<boolean> {
-    const file = this.replaceVariables(subAction.file || subAction.fileName || '', context);
-    const text = this.replaceVariables(subAction.text || '', context);
-    const append = subAction.append ?? false;
-    return writeAutomationFile(file, text, append, context.tenantId);
-  }
-
-  private async executeGetUserInfo(subAction: SubAction, context: ExecutionContext): Promise<boolean> {
-    const userLogin = this.replaceVariables(subAction.userLogin || context.user || '', context);
-    
-    // Fetch user info from appropriate platform
-    console.log(`Getting user info for: ${userLogin}`);
-    
-    // Mock user data
-    const userData = {
-      targetUser: userLogin,
-      targetUserDisplayName: userLogin,
-      targetUserProfileImageUrl: `https://example.com/avatar/${userLogin}`,
-      targetUserId: '12345'
-    };
-    
-    Object.entries(userData).forEach(([key, value]) => {
-      this.executionArgs.set(key, value);
-      if (context.args) {
-        context.args[key] = value;
-      }
-    });
-    
-    return true;
   }
 
   private replaceVariables(text: string, context: ExecutionContext): string {
