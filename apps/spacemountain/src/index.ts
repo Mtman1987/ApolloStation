@@ -76,6 +76,7 @@ export interface SpaceMountainShellSnapshotV1 {
   stellar: {
     context: Array<Record<string, unknown>>;
     capabilities: Array<Record<string, unknown>>;
+    jobs: Array<Record<string, unknown>>;
   };
   operations: {
     canReadLogs: boolean;
@@ -146,6 +147,7 @@ export class SpaceMountainShellController {
       runtimeStates: this.spmt.listRuntimeStates?.(input.tenantId) ?? Promise.resolve([]),
       stellarContext: this.spmt.listStellarContext(input.tenantId, input.userId),
       stellarCapabilities: this.spmt.listStellarCapabilities(),
+      stellarJobs: this.spmt.listExecutionJobs?.(input.tenantId, { billedUserId: input.userId, limit: 20 }) ?? Promise.resolve([]),
       operationsAccess: operationsAccessTask,
       operationsLogs: operationsAccessTask.then((access) => access.canReadLogs ? this.spmt.listOperationsLogs(input.tenantId, { limit: 100 }) : []),
       operationsCoder: operationsAccessTask.then((access) => access.canReadCoder ? this.spmt.getCoderDescriptor(input.tenantId) : null),
@@ -191,7 +193,7 @@ export class SpaceMountainShellController {
       events: source(failures, ["events"]),
       commlink: source(failures, ["commlink", "commlinkRecipients", "commlinkMessages", "commlinkLive", "forumPosts"]),
       notifications: source(failures, ["notifications"]),
-      stellar: source(failures, ["stellarContext", "stellarCapabilities"]),
+      stellar: source(failures, ["stellarContext", "stellarCapabilities", "stellarJobs"]),
       operations: source(failures, ["operationsAccess", "operationsLogs", "operationsCoder", "operationsCoderJobs"]),
       setup: source(failures, ["setup"]),
     };
@@ -228,7 +230,7 @@ export class SpaceMountainShellController {
       overlayWidgets: records(values.get("overlayWidgets")),
       overlayOutputs: records(values.get("overlayOutputs")),
       runtimeStates: records(values.get("runtimeStates")),
-      stellar: { context: records(values.get("stellarContext")), capabilities: records(values.get("stellarCapabilities")) },
+      stellar: { context: records(values.get("stellarContext")), capabilities: records(values.get("stellarCapabilities")), jobs: records(values.get("stellarJobs")) },
       operations: { ...operationsAccess, logs: presentedOperationsLogs, coder: coderDescriptor(values.get("operationsCoder")), jobs: coderJobs(values.get("operationsCoderJobs")) },
       setupOptions: Array.isArray(setupPayload?.options) ? setupPayload.options.filter(isRecord) : [],
       sources,
