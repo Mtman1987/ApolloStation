@@ -263,14 +263,14 @@ export function createSpmtService(options: SpmtServiceOptions) {
   const outbox = new OutboxDispatcher({
     authority,
     workerId: "spmt-webhooks",
-    deliver: async (record) => data.deliverWebhookEvent(
+    deliver: async (record) => { await data.deliverWebhookEvent(
       { eventId: record.eventId, tenantId: record.tenantId, type: record.topic, payload: record.payload },
       async (url, body, headers) => {
         if (runtimeMode === "sandbox") throw new Error("Sandbox mode blocks outbound webhook delivery");
         const response = await fetchImpl(url, { method: "POST", headers, body });
         if (!response.ok) throw new Error(`Webhook delivery failed with ${response.status}`);
       },
-    ),
+    ); },
   });
 
   // Password sign-in issues the session straight from the profile's stored
