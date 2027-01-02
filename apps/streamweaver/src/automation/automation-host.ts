@@ -49,6 +49,14 @@ export function currentAutomationContext():
   return executionContext.getStore();
 }
 
+/** Discord embed carried by Send Discord Message (registry id 5001)
+ * when its Send as Embed flag is set: the message as the embed
+ * description and the embed color, donor shape. */
+export interface AutomationDiscordEmbed {
+  description: string;
+  color: number;
+}
+
 export interface AutomationTwitchModerationRequest {
   operation: "ban" | "timeout" | "unban";
   userName: string;
@@ -290,8 +298,10 @@ export interface AutomationHostServices {
   ) => Promise<boolean>;
   /** Sends a Discord message through the tenant's SPMT Discord
    * provider grant (the same provider-chat grant Chat Gateway sends
-   * with; its access token is the bot token). */
-  discordSend?: (tenantId: string, channelId: string, message: string) => Promise<void>;
+   * with; its access token is the bot token). The optional embed is
+   * present only when the step's Send as Embed flag is set; unset
+   * sends plain content exactly as before. */
+  discordSend?: (tenantId: string, channelId: string, message: string, embed?: AutomationDiscordEmbed) => Promise<void>;
   /** Sends a Discord DM through the tenant's SPMT Discord provider
    * grant (the same provider-chat grant as discordSend). */
   discordSendDM?: (tenantId: string, userId: string, message: string) => Promise<void>;
@@ -828,13 +838,14 @@ export async function sendDiscordMessage(
   channelId: string,
   message: string,
   tenantId?: string,
+  embed?: AutomationDiscordEmbed,
 ): Promise<void> {
   if (!services.discordSend) {
     throw new Error(
       "Discord message sending is not connected to the Apollo automation host",
     );
   }
-  await services.discordSend(requireTenant(tenantId), channelId, message);
+  await services.discordSend(requireTenant(tenantId), channelId, message, embed);
 }
 
 export async function sendDiscordDM(

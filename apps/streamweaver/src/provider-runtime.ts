@@ -701,12 +701,17 @@ export class StreamWeaverProviderRuntime {
         return response.ok;
       } catch { return false; }
     } : undefined;
-    const discordSend = options.providerGrants && options.allowProviderWrites === true ? async (tenantId: string, channelId: string, message: string): Promise<void> => {
+    const discordSend = options.providerGrants && options.allowProviderWrites === true ? async (tenantId: string, channelId: string, message: string, embed?: { description: string; color: number }): Promise<void> => {
       // Discord caps message content at 2000 characters and channel
       // ids are snowflakes; anything else fails plainly instead of
       // sending a request Discord would reject or truncating silently.
+      // The embed road keeps the same checks: the description is the
+      // message, so the same 1-2000 bound applies, and the color must
+      // be a real 24-bit RGB integer Discord will accept.
       if (!/^\d{5,30}$/.test(channelId.trim())) throw new Error("Discord channelId must be a channel snowflake id.");
       if (!message || message.length > 2000) throw new Error("Discord message must be 1-2000 characters.");
+      if (embed && (!embed.description || embed.description.length > 2000)) throw new Error("Discord embed description must be 1-2000 characters.");
+      if (embed && (!Number.isInteger(embed.color) || embed.color < 0 || embed.color > 0xffffff)) throw new Error("Discord embed color must be a 24-bit RGB integer.");
       const connection = (options.connections ?? []).find((candidate) => candidate.tenantId === tenantId && candidate.provider === "discord" && candidate.desired);
       if (!connection) throw new Error("No desired Discord connection is configured for this tenant.");
       // The same provider-chat grant (gateway + messages:write) Chat
@@ -715,7 +720,14 @@ export class StreamWeaverProviderRuntime {
       // how Chat Gateway registers the shared Discord connection.
       const grant = await options.providerGrants!.issueProviderGrant(tenantId, "discord", connection.providerAccountId ?? connection.channelId, "provider-chat", ["gateway", "messages:write"], 300);
       const fetchImpl = options.providerFetch ?? fetch;
-      const response = await fetchImpl(`https://discord.com/api/v10/channels/${encodeURIComponent(channelId.trim())}/messages`, { method: "POST", headers: { authorization: `Bot ${grant.credential.accessToken}`, "content-type": "application/json", accept: "application/json" }, body: JSON.stringify({ content: message, allowed_mentions: { parse: [] } }), signal: AbortSignal.timeout(15_000) });
+      // Embed set posts an embeds array carrying the description and
+      // color instead of plain content; embed unset posts plain
+      // content exactly as before. Allowed mentions stay fenced off
+      // in both shapes.
+      const payload = embed
+        ? { embeds: [{ description: embed.description, color: embed.color }], allowed_mentions: { parse: [] } }
+        : { content: message, allowed_mentions: { parse: [] } };
+      const response = await fetchImpl(`https://discord.com/api/v10/channels/${encodeURIComponent(channelId.trim())}/messages`, { method: "POST", headers: { authorization: `Bot ${grant.credential.accessToken}`, "content-type": "application/json", accept: "application/json" }, body: JSON.stringify(payload), signal: AbortSignal.timeout(15_000) });
       if (!response.ok) throw new Error(`Discord message send failed with status ${response.status}.`);
     } : undefined;
     const discordSendDM = options.providerGrants && options.allowProviderWrites === true ? async (tenantId: string, userId: string, message: string): Promise<void> => {

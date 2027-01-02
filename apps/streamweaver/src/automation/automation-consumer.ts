@@ -22,6 +22,7 @@ import {
   type AutomationTwitchUserInfoRequest,
   type AutomationAiMemoryRequest,
   type AutomationAiMemoryResult,
+  type AutomationDiscordEmbed,
   type AutomationPlaySoundRequest,
   type AutomationYouTubeStreamInfo,
 } from "./automation-host.js";
@@ -77,7 +78,7 @@ export interface StreamWeaverAutomationConsumerOptions {
   twitchPoll?: (
     request: AutomationTwitchPollRequest,
   ) => Promise<boolean>;
-  discordSend?: (tenantId: string, channelId: string, message: string) => Promise<void>;
+  discordSend?: (tenantId: string, channelId: string, message: string, embed?: AutomationDiscordEmbed) => Promise<void>;
   discordSendDM?: (tenantId: string, userId: string, message: string) => Promise<void>;
   discordRole?: (tenantId: string, operation: "add" | "remove", guildId: string, userId: string, roleId: string) => Promise<void>;
   discordChannel?: (tenantId: string, operation: "create" | "delete", guildId: string, channelName: string, channelType: string, channelId: string) => Promise<void>;
