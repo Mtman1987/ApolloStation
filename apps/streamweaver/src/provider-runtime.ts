@@ -18,7 +18,7 @@ import { StreamWeaverCommunityRuntime } from "./community-runtime.js";
 import { StreamWeaverDonorWorkflowCommands } from "./donor-workflow-commands.js";
 import { StreamWeaverPokemonStore } from "./pokemon-store.js";
 import {StreamWeaverResearchConversation,streamWeaverResearchIntent} from "./research-mode.js";
-import {createHash} from "node:crypto";
+import {createHash,randomUUID} from "node:crypto";
 import { assertDeviceAutomationPayload, DEVICE_AUTOMATION_ACTIONS } from "@spmt/contracts";
 import { SpmtStreamWeaverTwitchGrantSource } from "./twitch-grants.js";
 import { StreamWeaverTwitchCommandAdapter } from "./twitch-command-adapter.js";
@@ -1197,6 +1197,12 @@ export class StreamWeaverProviderRuntime {
         const next = this.community.settings(tenantId).welcomeMode === "chat" ? "overlay" : "chat";
         this.community.saveSettings(tenantId, { welcomeMode: next });
         return next;
+      },
+      // Play Sound (registry id 1): queue the existing overlay media
+      // playback event for the tenant; the sound-player widget plays
+      // it. Queued only -- playback completion is not reported back.
+      playSound: async (tenantId, request) => {
+        this.community.enqueue(tenantId, `play-sound:${randomUUID()}`, "streamweaver.media.playback.v1", { kind: "sound-player", mediaUrl: request.soundUrl, volume: request.volume, text: "", durationMs: 600000 });
       },
       botName: (tenantId) => this.settings.get(tenantId)?.displayName,
       // %broadcastUser% is the tenant's own Twitch channel login (the

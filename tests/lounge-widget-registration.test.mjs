@@ -29,12 +29,13 @@ test('installed apps register lounge widgets so the editor is not empty', () => 
     { appId: 'hearmeout', enabled: false },
   ]);
   const written = ensureFirstPartyOverlayWidgets(control, 'spacemountainlive', 'https://apollo-node-1.hostless.app');
-  // 20 StreamWeaver widgets + full Lounge + 8 Lounge panels.
-  assert.equal(written, 29);
+  // 21 StreamWeaver widgets (incl. sound-player) + full Lounge + 8 Lounge panels.
+  assert.equal(written, 30);
   assert.ok(control.writes.includes('discord-stream-hub/lounge'));
   assert.ok(control.writes.includes('discord-stream-hub/lounge-main'));
   assert.ok(control.writes.includes('discord-stream-hub/lounge-athena'));
   assert.ok(control.writes.includes('streamweaver/tts-player'));
+  assert.ok(control.writes.includes('streamweaver/sound-player'));
   // Nebula stays client-discovered; disabled apps register nothing.
   assert.ok(!control.writes.some((w) => w.startsWith('nebula-arcade/')));
   assert.ok(!control.writes.some((w) => w.startsWith('hearmeout/')));
