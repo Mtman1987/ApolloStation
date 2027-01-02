@@ -116,11 +116,16 @@ export class SqliteChatGatewayStore {
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const id = messageKey(message);
+      // Rows written before the channel-aware key keep the legacy colon id;
+      // a replay of one of those is still a duplicate, verified field by
+      // field because the legacy join itself can collide distinct tuples.
+      const legacy = this.db.prepare("SELECT body FROM chat_messages WHERE id=?").get(legacyMessageKey(message)) as { body: string } | undefined;
+      if (legacy) { const prior = JSON.parse(legacy.body) as NormalizedChatMessageV1; if (prior.tenantId === message.tenantId && prior.provider === message.provider && prior.connectionId === message.connectionId && prior.channelId === message.channelId && prior.messageId === message.messageId) { this.db.exec("COMMIT"); return { duplicate: true }; } }
       const inserted = Number(this.db.prepare("INSERT INTO chat_messages(id,tenant_id,provider,connection_id,message_id,occurred_at,body) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING").run(id, message.tenantId, message.provider, message.connectionId, message.messageId, message.occurredAt, JSON.stringify(message)).changes);
       if (inserted === 0) { this.db.exec("COMMIT"); return { duplicate: true }; }
       const delivery = this.db.prepare("INSERT INTO chat_deliveries(id,tenant_id,consumer_id,state,attempts,available_at,body) VALUES(?,?,?,'pending',0,?,?)");
       for (const consumerId of consumerIds) {
-        const deliveryId = id + ":" + consumerId;
+        const deliveryId = createHash("sha256").update(JSON.stringify([id, consumerId])).digest("hex");
         delivery.run(deliveryId, message.tenantId, consumerId, message.occurredAt, JSON.stringify({ schemaVersion: 1, deliveryId, consumerId, message, attempts: 0 } satisfies NormalizedChatDeliveryV1));
       }
       this.db.exec("COMMIT");
@@ -284,7 +289,8 @@ function assertOutbound(message: OutboundChatMessageV1): void {
   if (message.schemaVersion !== 1 || !message.text || message.text.length > 8_000) throw new Error("Outbound chat message is invalid");
   for (const [value, name] of [[message.tenantId, "tenantId"], [message.connectionId, "connectionId"], [message.channelId, "channelId"], [message.idempotencyKey, "idempotencyKey"]] as Array<[string, string]>) requireId(value, name);
 }
-function messageKey(message: NormalizedChatMessageV1): string { return [message.tenantId, message.provider, message.connectionId, message.messageId].join(":"); }
+function messageKey(message: NormalizedChatMessageV1): string { return JSON.stringify([message.tenantId, message.provider, message.connectionId, message.channelId, message.messageId]); }
+function legacyMessageKey(message: NormalizedChatMessageV1): string { return [message.tenantId, message.provider, message.connectionId, message.messageId].join(":"); }
 function requireId(value: string, name: string): void { if (!value || value.trim() !== value || value.length > 300 || !/^[A-Za-z0-9._:@/-]+$/.test(value)) throw new Error(`${name} is invalid`); }
 function redact(value: string): string { return value.replace(/\bBearer\s+\S+/gi, "Bearer [REDACTED]").replace(/((?:token|secret|password|authorization)\s*[:=]\s*)\S+/gi, "$1[REDACTED]").slice(0, 1_000); }
 

@@ -46,6 +46,8 @@ export class CommlinkLiveChatStore {
 
   ingest(message: NormalizedChatMessageV1): { duplicate: boolean; record: CommlinkLiveChatRecordV1 } {
     const record = toLiveChatRecord(assertNormalizedChatMessageV1(message));
+    const existingId = this.existingId(record);
+    if (existingId) { const current = this.applyMutation(existingId)!; return { duplicate: true, record: current }; }
     const id = messageKey(record);
     const result = this.db.prepare(`
       INSERT INTO commlink_live_chat(
@@ -67,8 +69,21 @@ export class CommlinkLiveChatStore {
     try {const row=this.db.prepare("SELECT body FROM commlink_provider_mutations WHERE id=?").get(id),prior=row?JSON.parse(String(row.body)) as CommlinkProviderMutationV1:undefined;
       const duplicate=Boolean(prior&&(prior.operation==="delete"||(value.operation==="edit"&&Date.parse(prior.occurredAt)>Date.parse(value.occurredAt))||JSON.stringify(prior)===JSON.stringify(value)));
       if(!duplicate){const next=value.operation==="delete"?value:{...prior,...value};this.db.prepare("INSERT INTO commlink_provider_mutations VALUES(?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body").run(id,JSON.stringify(next));}
-      const record=this.applyMutation(messageKey(value));this.db.exec("COMMIT");return {duplicate,record:record?.channelId===value.channelId?record:undefined};
+      const targetId=this.existingId(value);const record=targetId?this.applyMutation(targetId):undefined;this.db.exec("COMMIT");return {duplicate,record:record?.channelId===value.channelId?record:undefined};
     }catch(error){this.db.exec("ROLLBACK");throw error;}
+  }
+  // Rows written before the channel-aware key keep the legacy colon id.
+  // Resolve to that row only when every identity field matches, because
+  // the legacy join can collide distinct tuples; a colliding stranger
+  // must not swallow a new message or receive its edit/delete.
+  private existingId(record: Pick<CommlinkLiveChatRecordV1,"tenantId"|"provider"|"connectionId"|"channelId"|"messageId">): string | undefined {
+    const id = messageKey(record);
+    if (this.db.prepare("SELECT id FROM commlink_live_chat WHERE id=?").get(id)) return id;
+    const legacyId = legacyMessageKey(record);
+    const row = this.db.prepare("SELECT body FROM commlink_live_chat WHERE id=?").get(legacyId) as { body: string } | undefined;
+    if (!row) return undefined;
+    const prior = JSON.parse(row.body) as CommlinkLiveChatRecordV1;
+    return prior.tenantId === record.tenantId && prior.provider === record.provider && prior.connectionId === record.connectionId && prior.channelId === record.channelId && prior.messageId === record.messageId ? legacyId : undefined;
   }
   private applyMutation(id:string){
     const source=this.db.prepare("SELECT body FROM commlink_live_chat WHERE id=?").get(id);if(!source)return undefined;
@@ -79,7 +94,7 @@ export class CommlinkLiveChatStore {
 
   ingestMirror(record:CommlinkLiveChatRecordV1,operation:"message"|"edit"|"delete") {
     if(!["social-stream","tiktok"].includes(record.provider)||record.canonicalUserId||record.roles.length)throw new Error("Invalid mirrored chat identity");
-    const id=messageKey(record),prior=this.db.prepare("SELECT body FROM commlink_live_chat WHERE id=?").get(id);
+    const id=this.existingId(record)??messageKey(record),prior=this.db.prepare("SELECT body FROM commlink_live_chat WHERE id=?").get(id);
     if(prior&&operation==="message")return {duplicate:true,record:JSON.parse(String(prior.body)) as CommlinkLiveChatRecordV1};
     if(operation==="delete"){record={...record,text:"[Message removed]",rich:{source:record.rich?.source??"social-stream",eventType:"delete",attachments:[],deleted:true}};}
     this.db.prepare("INSERT INTO commlink_live_chat VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET text=excluded.text,body=excluded.body").run(id,record.tenantId,record.provider,record.connectionId,record.channelId,record.messageId,record.occurredAt,record.text,record.providerUserId,null,record.username,JSON.stringify(record));
@@ -159,7 +174,8 @@ function toLiveChatRecord(message: NormalizedChatMessageV1): CommlinkLiveChatRec
 }
 function acceptsProvider(provider: ChatProviderV1) { return provider === "twitch" || provider === "discord" || provider === "kick" || provider === "youtube"; }
 function assertProvider(value: string): asserts value is ChatProviderV1 { if (!acceptsProvider(value as ChatProviderV1)) throw new Error("provider is invalid"); }
-function messageKey(record: Pick<CommlinkLiveChatRecordV1,"tenantId"|"provider"|"connectionId"|"channelId"|"messageId">): string { return [record.tenantId, record.provider, record.connectionId, record.messageId].join(":"); }
+function messageKey(record: Pick<CommlinkLiveChatRecordV1,"tenantId"|"provider"|"connectionId"|"channelId"|"messageId">): string { return JSON.stringify([record.tenantId, record.provider, record.connectionId, record.channelId, record.messageId]); }
+function legacyMessageKey(record: Pick<CommlinkLiveChatRecordV1,"tenantId"|"provider"|"connectionId"|"messageId">): string { return [record.tenantId, record.provider, record.connectionId, record.messageId].join(":"); }
 function requireId(value: string, name: string): void { if (!value || value.trim() !== value || value.length > 300 || !/^[A-Za-z0-9._:@/-]+$/.test(value)) throw new Error(`${name} is invalid`); }
 function escapeLike(value: string): string { return value.replace(/[\\%_]/g, (match) => `\\${match}`); }
 
