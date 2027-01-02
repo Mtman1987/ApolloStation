@@ -58,11 +58,30 @@ export class SqliteAuthorityStore implements AuthorityStore, AuthStore, ControlS
       const clearDirty = hasDirty ? this.db.prepare("DELETE FROM spmt_turso_sync_dirty WHERE table_name='spmt_xp_ledger' AND row_key=?") : undefined;
       let inserted = 0;
       for (const event of events) {
-        // Hydrated rows already live in Turso: no journal duplicate and no
-        // dirty marker, or sync re-compares the whole 182k ledger forever.
-        if (Number(insert.run(event.id, event.tenantId, event.userId, event.idempotencyKey, event.delta, json(event)).changes) > 0) {
-          inserted++;
-          clearDirty?.run(JSON.stringify([event.id]));
+        // One malformed or conflicting legacy row must not poison its whole
+        // hydrate page: validate per row and isolate constraint conflicts
+        // (duplicate id, or duplicate tenant idempotency key under a new id)
+        // so the rest of the page still lands exactly once.
+        if (!event || typeof event.id !== "string" || !event.id.trim()
+          || typeof event.tenantId !== "string" || !event.tenantId.trim()
+          || typeof event.userId !== "string" || !event.userId.trim()
+          || typeof event.idempotencyKey !== "string" || !event.idempotencyKey.trim()
+          || typeof event.sourceAppId !== "string" || !event.sourceAppId.trim()
+          || typeof event.reason !== "string" || !event.reason.trim()
+          || typeof event.createdAt !== "string" || !event.createdAt.trim()
+          || !Number.isSafeInteger(event.delta) || event.delta === 0
+          || (event.eventType !== undefined && (typeof event.eventType !== "string" || !event.eventType.trim()))
+          || (event.metadata !== undefined && (!event.metadata || typeof event.metadata !== "object" || Array.isArray(event.metadata)))) continue;
+        try {
+          // Hydrated rows already live in Turso: no journal duplicate and no
+          // dirty marker, or sync re-compares the whole 182k ledger forever.
+          if (Number(insert.run(event.id, event.tenantId, event.userId, event.idempotencyKey, event.delta, json(event)).changes) > 0) {
+            inserted++;
+            clearDirty?.run(JSON.stringify([event.id]));
+          }
+        } catch (error) {
+          const code = (error as { errcode?: number }).errcode;
+          if (code !== 2067 && code !== 1555) throw error;
         }
       }
       return inserted;
