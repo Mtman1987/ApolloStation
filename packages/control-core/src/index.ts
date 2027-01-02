@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { assertAppCatalogRegistrationV1, assertOverlayWidgetManifestV1, type AppRuntimeProjectionV1, type IssuedOverlayOutputGrantV1, type OverlayOutputGrantV1, type OverlayOutputResolutionV1, type OverlayWidgetManifestV1, type RegisteredOverlayWidgetV1, type RuntimeStateV1 } from "@spmt/contracts";
+import { appSubmissionFindingsV1, assertAppCatalogRegistrationV1, assertOverlayWidgetManifestV1, type AppCatalogRegistrationV1, type AppRuntimeProjectionV1, type AppSubmissionV1, type IssuedOverlayOutputGrantV1, type OverlayOutputGrantV1, type OverlayOutputResolutionV1, type OverlayWidgetManifestV1, type RegisteredOverlayWidgetV1, type RuntimeStateV1 } from "@spmt/contracts";
 
 export type TenantStatusV1 = "active" | "suspended";
 export type AppStatusV1 = "active" | "disabled";
@@ -24,6 +24,14 @@ export interface AppManifestV1 {
   allowedScopes: string[];
   surfaces: AppSurfaceV1[];
   status: AppStatusV1;
+  /** Absent on first-party catalog records seeded by SPMT itself. */
+  publisherUserId?: string;
+  /** Digest of the exact reviewed manifest; absent on first-party records. */
+  manifestDigest?: string;
+  publicationState?: "published" | "suspended";
+  publishedAt?: string;
+  suspendedAt?: string;
+  suspendedByUserId?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -58,6 +66,9 @@ export interface ControlStore {
   getApp(appId: string): AppManifestV1 | undefined;
   putApp(app: AppManifestV1): void;
   listApps(): AppManifestV1[];
+  getAppSubmission(submissionId: string): AppSubmissionV1 | undefined;
+  putAppSubmission(submission: AppSubmissionV1): void;
+  listAppSubmissions(appId?: string): AppSubmissionV1[];
   getInstall(tenantId: string, appId: string): AppInstallV1 | undefined;
   putInstall(install: AppInstallV1): void;
   listInstalls(tenantId: string): AppInstallV1[];
@@ -90,20 +101,20 @@ export interface ControlServiceOptions {
   store: ControlStore;
   now?: () => string;
   outputBaseUrl?: string;
-  tokenFactory?: (kind: "grant-id" | "output-token") => string;
+  tokenFactory?: (kind: "grant-id" | "output-token" | "submission-id") => string;
 }
 
 export class ControlService {
   private readonly store: ControlStore;
   private readonly now: () => string;
   private readonly outputBaseUrl: string | undefined;
-  private readonly tokenFactory: (kind: "grant-id" | "output-token") => string;
+  private readonly tokenFactory: (kind: "grant-id" | "output-token" | "submission-id") => string;
 
   constructor(options: ControlServiceOptions) {
     this.store = options.store;
     this.now = options.now ?? (() => new Date().toISOString());
     this.outputBaseUrl = options.outputBaseUrl === undefined ? undefined : outputBaseUrl(options.outputBaseUrl);
-    this.tokenFactory = options.tokenFactory ?? ((kind) => kind === "grant-id" ? `out_${randomBytes(12).toString("base64url")}` : randomBytes(32).toString("base64url"));
+    this.tokenFactory = options.tokenFactory ?? ((kind) => kind === "grant-id" ? `out_${randomBytes(12).toString("base64url")}` : kind === "submission-id" ? `sub_${randomBytes(12).toString("base64url")}` : randomBytes(32).toString("base64url"));
   }
 
   registerTenant(input: { tenantId: string; ownerUserId: string; displayName: string }): TenantRecordV1 {
@@ -136,8 +147,13 @@ export class ControlService {
       catch (error) { throw new ControlValidationError(error instanceof Error ? error.message : "App catalog manifest is invalid"); }
       const existing = this.store.getApp(normalized.appId);
       const now = this.now();
+      const digest = manifestDigest(normalized);
+      const unchanged = existing?.manifestDigest === digest;
       const app: AppManifestV1 = {
         ...normalized,
+        ...(unchanged && existing?.publisherUserId ? { publisherUserId: existing.publisherUserId, manifestDigest: digest } : {}),
+        publicationState: normalized.status === "active" ? "published" : "suspended",
+        ...(normalized.status === "active" ? { publishedAt: existing?.publishedAt ?? now } : {}),
         createdAt: existing?.createdAt ?? now,
         updatedAt: now,
       };
@@ -152,6 +168,108 @@ export class ControlService {
     const app = this.store.getApp(id(appId, "appId"));
     if (!app) throw new ControlNotFoundError(`App ${appId} does not exist`);
     return app;
+  }
+
+  /**
+   * Submit a catalog manifest for manual review. A submission never touches
+   * the published catalog: a new app stays invisible and uninstallable, and
+   * an update stays pending beside the live version until a reviewer
+   * publishes it. First-party records and another publisher's app cannot be
+   * claimed by submitting over their appId.
+   */
+  submitApp(input: { publisherUserId: string; manifest: AppCatalogRegistrationV1 }): AppSubmissionV1 {
+    return this.store.transaction(() => {
+      const publisherUserId = id(input.publisherUserId, "publisherUserId");
+      let manifest: AppCatalogRegistrationV1;
+      try { manifest = assertAppCatalogRegistrationV1(input.manifest); }
+      catch (error) { throw new ControlValidationError(error instanceof Error ? error.message : "App catalog manifest is invalid"); }
+      if (manifest.status !== "active") throw new ControlValidationError("A submission must declare status active; suspension is a separate reviewer action");
+      const existing = this.store.getApp(manifest.appId);
+      if (existing && !existing.publisherUserId) throw new ControlConflictError(`App ${manifest.appId} is a first-party catalog record and cannot be claimed by a submission`);
+      if (existing?.publisherUserId && existing.publisherUserId !== publisherUserId) throw new ControlConflictError(`App ${manifest.appId} already belongs to another publisher`);
+      const pending = this.store.listAppSubmissions(manifest.appId).find((item) => item.state === "pending-review");
+      if (pending && pending.publisherUserId !== publisherUserId) throw new ControlConflictError(`App ${manifest.appId} already has a pending submission from another publisher`);
+      const now = this.now();
+      const digest = manifestDigest(manifest);
+      if (pending && pending.manifestDigest === digest) return pending;
+      const submission: AppSubmissionV1 = {
+        schemaVersion: 1,
+        submissionId: pending?.submissionId ?? id(this.tokenFactory("submission-id"), "submissionId"),
+        appId: manifest.appId,
+        publisherUserId,
+        manifest,
+        manifestDigest: digest,
+        state: "pending-review",
+        findings: appSubmissionFindingsV1(manifest),
+        submittedAt: pending?.submittedAt ?? now,
+        updatedAt: now,
+      };
+      if (!pending && this.store.getAppSubmission(submission.submissionId)) throw new ControlConflictError("App submission ID collision; retry submission");
+      this.store.putAppSubmission(submission);
+      return submission;
+    });
+  }
+
+  listAppSubmissions(appId?: string): AppSubmissionV1[] {
+    return this.store.listAppSubmissions(appId === undefined ? undefined : id(appId, "appId"));
+  }
+
+  /**
+   * Manual publishing decision. Publishing applies the exact reviewed
+   * manifest to the catalog; rejecting leaves the catalog untouched, so a
+   * rejected update never disturbs the live version.
+   */
+  reviewAppSubmission(input: { submissionId: string; reviewerUserId: string; decision: "publish" | "reject"; note?: string }): AppSubmissionV1 {
+    return this.store.transaction(() => {
+      const reviewerUserId = id(input.reviewerUserId, "reviewerUserId");
+      if (input.decision !== "publish" && input.decision !== "reject") throw new ControlValidationError("Review decision must be publish or reject");
+      const submission = this.store.getAppSubmission(id(input.submissionId, "submissionId"));
+      if (!submission) throw new ControlNotFoundError(`App submission ${input.submissionId} does not exist`);
+      if (submission.state !== "pending-review") throw new ControlConflictError(`App submission ${submission.submissionId} was already ${submission.state}`);
+      if (manifestDigest(submission.manifest) !== submission.manifestDigest) throw new ControlConflictError(`App submission ${submission.submissionId} manifest no longer matches its reviewed digest`);
+      const now = this.now();
+      const reviewed: AppSubmissionV1 = {
+        ...submission,
+        state: input.decision === "publish" ? "published" : "rejected",
+        reviewedByUserId: reviewerUserId,
+        reviewedAt: now,
+        ...(input.note === undefined ? {} : { reviewNote: text(input.note, "review note", 1000) }),
+        updatedAt: now,
+      };
+      if (input.decision === "publish") {
+        const existing = this.store.getApp(submission.appId);
+        if (existing && existing.publisherUserId !== submission.publisherUserId) throw new ControlConflictError(`App ${submission.appId} already belongs to another publisher`);
+        this.store.putApp({
+          ...submission.manifest,
+          publisherUserId: submission.publisherUserId,
+          manifestDigest: submission.manifestDigest,
+          publicationState: "published",
+          publishedAt: now,
+          createdAt: existing?.createdAt ?? now,
+          updatedAt: now,
+        });
+      }
+      this.store.putAppSubmission(reviewed);
+      return reviewed;
+    });
+  }
+
+  /**
+   * Immediate suspension: the app leaves the catalog listing and new
+   * installs are refused. Existing install records are preserved so
+   * reinstatement through a reviewed submission restores tenants as they
+   * were; launch-time gating for already-installed tenants is separate.
+   */
+  suspendApp(input: { appId: string; suspendedByUserId: string }): AppManifestV1 {
+    return this.store.transaction(() => {
+      const suspendedByUserId = id(input.suspendedByUserId, "suspendedByUserId");
+      const app = this.getApp(input.appId);
+      if (app.status !== "active") return app;
+      const now = this.now();
+      const suspended: AppManifestV1 = { ...app, status: "disabled", publicationState: "suspended", suspendedAt: now, suspendedByUserId, updatedAt: now };
+      this.store.putApp(suspended);
+      return suspended;
+    });
   }
 
   installApp(tenantId: string, appId: string, grantedScopes?: string[]): AppInstallV1 {
@@ -427,4 +545,19 @@ function hashOutputToken(token: string) { return createHash("sha256").update(tok
 function publicOutputGrant(grant: StoredOverlayOutputGrantV1): OverlayOutputGrantV1 {
   const { tokenHash: _tokenHash, ...value } = grant;
   return value;
+}
+
+function manifestDigest(manifest: AppCatalogRegistrationV1): string {
+  const canonical = JSON.stringify({
+    appId: manifest.appId,
+    name: manifest.name,
+    description: manifest.description,
+    version: manifest.version,
+    launchUrl: manifest.launchUrl,
+    ...(manifest.iconUrl ? { iconUrl: manifest.iconUrl } : {}),
+    allowedScopes: [...manifest.allowedScopes].sort(),
+    surfaces: [...manifest.surfaces].sort(),
+    status: manifest.status,
+  });
+  return `sha256:${createHash("sha256").update(canonical).digest("hex")}`;
 }

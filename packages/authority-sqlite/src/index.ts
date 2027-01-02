@@ -6,7 +6,7 @@ import type {
 import { AuthorityConflictError } from "@spmt/authority-core";
 import type { AccessSessionV1, AuthStore, RefreshTokenV1, ServiceIdentityV1 } from "@spmt/auth-core";
 import type { AppInstallV1, AppManifestV1, ControlStore, EntitlementV1, StoredOverlayOutputGrantV1, TenantRecordV1 } from "@spmt/control-core";
-import type { AppRuntimeProjectionV1, RegisteredOverlayWidgetV1 } from "@spmt/contracts";
+import type { AppRuntimeProjectionV1, AppSubmissionV1, RegisteredOverlayWidgetV1 } from "@spmt/contracts";
 import type { MeteredResourceV1, UsageEventV1 } from "@spmt/contracts";
 import type { UsageLedgerStoreV1 } from "@spmt/monetization";
 
@@ -104,6 +104,9 @@ export class SqliteAuthorityStore implements AuthorityStore, AuthStore, ControlS
   getApp(appId: string) { return this.oneJson<AppManifestV1>("SELECT body FROM apps WHERE app_id = ?", appId); }
   putApp(app: AppManifestV1) { this.db.prepare("INSERT INTO apps(app_id, status, body) VALUES(?, ?, ?) ON CONFLICT(app_id) DO UPDATE SET status=excluded.status, body=excluded.body").run(app.appId, app.status, json(app)); this.journal("app", app.appId, app); }
   listApps() { return this.allJson<AppManifestV1>("SELECT body FROM apps ORDER BY app_id"); }
+  getAppSubmission(submissionId: string) { return this.oneJson<AppSubmissionV1>("SELECT body FROM app_submissions WHERE submission_id = ?", submissionId); }
+  putAppSubmission(submission: AppSubmissionV1) { this.db.prepare("INSERT INTO app_submissions(submission_id, app_id, publisher_user_id, state, body) VALUES(?, ?, ?, ?, ?) ON CONFLICT(submission_id) DO UPDATE SET app_id=excluded.app_id, publisher_user_id=excluded.publisher_user_id, state=excluded.state, body=excluded.body").run(submission.submissionId, submission.appId, submission.publisherUserId, submission.state, json(submission)); this.journal("app", `submission:${submission.submissionId}`, submission); }
+  listAppSubmissions(appId?: string) { return appId ? this.allJson<AppSubmissionV1>("SELECT body FROM app_submissions WHERE app_id = ? ORDER BY json_extract(body, '$.submittedAt'), submission_id", appId) : this.allJson<AppSubmissionV1>("SELECT body FROM app_submissions ORDER BY json_extract(body, '$.submittedAt'), submission_id"); }
   getInstall(tenantId: string, appId: string) { return this.oneJson<AppInstallV1>("SELECT body FROM app_installs WHERE tenant_id = ? AND app_id = ?", tenantId, appId); }
   putInstall(install: AppInstallV1) { this.db.prepare("INSERT INTO app_installs(tenant_id, app_id, enabled, body) VALUES(?, ?, ?, ?) ON CONFLICT(tenant_id, app_id) DO UPDATE SET enabled=excluded.enabled, body=excluded.body").run(install.tenantId, install.appId, install.enabled ? 1 : 0, json(install)); this.journal("install", `${install.tenantId}:${install.appId}`, install, install.tenantId); }
   listInstalls(tenantId: string) { return this.allJson<AppInstallV1>("SELECT body FROM app_installs WHERE tenant_id = ? ORDER BY app_id", tenantId); }
@@ -147,6 +150,8 @@ export class SqliteAuthorityStore implements AuthorityStore, AuthStore, ControlS
       CREATE INDEX IF NOT EXISTS refresh_tokens_family ON refresh_tokens(family_id);
       CREATE TABLE IF NOT EXISTS tenants(id TEXT PRIMARY KEY, owner_user_id TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL) STRICT;
       CREATE TABLE IF NOT EXISTS apps(app_id TEXT PRIMARY KEY, status TEXT NOT NULL, body TEXT NOT NULL) STRICT;
+      CREATE TABLE IF NOT EXISTS app_submissions(submission_id TEXT PRIMARY KEY, app_id TEXT NOT NULL, publisher_user_id TEXT NOT NULL, state TEXT NOT NULL, body TEXT NOT NULL) STRICT;
+      CREATE INDEX IF NOT EXISTS app_submissions_app_state ON app_submissions(app_id, state);
       CREATE TABLE IF NOT EXISTS app_installs(tenant_id TEXT NOT NULL, app_id TEXT NOT NULL, enabled INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(tenant_id, app_id)) STRICT;
       CREATE TABLE IF NOT EXISTS entitlements(tenant_id TEXT NOT NULL, app_id TEXT NOT NULL, entitlement_key TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(tenant_id, app_id, entitlement_key)) STRICT;
       CREATE TABLE IF NOT EXISTS overlay_widgets(tenant_id TEXT NOT NULL, app_id TEXT NOT NULL, widget_id TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(tenant_id, app_id, widget_id)) STRICT;

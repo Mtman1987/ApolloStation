@@ -32,7 +32,7 @@ export function renderDeveloperDocsPage(buildSha: string) {
     <section class="hero">
       <span>APP CATALOG · V1</span>
       <h1>Bring an app into the ecosystem without a hardcoded tile.</h1>
-      <p>A developer supplies the identity, launch URL, surfaces, and requested scopes. ApolloStation validates that manifest and the public SPMT SDK registers it. Registration creates the catalog record; tenant installation and permission grants remain a separate human decision.</p>
+      <p>A developer supplies the identity, launch URL, surfaces, and requested scopes. ApolloStation validates that manifest and the public SPMT SDK registers it. Submission creates a pending-review record with automated validation findings; a reviewer publishes or rejects it, and only publishing creates or updates the catalog record. Tenant installation and permission grants remain a separate human decision.</p>
       <div class="actions"><a class="primary" href="/#developer-console">Open Add Developer App</a><a href="/docs/examples/app-manifest.json">View example manifest</a></div>
     </section>
 
@@ -48,7 +48,7 @@ export function renderDeveloperDocsPage(buildSha: string) {
         <li>Enter the fields manually, paste manifest JSON, or import an HTTPS manifest URL.</li>
         <li>Review the exact manifest preview and acknowledge the requested scopes.</li>
         <li>Select <strong>Register app through SDK</strong>. The UI calls <code>SpmtClient.registerApp()</code>; it does not inject a card locally.</li>
-        <li>Refresh Shipyard and install the registered app for a tenant. Installation is where the tenant approves scopes.</li>
+        <li>After a reviewer publishes the submission, refresh Shipyard and install the app for a tenant. Installation is where the tenant approves scopes.</li>
       </ol>
       <aside>Green sandbox tip: use <strong>Load Nebula Arcade example</strong> to load the Games Hub manifest into the generic form. Nebula Arcade tag game remains one of its twenty equal game modules. Nothing is registered until you review the form and submit it.</aside>
     </section>
@@ -95,7 +95,7 @@ Content-Type: application/json
 
 # MCP
 spmt.apps.register { ...manifest }</code></pre>
-      <p>All four paths call the same <code>apps.register</code> operation. Registration adds the catalog record; installation adds it to an authorized tenant. SpaceMountain then discovers the installed app for its header dropdown and scrollable sidebar without a source edit or redeployment.</p>
+      <p>All four paths call the same <code>apps.register</code> operation, which submits the manifest for manual review instead of publishing it directly. <code>apps.submissions</code> lists the queue, <code>apps.review</code> publishes or rejects a submission, and <code>apps.suspend</code> immediately removes a published app from the catalog listing and blocks new installs. Installation adds a published app to an authorized tenant. SpaceMountain then discovers the installed app for its header dropdown and scrollable sidebar without a source edit or redeployment.</p>
     </section>
 
     <section id="workspace">
@@ -139,8 +139,8 @@ JOIN #tenant/&lt;tenant-id&gt;</code></pre>
     <section id="lifecycle">
       <span>LIFECYCLE</span><h2>Registration is not installation</h2>
       <div class="steps">
-        <article><strong>1 · Register</strong><p>Developer publishes the catalog identity and maximum scope request.</p></article>
-        <article><strong>2 · Review</strong><p>SPMT validates URLs, surfaces, scopes, and the publisher's permission.</p></article>
+        <article><strong>1 · Submit</strong><p>Developer submits the catalog identity and maximum scope request for review; nothing is published yet.</p></article>
+        <article><strong>2 · Review</strong><p>SPMT validates URLs, surfaces, and scopes, flags write-like and wildcard scopes, and a reviewer publishes or rejects the exact submitted manifest.</p></article>
         <article><strong>3 · Install</strong><p>A tenant explicitly grants allowed scopes and enables the app.</p></article>
         <article><strong>4 · Launch</strong><p>SpaceMountain opens only a registered, installed, enabled surface.</p></article>
       </div>
@@ -153,7 +153,7 @@ JOIN #tenant/&lt;tenant-id&gt;</code></pre>
         <details open><summary>“Only an authorized catalog publisher may register an app”</summary><p>Sign in with an account carrying <code>apps:register</code>. Ordinary tenant members can browse and install approved apps but cannot publish catalog records.</p></details>
         <details><summary>The manifest URL cannot be imported</summary><p>Use HTTPS, remove embedded credentials, return JSON directly without a redirect, and keep the response small. The Green Sprite additionally permits only hosts allowed by its deny-by-default network policy. Paste JSON or use the form when a development host is not allowlisted.</p></details>
         <details><summary>“launchUrl must use HTTPS”</summary><p>Production apps must use HTTPS. Plain HTTP is accepted only for localhost development inside an isolated environment.</p></details>
-        <details><summary>The app registered but does not appear</summary><p>Confirm <code>status</code> is <code>active</code>, refresh Shipyard, and verify the current session can read the catalog. A disabled record remains stored but is intentionally hidden.</p></details>
+        <details><summary>The app registered but does not appear</summary><p>Confirm the submission was published, not merely submitted, refresh Shipyard, and verify the current session can read the catalog. Pending, rejected, and suspended records remain stored but are intentionally hidden.</p></details>
         <details><summary>The app appears but cannot launch</summary><p>Registration alone is not enough. Install it for the current tenant, approve a subset of <code>allowedScopes</code>, and confirm its chosen surface is listed in <code>surfaces</code>.</p></details>
         <details><summary>A scope is rejected</summary><p>Use letters, numbers, dots, asterisks, colons, underscores, or hyphens. Remove duplicates. Installation cannot grant a scope absent from <code>allowedScopes</code>.</p></details>
         <details><summary>Where did provider output go in Green?</summary><p>Green may accept explicitly enabled live Twitch, Discord, and Kick ingress with <code>SPMT_LIVE_INGRESS_MODE=enabled</code>, but outbound mode remains disabled. Twitch/Discord/Kick replies, DSH delivery, HearMeOut command effects, Overlay Bay previews, and Nebula game results appear in tenant-scoped Simulation Rooms from the shared workspace footer instead of reaching real provider channels.</p></details>
