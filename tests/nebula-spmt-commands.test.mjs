@@ -4,17 +4,17 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import vm from 'node:vm';
-import {NebulaArcadeProviderRuntime,NEBULA_ARCADE_GAMES,parseNebulaMessage,nebulaGuideReplies,SqliteNebulaArcadeActivityStore,SqliteNebulaGameInputStore,SqliteNebulaGameRuntimeStore,SqliteNebulaTagExperienceStore,isNebulaChannelOptedOut,NEBULA_ACTIVITY_JS} from '../apps/nebula-arcade/dist/index.js';
+import {NebulaArcadeProviderRuntime,NEBULA_ARCADE_GAMES,parseNebulaMessage,nebulaGuideReplies,SqliteNebulaArcadeActivityStore,SqliteNebulaGameInputStore,SqliteNebulaGameRuntimeStore,SqliteNebulaTagExperienceStore,isNebulaChannelOptedOut,NEBULA_ACTIVITY_JS,NebulaControlSurface,manifest as nebulaManifest} from '../apps/nebula-arcade/dist/index.js';
 import {NEBULA_WIDGET_STAGE_JS} from '../apps/nebula-arcade/dist/game-widgets.js';
 import {createNebulaArcadeSandboxHost} from '../apps/nebula-arcade/dist/nebula-arcade-sandbox-server.js';
 const epoch=Date.UTC(2026,8,5,12),ids=['tag','quackverse','bingo','chatgarden','wordchain','wordstorm'];
-function setup(gameIds=ids){
+function setup(gameIds=ids,xpReads={}){
  const dir=mkdtempSync(join(tmpdir(),'nebula-spmt-')),path=join(dir,'arcade.sqlite'),sent=[];
  const config={schemaVersion:1,revision:'test',tenants:[{tenantId:'tenant-a',pinUserId:'owner',channels:['chat-a','chat-b'].map(channelId=>({provider:'twitch',connectionId:'tw',channelId,stateChannelId:channelId,enabledGameIds:gameIds}))}]};
- const options={databasePath:path,config,publicOrigin:'https://spmt.example',client:{publishEvent:async()=>({}),awardXp:async()=>({})},egress:{send:async item=>{sent.push(item);return{providerMessageId:String(sent.length)}}}};
+ const options={databasePath:path,config,publicOrigin:'https://spmt.example',client:{publishEvent:async()=>({}),awardXp:async()=>({}),getXpWallet:xpReads.getXpWallet??(async(tenantId,userId)=>({tenantId,userId,spendableXp:777,currentXp:777,lifetimeXp:999,totalXp:999,rank:2,level:4})),getXpLeaderboard:xpReads.getXpLeaderboard??(async tenantId=>[{tenantId,userId:'bob',displayName:'Bob',spendableXp:5,currentXp:5,lifetimeXp:1234,totalXp:1234,rank:1,level:4},{tenantId,userId:'alice',displayName:'Alice',spendableXp:777,currentXp:777,lifetimeXp:999,totalXp:999,rank:2,level:4}])},egress:{send:async item=>{sent.push(item);return{providerMessageId:String(sent.length)}}}};
  let runtime=new NebulaArcadeProviderRuntime(options),serial=0;
  const activity=new SqliteNebulaArcadeActivityStore(path),feed=new SqliteNebulaGameInputStore(path),games=new SqliteNebulaGameRuntimeStore(path);
- return {path,sent,activity,feed,games,async send(text,{user='alice',channel='chat-a',at=epoch,roles=['member'],sourceChannelId,isBot=false}={}){const id=String(++serial);await runtime.consumers[0].deliver({schemaVersion:1,deliveryId:id,consumerId:'nebula.arcade.provider-ingress',attempt:1,message:{schemaVersion:1,tenantId:'tenant-a',provider:'twitch',connectionId:'tw',channelId:channel,messageId:id,text,occurredAt:new Date(at).toISOString(),...(sourceChannelId?{sourceChannelId}:{}),actor:{providerUserId:user,canonicalUserId:user,username:user,displayName:user,roles,isBot},mentions:[]}})},restart(){runtime.close();runtime=new NebulaArcadeProviderRuntime(options)},close(){runtime.close();activity.close();feed.close();games.close();rmSync(dir,{recursive:true,force:true})}};
+ return {path,sent,activity,feed,games,async send(text,{user='alice',channel='chat-a',at=epoch,roles=['member'],sourceChannelId,isBot=false,canonical=true}={}){const id=String(++serial);await runtime.consumers[0].deliver({schemaVersion:1,deliveryId:id,consumerId:'nebula.arcade.provider-ingress',attempt:1,message:{schemaVersion:1,tenantId:'tenant-a',provider:'twitch',connectionId:'tw',channelId:channel,messageId:id,text,occurredAt:new Date(at).toISOString(),...(sourceChannelId?{sourceChannelId}:{}),actor:{providerUserId:user,...(canonical?{canonicalUserId:user}:{}),username:user,displayName:user,roles,isBot},mentions:[]}})},restart(){runtime.close();runtime=new NebulaArcadeProviderRuntime(options)},close(){runtime.close();activity.close();feed.close();games.close();rmSync(dir,{recursive:true,force:true})}};
 }
 test('only a complete leading spmt token enters Nebula; compact and spaced names share guides',()=>{
  for(const text of ['!join','!accept','!pack','!spmt join','orange is my favorite','spmtpack','try spmt help'])assert.equal(parseNebulaMessage(text),null,text);
@@ -111,4 +111,39 @@ test('continuation widget aliases are stripped while preserving the submitted ga
  const commands=['spmt wordchain chain orange','spmt wordstorm storm galaxy','spmt chatgarden garden rose','spmt colorsymphony symphony blue','spmt emojirain rain 🎉','spmt memorylane memory summer camp','spmt phraseguess phrase open sesame','spmt rhythmpulse rhythm heartbeat'];
  listeners.message({source:parent,origin:'https://spmt.example',data:{type:'spmt.simulation.arcade',inputs:commands.map((message,index)=>({id:String(index),gameIds:[['wordchain','wordstorm','chatgarden','colorsymphony','emojirain','memorylane','phraseguess','rhythmpulse'][index]],message}))}});
  assert.deepEqual(delivered.map(item=>item.input.message),['orange','galaxy','rose','blue','🎉','summer camp','open sesame','heartbeat']);
+});
+
+test('points and leaderboard read the canonical SPMT XP projection, never local Game Points',async()=>{
+ const calls=[];
+ const s=setup(ids,{getXpWallet:async(tenantId,userId)=>{calls.push(['wallet',tenantId,userId]);return{tenantId,userId,spendableXp:777,currentXp:777,lifetimeXp:999,totalXp:999,rank:2,level:4}},getXpLeaderboard:async(tenantId,limit)=>{calls.push(['leaderboard',tenantId,limit]);return[{tenantId,userId:'bob',displayName:'Bob',spendableXp:5,currentXp:5,lifetimeXp:1234,totalXp:1234,rank:1,level:4},{tenantId,userId:'alice',displayName:'Alice',spendableXp:777,currentXp:777,lifetimeXp:999,totalXp:999,rank:2,level:4}]}});
+ try{
+  await s.send('spmt wordchain join');
+  const state=s.games.get('tenant-a');state.players['spmt:alice'].gamePointsBalance=31337;state.players['spmt:alice'].lifetimeEarned=31337;s.games.put('tenant-a',state);
+  await s.send('spmt points');assert.match(s.sent.at(-1).text,/777 SPMT XP · lifetime 999 · rank #2 · level 4/);assert.doesNotMatch(s.sent.at(-1).text,/31337|Game Points/);
+  await s.send('spmt leaderboard');assert.match(s.sent.at(-1).text,/1\. Bob: 1234 XP \| 2\. Alice: 999 XP/);assert.doesNotMatch(s.sent.at(-1).text,/31337|GP/);
+  assert.deepEqual(calls,[['wallet','tenant-a','alice'],['leaderboard','tenant-a',5]]);
+  await s.send('spmt score');assert.doesNotMatch(s.sent.at(-1).text,/SPMT XP/);
+ }finally{s.close()}
+});
+test('unlinked identity and failed canonical reads are plainly unavailable with no local fallback',async()=>{
+ const s=setup(ids,{getXpWallet:async()=>{throw new Error('projection down')},getXpLeaderboard:async()=>{throw new Error('projection down')}});
+ try{
+  await s.send('spmt wordchain join');
+  const state=s.games.get('tenant-a');state.players['spmt:alice'].gamePointsBalance=4242;s.games.put('tenant-a',state);
+  await s.send('spmt points',{canonical:false});assert.match(s.sent.at(-1).text,/unavailable until this chat identity is linked/);assert.doesNotMatch(s.sent.at(-1).text,/4242/);
+  await s.send('spmt points');assert.match(s.sent.at(-1).text,/SPMT XP is unavailable right now/);assert.doesNotMatch(s.sent.at(-1).text,/4242/);
+  await s.send('spmt pleader');assert.match(s.sent.at(-1).text,/SPMT XP leaderboard is unavailable right now/);assert.doesNotMatch(s.sent.at(-1).text,/4242/);
+ }finally{s.close()}
+});
+test('control profile wallet is the canonical SPMT projection or plainly null, and xp:read is declared',async()=>{
+ assert.ok(nebulaManifest.requiredScopes.includes('xp:read'));
+ const dir=mkdtempSync(join(tmpdir(),'nebula-xp-control-')),path=join(dir,'arcade.sqlite');
+ try{
+  const player={userId:'alice',username:'alice',displayName:'Alice',moderator:false};
+  const withClient=new NebulaControlSurface({databasePath:path,tenantId:'tenant-a',channelId:'chat-a',client:{getXpWallet:async(tenantId,userId)=>({tenantId,userId,spendableXp:777,currentXp:777,lifetimeXp:999,totalXp:999,rank:2,level:4})}});
+  const state=await withClient.handle('GET','state',{},player);
+  assert.equal(state.wallet.spendableXp,777);assert.equal(state.wallet.lifetimeXp,999);assert.equal(state.wallet.source,'spmt-projection');assert.equal(state.wallet.gamePointsBalance,undefined);
+  const noClient=new NebulaControlSurface({databasePath:path,tenantId:'tenant-a',channelId:'chat-a'});
+  assert.equal((await noClient.handle('GET','state',{},player)).wallet,null);withClient.close();noClient.close();
+ }finally{rmSync(dir,{recursive:true,force:true})}
 });

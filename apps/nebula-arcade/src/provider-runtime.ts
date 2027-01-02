@@ -257,8 +257,31 @@ export class NebulaArcadeProviderRuntime {
       await this.reply(message,delivery.deliveryId,"arcade-enrollment",enrolled?"You joined the Nebula Arcade player pool across chats. Play any active game with spmt. Use spmt <game> leave to skip a game, or spmt leave to leave the pool.":"You left the Nebula Arcade player pool.");return;
     }
     if(!parsed.gameId && ["score","points","leader","pleader","leaderboard","rankings"].includes(parsed.command)){
-      const state=await this.gameStore.get(message.tenantId),player=state.players[actor];
-      const text=parsed.command==="points"?`${message.actor.username}: ${player?.gamePointsBalance??0} Game Points · earned ${player?.lifetimeEarned??0} · spent ${player?.lifetimeSpent??0}`:["pleader","leaderboard","rankings"].includes(parsed.command)?Object.values(state.players).sort((a,b)=>b.gamePointsBalance-a.gamePointsBalance).slice(0,5).map((player,index)=>`${index+1}. ${player.displayName}: ${player.gamePointsBalance} GP`).join(" | "):Object.entries(player?.joinedGames??{}).filter(([id])=>parsed.command==="leader"||activeIds.includes(id)).map(([id,stats])=>`${gameName(id)}: ${stats.score} points, ${stats.wins} wins`).join(" | ");
+      // Shared profile stats and the points leaderboard read the canonical
+      // SPMT XP projection only. The local Nebula Game Points copy is never
+      // presented as the shared total, and a failed or unlinked canonical
+      // read says so plainly instead of falling back to game state.
+      // Per-game score/wins below remain Nebula game state by design.
+      let text="";
+      if(parsed.command==="points"){
+        if(!message.actor.canonicalUserId)text=`${message.actor.username}: SPMT XP is unavailable until this chat identity is linked to a canonical SPMT profile.`;
+        else{
+          try{
+            const wallet=await this.options.client.getXpWallet(message.tenantId,message.actor.canonicalUserId);
+            if(![wallet.spendableXp,wallet.lifetimeXp,wallet.rank,wallet.level].every(value=>Number.isSafeInteger(value)&&value>=0))throw new Error("Invalid SPMT XP wallet projection");
+            text=`${message.actor.username}: ${wallet.spendableXp} SPMT XP · lifetime ${wallet.lifetimeXp} · rank #${wallet.rank} · level ${wallet.level}`;
+          }catch{text=`${message.actor.username}: SPMT XP is unavailable right now.`;}
+        }
+      }else if(["pleader","leaderboard","rankings"].includes(parsed.command)){
+        try{
+          const leaders=await this.options.client.getXpLeaderboard(message.tenantId,5);
+          if(!Array.isArray(leaders)||leaders.some(entry=>!Number.isSafeInteger(entry.lifetimeXp)||entry.lifetimeXp<0))throw new Error("Invalid SPMT XP leaderboard projection");
+          text=leaders.map((entry,index)=>`${index+1}. ${entry.displayName||entry.userId}: ${entry.lifetimeXp} XP`).join(" | ")||"No SPMT XP leaders yet.";
+        }catch{text="SPMT XP leaderboard is unavailable right now.";}
+      }else{
+        const state=await this.gameStore.get(message.tenantId),player=state.players[actor];
+        text=Object.entries(player?.joinedGames??{}).filter(([id])=>parsed.command==="leader"||activeIds.includes(id)).map(([id,stats])=>`${gameName(id)}: ${stats.score} points, ${stats.wins} wins`).join(" | ");
+      }
       await this.reply(message,delivery.deliveryId,"arcade-stats",`${text||"No game scores yet."} ${this.options.publicOrigin??this.options.discordDashboard?.publicOrigin??""}/apps/nebula-arcade?view=stats`);return;
     }
     const guide=nebulaGuideReplies(message.text,activeIds,this.options.publicOrigin??this.options.discordDashboard?.publicOrigin);

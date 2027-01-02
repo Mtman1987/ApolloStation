@@ -53,7 +53,7 @@ export class NebulaControlSurface {
   await Promise.all([this.tagReady,this.gameReady,this.tabletopReady]);
   const {tenantId:tenant}=this.options,state=await this.gameState(tenant),rooms=[...new Set([this.options.channelId,...(this.options.channels??[]),...Object.keys(state.channels)])],channel=String(body.channel||this.options.channelId),game=String(body.gameId||'quackverse'),now=new Date().toISOString();
   if(!rooms.includes(channel))throw new Error('This arcade room is not configured');
-  if(method==='GET'&&path==='state'){const settings=player.moderator?Object.fromEntries(await Promise.all(NEBULA_ARCADE_GAMES.map(async game=>[game.id,{fields:nebulaSettingFields(game.id),values:game.id==='tag'&&this.tagStore instanceof AsyncNebulaTagRecordStore?await this.tagStore.settings(tenant):this.network.settings(tenant,game.id==='tag'?'@arcade':channel,game.id)}]))):undefined;return{player,rooms,channelId:channel,games:NEBULA_ARCADE_GAMES,activeGameIds:resolveNebulaChannelGameIds(state,channel),enrollment:this.network.enrollment(`spmt:${player.userId}`),tabletop:await this.tabletop.snapshot(tenant,channel,player.userId),quackverseTrades:await this.tabletop.tradeSnapshot(tenant,player.userId,state.players),tag:(await this.tagStore.getState(tenant)).state,stats:NEBULA_ARCADE_GAMES.map(game=>getNebulaGameStats(state,game.id)),art:this.art.list(tenant),wallet:state.players[`spmt:${player.userId}`]??null,...(player.moderator?{bingoJobs:this.network.jobs(tenant).filter(job=>job.kind==="bingo-generate"),artJobs:this.network.jobs(tenant).filter(job=>job.kind.startsWith("art")),blacklist:this.network.listBlacklist(tenant),tickets:this.experience.listSupportTickets(tenant),settings}:{} )};}
+  if(method==='GET'&&path==='state'){const settings=player.moderator?Object.fromEntries(await Promise.all(NEBULA_ARCADE_GAMES.map(async game=>[game.id,{fields:nebulaSettingFields(game.id),values:game.id==='tag'&&this.tagStore instanceof AsyncNebulaTagRecordStore?await this.tagStore.settings(tenant):this.network.settings(tenant,game.id==='tag'?'@arcade':channel,game.id)}]))):undefined;return{player,rooms,channelId:channel,games:NEBULA_ARCADE_GAMES,activeGameIds:resolveNebulaChannelGameIds(state,channel),enrollment:this.network.enrollment(`spmt:${player.userId}`),tabletop:await this.tabletop.snapshot(tenant,channel,player.userId),quackverseTrades:await this.tabletop.tradeSnapshot(tenant,player.userId,state.players),tag:(await this.tagStore.getState(tenant)).state,stats:NEBULA_ARCADE_GAMES.map(game=>getNebulaGameStats(state,game.id)),art:this.art.list(tenant),wallet:await this.canonicalWallet(tenant,player.userId),...(player.moderator?{bingoJobs:this.network.jobs(tenant).filter(job=>job.kind==="bingo-generate"),artJobs:this.network.jobs(tenant).filter(job=>job.kind.startsWith("art")),blacklist:this.network.listBlacklist(tenant),tickets:this.experience.listSupportTickets(tenant),settings}:{} )};}
   if(method!=='POST')throw new Error('Unsupported request');
   if(['blacklist','settings','running','tag-admin','support-resolve','art-upload','art-delete','art-generate','art-enhance','art-batch','art-cancel','bingo-generate'].includes(path)&&!player.moderator)throw new Error('Moderator permission required');
   if(path==='bingo-generate'){const id=`bingo:${String(body.requestId||randomUUID())}`;this.network.enqueue(tenant,id,'bingo-generate',{userId:player.userId,channelId:channel,theme:String(body.theme||'streaming community moments').slice(0,500)});return{queued:true,id};}
@@ -90,6 +90,18 @@ export class NebulaControlSurface {
     const result=await this.tabletop.execute(message);if(!await this.tabletop.succeeded(message))throw new Error(result||'Unsupported game action');this.network.enroll(`spmt:${player.userId}`,true);return{result,tabletop:await this.tabletop.snapshot(tenant,channel,player.userId)};
   }
   throw new Error('Unknown arcade control');
+ }
+ private async canonicalWallet(tenant:string,userId:string){
+  // Shared profile stats read the canonical SPMT XP projection only; the
+  // local Nebula Game Points copy is never served as the shared wallet.
+  // No client or a failed read is plainly unavailable (null), not a
+  // local-total fallback.
+  if(!this.options.client)return null;
+  try{
+   const wallet=await this.options.client.getXpWallet(tenant,userId);
+   if(![wallet.spendableXp,wallet.lifetimeXp,wallet.rank,wallet.level].every(value=>Number.isSafeInteger(value)&&value>=0))return null;
+   return {...wallet,source:'spmt-projection' as const};
+  }catch{return null;}
  }
  private async gameState(tenant:string){return this.games instanceof AsyncNebulaGameRuntimeStore?this.games.get(tenant):this.games.get(tenant);}
  private async updateGame<T>(tenant:string,mutate:(state:import('./game-runtime.js').NebulaGameRuntimeStateV1)=>T){return this.games instanceof AsyncNebulaGameRuntimeStore?this.games.update(tenant,mutate):this.games.update(tenant,mutate);}

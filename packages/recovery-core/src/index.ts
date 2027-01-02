@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
 export interface RecoveryInventoryV1 {
@@ -84,6 +84,69 @@ export interface RecoveryVerificationV1 {
   journalSequence: number;
   inventory: RecoveryInventoryV1;
   plaintextSha256: string;
+}
+
+
+export const SPMT_VAULT_RECOVERY_POLICY_V1 = Object.freeze({
+  schemaVersion: 1,
+  primaryRecoveryPointObjectiveMinutes: 15,
+  normalRecoveryTimeObjectiveMinutes: 60,
+  providerBoundaryRecoveryTimeObjectiveMinutes: 240,
+  retention: Object.freeze({ daily: 30, weekly: 12, monthly: 12 }),
+  drillIntervalMonths: 3,
+} as const);
+
+export interface RecoveryPointSummaryV1 {
+  recoveryId: string;
+  createdAt: string;
+  authorityEpoch: number;
+  journalSequence: number;
+  plaintextBytes: number;
+  ciphertextBytes: number;
+}
+
+export interface RecoveryRetentionPlanV1 {
+  schemaVersion: 1;
+  assessedAt: string;
+  keepRecoveryIds: string[];
+  expireRecoveryIds: string[];
+  tierCounts: { daily: number; weekly: number; monthly: number };
+  tierTargets: { daily: number; weekly: number; monthly: number };
+}
+
+export interface RecoveryObjectivesAssessmentV1 {
+  schemaVersion: 1;
+  assessedAt: string;
+  latestRecoveryId: string | null;
+  latestCreatedAt: string | null;
+  latestAgeMinutes: number | null;
+  primaryRecoveryPointObjectiveMinutes: number;
+  primaryRecoveryPointObjectiveMet: boolean;
+  nextCaptureDueAt: string;
+  retention: RecoveryRetentionPlanV1;
+  retentionTargetsMet: boolean;
+  lastDrillAt: string | null;
+  nextDrillDueAt: string;
+  drillDue: boolean;
+  normalRecoveryTimeObjectiveMinutes: number;
+  providerBoundaryRecoveryTimeObjectiveMinutes: number;
+  lastDrillDurationMinutes: number | null;
+  normalRecoveryTimeObjectiveMet: boolean | null;
+}
+
+export interface RecoveryDrillReportV1 {
+  schemaVersion: 1;
+  recoveryId: string;
+  startedAt: string;
+  completedAt: string;
+  durationMinutes: number;
+  normalRecoveryTimeObjectiveMinutes: number;
+  normalRecoveryTimeObjectiveMet: boolean;
+  integrityVerified: true;
+  restoredDescriptorVerified: boolean;
+  promotionPerformed: false;
+  failbackPerformed: false;
+  blockers: string[];
 }
 
 export interface FileRecoveryVaultOptions {
@@ -185,6 +248,170 @@ export class FileRecoveryVault {
     return manifest;
   }
 
+
+  async list(): Promise<RecoveryPointSummaryV1[]> {
+    let entries: string[];
+    try {
+      entries = await readdir(this.rootDir);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
+    }
+    const summaries: RecoveryPointSummaryV1[] = [];
+    for (const entry of entries.sort()) {
+      if (!entry.endsWith(".manifest.json")) continue;
+      const recoveryId = entry.slice(0, -".manifest.json".length);
+      const manifest = await this.readManifest(recoveryId);
+      summaries.push({
+        recoveryId,
+        createdAt: manifest.metadata.createdAt,
+        authorityEpoch: manifest.metadata.authorityEpoch,
+        journalSequence: manifest.metadata.journalSequence,
+        plaintextBytes: manifest.metadata.plaintextBytes,
+        ciphertextBytes: manifest.encryption.ciphertextBytes,
+      });
+    }
+    return summaries.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || b.recoveryId.localeCompare(a.recoveryId));
+  }
+
+  async planRetention(now = this.now()): Promise<RecoveryRetentionPlanV1> {
+    const assessedAt = parseRecoveryTime(now, "Retention assessment time");
+    const points = await this.list();
+    const keep = new Set<string>();
+    const tierCounts = { daily: 0, weekly: 0, monthly: 0 };
+    const tiers = [
+      ["daily", SPMT_VAULT_RECOVERY_POLICY_V1.retention.daily, (date: Date) => date.toISOString().slice(0, 10)],
+      ["weekly", SPMT_VAULT_RECOVERY_POLICY_V1.retention.weekly, isoWeekKey],
+      ["monthly", SPMT_VAULT_RECOVERY_POLICY_V1.retention.monthly, (date: Date) => date.toISOString().slice(0, 7)],
+    ] as const;
+    for (const [tier, target, bucket] of tiers) {
+      const seen = new Set<string>();
+      for (const point of points) {
+        const created = parseRecoveryTime(point.createdAt, "Recovery point createdAt");
+        if (created.getTime() > assessedAt.getTime()) continue;
+        const key = bucket(created);
+        if (seen.has(key)) continue;
+        if (seen.size >= target) break;
+        seen.add(key);
+        keep.add(point.recoveryId);
+      }
+      tierCounts[tier] = seen.size;
+    }
+    // A future-dated point is evidence of clock trouble, not permission to delete it.
+    for (const point of points) {
+      if (Date.parse(point.createdAt) > assessedAt.getTime()) keep.add(point.recoveryId);
+    }
+    if (points[0]) keep.add(points[0].recoveryId);
+    return {
+      schemaVersion: 1,
+      assessedAt: assessedAt.toISOString(),
+      keepRecoveryIds: points.filter((point) => keep.has(point.recoveryId)).map((point) => point.recoveryId),
+      expireRecoveryIds: points.filter((point) => !keep.has(point.recoveryId)).map((point) => point.recoveryId),
+      tierCounts,
+      tierTargets: { ...SPMT_VAULT_RECOVERY_POLICY_V1.retention },
+    };
+  }
+
+  async pruneExpired(options: { now?: string; dryRun?: boolean } = {}): Promise<RecoveryRetentionPlanV1 & { dryRun: boolean; deletedRecoveryIds: string[] }> {
+    const plan = await this.planRetention(options.now ?? this.now());
+    const dryRun = options.dryRun ?? true;
+    const deletedRecoveryIds: string[] = [];
+    if (!dryRun) {
+      for (const recoveryId of plan.expireRecoveryIds) {
+        // Re-read before deletion so a corrupt or replaced manifest stops the prune.
+        await this.readManifest(recoveryId);
+        await rm(this.cipherPath(recoveryId), { force: false });
+        await rm(this.manifestPath(recoveryId), { force: false });
+        deletedRecoveryIds.push(recoveryId);
+      }
+    }
+    return { ...plan, dryRun, deletedRecoveryIds };
+  }
+
+  async captureIfDue(now = this.now()): Promise<{ captured: boolean; latestAgeMinutes: number | null; manifest: RecoveryPointManifestV1 | null }> {
+    const assessedAt = parseRecoveryTime(now, "Recovery capture assessment time");
+    const latest = (await this.list())[0];
+    const latestAgeMinutes = latest ? (assessedAt.getTime() - Date.parse(latest.createdAt)) / 60_000 : null;
+    if (latestAgeMinutes !== null && latestAgeMinutes >= 0 && latestAgeMinutes < SPMT_VAULT_RECOVERY_POLICY_V1.primaryRecoveryPointObjectiveMinutes) {
+      return { captured: false, latestAgeMinutes, manifest: null };
+    }
+    return { captured: true, latestAgeMinutes, manifest: await this.capture() };
+  }
+
+  async assessObjectives(options: { now?: string; lastDrillAt?: string | null; lastDrillDurationMinutes?: number | null } = {}): Promise<RecoveryObjectivesAssessmentV1> {
+    const assessedAt = parseRecoveryTime(options.now ?? this.now(), "Recovery objectives assessment time");
+    const points = await this.list();
+    const latest = points[0] ?? null;
+    const latestAgeMinutes = latest ? (assessedAt.getTime() - Date.parse(latest.createdAt)) / 60_000 : null;
+    const retention = await this.planRetention(assessedAt.toISOString());
+    const lastDrill = options.lastDrillAt ? parseRecoveryTime(options.lastDrillAt, "Last recovery drill time") : null;
+    const nextDrillDueAt = lastDrill ? addUtcMonths(lastDrill, SPMT_VAULT_RECOVERY_POLICY_V1.drillIntervalMonths) : assessedAt;
+    const duration = options.lastDrillDurationMinutes ?? null;
+    if (duration !== null && (!Number.isFinite(duration) || duration < 0)) throw new Error("Last recovery drill duration is invalid");
+    return {
+      schemaVersion: 1,
+      assessedAt: assessedAt.toISOString(),
+      latestRecoveryId: latest?.recoveryId ?? null,
+      latestCreatedAt: latest?.createdAt ?? null,
+      latestAgeMinutes,
+      primaryRecoveryPointObjectiveMinutes: SPMT_VAULT_RECOVERY_POLICY_V1.primaryRecoveryPointObjectiveMinutes,
+      primaryRecoveryPointObjectiveMet: latestAgeMinutes !== null && latestAgeMinutes >= 0 && latestAgeMinutes <= SPMT_VAULT_RECOVERY_POLICY_V1.primaryRecoveryPointObjectiveMinutes,
+      nextCaptureDueAt: latest ? new Date(Date.parse(latest.createdAt) + SPMT_VAULT_RECOVERY_POLICY_V1.primaryRecoveryPointObjectiveMinutes * 60_000).toISOString() : assessedAt.toISOString(),
+      retention,
+      retentionTargetsMet: retention.tierCounts.daily >= retention.tierTargets.daily && retention.tierCounts.weekly >= retention.tierTargets.weekly && retention.tierCounts.monthly >= retention.tierTargets.monthly,
+      lastDrillAt: lastDrill?.toISOString() ?? null,
+      nextDrillDueAt: nextDrillDueAt.toISOString(),
+      drillDue: assessedAt.getTime() >= nextDrillDueAt.getTime(),
+      normalRecoveryTimeObjectiveMinutes: SPMT_VAULT_RECOVERY_POLICY_V1.normalRecoveryTimeObjectiveMinutes,
+      providerBoundaryRecoveryTimeObjectiveMinutes: SPMT_VAULT_RECOVERY_POLICY_V1.providerBoundaryRecoveryTimeObjectiveMinutes,
+      lastDrillDurationMinutes: duration,
+      normalRecoveryTimeObjectiveMet: duration === null ? null : duration <= SPMT_VAULT_RECOVERY_POLICY_V1.normalRecoveryTimeObjectiveMinutes,
+    };
+  }
+
+  async runRestoreDrill(options: {
+    destinationPath: string;
+    recoveryId?: string;
+    verifySnapshot?: (destinationPath: string) => RecoverySnapshotDescriptorV1 | Promise<RecoverySnapshotDescriptorV1>;
+    startedAt?: string;
+    completedAt?: string;
+  }): Promise<RecoveryDrillReportV1> {
+    const startedAt = parseRecoveryTime(options.startedAt ?? this.now(), "Recovery drill start time");
+    const recoveryId = options.recoveryId ?? (await this.list())[0]?.recoveryId;
+    if (!recoveryId) throw new RecoveryVerificationError("No recovery point is available for a restore drill");
+    await this.verify(recoveryId);
+    const manifest = await this.materialize(recoveryId, options.destinationPath);
+    let restoredDescriptorVerified = false;
+    if (options.verifySnapshot) {
+      const descriptor = await options.verifySnapshot(options.destinationPath);
+      validateDescriptor(descriptor);
+      if (descriptor.authorityEpoch !== manifest.metadata.authorityEpoch || descriptor.journalSequence !== manifest.metadata.journalSequence || JSON.stringify(descriptor.inventory) !== JSON.stringify(manifest.metadata.inventory)) {
+        throw new RecoveryVerificationError("Restored snapshot descriptor does not match the recovery manifest");
+      }
+      restoredDescriptorVerified = true;
+    }
+    const completedAt = parseRecoveryTime(options.completedAt ?? this.now(), "Recovery drill completion time");
+    const durationMinutes = (completedAt.getTime() - startedAt.getTime()) / 60_000;
+    if (durationMinutes < 0) throw new Error("Recovery drill completion precedes its start");
+    return {
+      schemaVersion: 1,
+      recoveryId,
+      startedAt: startedAt.toISOString(),
+      completedAt: completedAt.toISOString(),
+      durationMinutes,
+      normalRecoveryTimeObjectiveMinutes: SPMT_VAULT_RECOVERY_POLICY_V1.normalRecoveryTimeObjectiveMinutes,
+      normalRecoveryTimeObjectiveMet: durationMinutes <= SPMT_VAULT_RECOVERY_POLICY_V1.normalRecoveryTimeObjectiveMinutes,
+      integrityVerified: true,
+      restoredDescriptorVerified,
+      promotionPerformed: false,
+      failbackPerformed: false,
+      blockers: [
+        "Promotion requires the independent recovery app and its separate credentials.",
+        "Failback requires the independent recovery app and its separate credentials.",
+      ],
+    };
+  }
+
   private async readManifest(recoveryId: string): Promise<RecoveryPointManifestV1> {
     const safe = validateRecoveryId(recoveryId);
     const parsed = JSON.parse((await readFile(this.manifestPath(safe))).toString("utf8")) as RecoveryPointManifestV1;
@@ -207,6 +434,29 @@ export class FileRecoveryVault {
   private cipherPath(recoveryId: string) { return join(this.rootDir, `${validateRecoveryId(recoveryId)}.snapshot.enc`); }
 }
 
+
+function parseRecoveryTime(value: string, label: string) {
+  const parsed = new Date(value);
+  if (!value || Number.isNaN(parsed.getTime())) throw new Error(`${label} is invalid`);
+  return parsed;
+}
+function isoWeekKey(date: Date) {
+  const day = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+  const weekday = day.getUTCDay() || 7;
+  day.setUTCDate(day.getUTCDate() + 4 - weekday);
+  const yearStart = new Date(Date.UTC(day.getUTCFullYear(), 0, 1));
+  const week = Math.ceil((((day.getTime() - yearStart.getTime()) / 86_400_000) + 1) / 7);
+  return `${day.getUTCFullYear()}-W${String(week).padStart(2, "0")}`;
+}
+function addUtcMonths(date: Date, months: number) {
+  const result = new Date(date);
+  const day = result.getUTCDate();
+  result.setUTCDate(1);
+  result.setUTCMonth(result.getUTCMonth() + months);
+  const lastDay = new Date(Date.UTC(result.getUTCFullYear(), result.getUTCMonth() + 1, 0)).getUTCDate();
+  result.setUTCDate(Math.min(day, lastDay));
+  return result;
+}
 function sha256(value: Uint8Array) { return createHash("sha256").update(value).digest("hex"); }
 function validateRecoveryId(value: string) {
   if (!/^[A-Za-z0-9._-]{1,120}$/.test(value)) throw new Error("Recovery ID is invalid");
@@ -219,6 +469,7 @@ function validateDescriptor(value: RecoverySnapshotDescriptorV1) {
 function validateManifest(value: RecoveryPointManifestV1, recoveryId: string) {
   if (value?.schemaVersion !== 1 || value.metadata?.schemaVersion !== 1 || value.metadata?.recoveryId !== recoveryId || value.encryption?.algorithm !== "aes-256-gcm") throw new RecoveryVerificationError("Recovery manifest is invalid");
   validateDescriptor(value.metadata);
+  parseRecoveryTime(value.metadata.createdAt, "Recovery point createdAt");
   if (!/^[0-9a-f]{64}$/.test(value.metadata.plaintextSha256) || !/^[0-9a-f]{64}$/.test(value.encryption.ciphertextSha256)) throw new RecoveryVerificationError("Recovery digest is invalid");
 }
 async function atomicWrite(path: string, bytes: Uint8Array) {

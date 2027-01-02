@@ -221,11 +221,11 @@
       "entryPoints": ["reference app direct and embedded fixtures"],
       "contract": "Public SPMT SDK/API/embed/job/settings contracts only",
       "meteredResource": null,
-      "executionTargets": ["sprite"],
+      "executionTargets": ["hosted", "companion"],
       "routeMode": "green-only",
       "state": "scaffolded",
       "migration": "No donor data; this is the external-developer canary.",
-      "evidence": ["tests/developer-platform.test.mjs", "tests/functional-foundation-api.test.mjs"]
+      "evidence": ["tests/reference-app-conformance.test.mjs", "tests/developer-platform.test.mjs", "tests/functional-foundation-api.test.mjs"]
     }
   ]
 }
