@@ -119,7 +119,7 @@ const SOCIAL: Record<string, (actor: string, target?: string) => string> = {
 
 export const LOUNGE_COMMAND_DIRECTORY: ReadonlyArray<{ category: string; commands: string[] }> = [
   { category: "1 Social", commands: Object.keys(SOCIAL).map((c) => `!${c} @user`) },
-  { category: "2 Utility", commands: ["!commands [1-8]", "!uptime", "!lurk", "!unlurk", "!time", "!t <lang> <text>", "!say <text>", "!img <prompt>", "!stella"] },
+  { category: "2 Utility", commands: ["!commands [1-4,6-8]", "!uptime", "!lurk", "!unlurk", "!time", "!t <lang> <text>", "!say <text>", "!img <prompt>", "!stella"] },
   { category: "3 Points/XP", commands: ["!points", "!checkin", "!givepoints @user <amount>", "!stealpoints @user <amount>", "!pleader", "!xpleader"] },
   { category: "4 Gamble/Raffle", commands: ["!gamble <amount|all>", "!roll <amount>", "!double", "!coinflip [heads|tails] [amount]", "!tickets [count]", "!raffle"] },
   { category: "6 Pokémon", commands: ["!pack", "!collection", "!show <card>", "!deck [3 cards]", "!trade @user <card> for <card>", "!battle @user"] },
@@ -294,9 +294,16 @@ export class LoungeCommandTable {
     } else switch (command) {
       case "commands": {
         const pick = Number(args[0]);
-        const rows = Number.isSafeInteger(pick) && LOUNGE_COMMAND_DIRECTORY[pick - 1]
-          ? [LOUNGE_COMMAND_DIRECTORY[pick - 1]!] : LOUNGE_COMMAND_DIRECTORY;
-        reply = rows.map((row) => `${row.category}: ${row.commands.join(", ")}`).join(" | ").slice(0, 480);
+        // Category numbers are displayed to users and skip 5, so look up the
+        // displayed number instead of using it as an array index. With no
+        // valid pick, return the category index rather than truncating the
+        // full directory before its later categories.
+        const row = Number.isSafeInteger(pick)
+          ? LOUNGE_COMMAND_DIRECTORY.find((candidate) => Number(candidate.category.split(" ")[0]) === pick)
+          : undefined;
+        reply = (row
+          ? `${row.category}: ${row.commands.join(", ")}`
+          : `Lounge command categories: ${LOUNGE_COMMAND_DIRECTORY.map((candidate) => candidate.category).join(" | ")}. Use !commands <number> for that category.`).slice(0, 480);
         break;
       }
       case "uptime":

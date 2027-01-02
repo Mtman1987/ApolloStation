@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  LOUNGE_COMMAND_DIRECTORY,
   LoungeCommandTable,
   createLoungeCommandConsumer,
   isLoungeMod,
@@ -68,8 +69,19 @@ test("Discord payload parses; permission bits normalize to moderator role", () =
 
 test("social, utility, directory, uptime, lurk, AI-waiting commands", async () => {
   const { table } = fixture();
-  assert.match(await table.handle(toMessage(discordMessage("!commands"))), /1 Social:.*!hug/);
-  assert.match(await table.handle(toMessage(discordMessage("!commands 4"))), /Gamble\/Raffle/);
+  const directoryIndex = await table.handle(toMessage(discordMessage("!commands")));
+  assert.ok(directoryIndex.length <= 480);
+  assert.match(directoryIndex, /Use !commands <number> for that category/);
+  for (const row of LOUNGE_COMMAND_DIRECTORY) {
+    assert.ok(directoryIndex.includes(row.category), `directory index names ${row.category}`);
+    const number = row.category.split(" ")[0];
+    const reply = await table.handle(toMessage(discordMessage(`!commands ${number}`)));
+    assert.equal(reply, `${row.category}: ${row.commands.join(", ")}`);
+    assert.ok(reply.length <= 480, `${row.category} fits the reply limit`);
+  }
+  for (const invalid of ["!commands 5", "!commands 9", "!commands nope"]) {
+    assert.equal(await table.handle(toMessage(discordMessage(invalid))), directoryIndex);
+  }
   assert.match(await table.handle(toMessage(discordMessage("!hug", {
     mentions: [{ id: "222", username: "lainee" }], content: "!hug <@222>",
   }))), /hugs @lainee/);
