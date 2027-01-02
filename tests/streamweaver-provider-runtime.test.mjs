@@ -46,7 +46,7 @@ test("supervised Chat Gateway validates and authenticates the separate StreamWea
   try {
     const ready = await service.ready();
     assert.deepEqual(authenticated.sort(), ["chat-gateway", "streamweaver"]);
-    assert.deepEqual(ready.consumers, ["commlink-live-chat", "streamweaver.bot-actions", "streamweaver.bot-relay", "streamweaver.donor-commands", "streamweaver.economy", "streamweaver.installed-flows", "streamweaver.persona", "streamweaver.provider-awards"]);
+    assert.deepEqual(ready.consumers, ["commlink-live-chat", "discord.public-embed", "lounge.commands", "streamweaver.bot-actions", "streamweaver.bot-relay", "streamweaver.donor-commands", "streamweaver.economy", "streamweaver.installed-flows", "streamweaver.persona", "streamweaver.provider-awards"]);
   } finally { await service.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -72,6 +72,14 @@ test("live provider ingress runs installed StreamWeaver bundles into shadow room
     assert.equal(result.delivery.failed, 0);
     assert.equal(requests.some((request) => /^https:\/\/(?:api\.)?(?:twitch|discord|kick)\b/i.test(request.url)), false);
     assert.deepEqual(service.listShadowMessages("tenant-a").map((message) => ({ provider: message.provider, text: message.text, replyToMessageId: message.replyToMessageId })), [{ provider: "discord", text: "@Owner is back from lurking!", replyToMessageId: "live-unlurk-1" }]);
+    // The Lounge table yields StreamWeaver-owned bang triggers (installed
+    // flow above, economy consumer here) instead of replying beside it,
+    // while a Lounge-only command still answers exactly once.
+    await service.gateway.ingest(envelope({ messageId: "live-points-1", text: "!points" }));
+    await service.gateway.ingest(envelope({ messageId: "live-hug-1", text: "!hug" }));
+    const shadowTexts = service.listShadowMessages("tenant-a").map((message) => message.text);
+    assert.equal(shadowTexts.filter((text) => /lounge points/.test(text)).length, 0);
+    assert.equal(shadowTexts.filter((text) => /sends chat a hug/.test(text)).length, 1);
   } finally { await service.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 

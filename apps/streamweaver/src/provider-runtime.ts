@@ -36,7 +36,7 @@ import {
   StreamWeaverPersonaReplyReconciler,
   type StreamWeaverChatEgressV1,
 } from "./chat-gateway-consumer.js";
-import { MultiTenantStreamWeaverEconomyCommandConsumer, SqliteStreamWeaverCommandState } from "./command-router.js";
+import { MultiTenantStreamWeaverEconomyCommandConsumer, SqliteStreamWeaverCommandState, STREAMWEAVER_ECONOMY_COMMANDS } from "./command-router.js";
 import { DefaultStreamWeaverDonorCommandServices } from "./donor-command-services.js";
 import { StreamWeaverDonorCommandConsumer } from "./donor-command-runtime.js";
 import { SqliteStreamWeaverEconomyStore } from "./economy.js";
@@ -1265,6 +1265,17 @@ export class StreamWeaverProviderRuntime {
     console.log(`[StreamWeaver] automation engine live: ${automationStats.triggerTypes} trigger types, ${automationStats.subActionTypes} sub-action types, ${automationStats.tenants} configured tenant(s), ${automationStats.actions} action(s), ${automationStats.commands} command(s), ${automationStats.triggers} trigger(s)`);
   }
   consumerIds() { return this.consumers.map((consumer) => consumer.id); }
+  /** Single-owner check for overlapping chat tables (the Lounge command
+   * table): StreamWeaver owns a bang trigger when the tenant installed a
+   * flow command for it, or when the always-on economy consumer answers
+   * it. The Lounge lane yields those triggers so one message cannot draw
+   * two replies; every other Lounge command stays Lounge-owned. */
+  ownsChatTrigger(tenantId: string, trigger: string) {
+    const normalized = trigger.trim().toLowerCase().replace(/^!/, "");
+    if (!normalized) return false;
+    return (STREAMWEAVER_ECONOMY_COMMANDS as readonly string[]).includes(normalized)
+      || this.flows.commandEnabled(tenantId, `!${normalized}`);
+  }
   setBotShare(tenantId: string, enabled: boolean) { this.relayStore.setBotShare(tenantId, enabled); }
   /** The kill switch's one write path, fed only by its EventSub
    * listener: the trigger is the broadcaster in their own chat or a

@@ -1154,6 +1154,42 @@ export class SubActionRegistry {
       handler: 'handleYouTubeGetStreamInfo'
     });
 
+    // Kick (donor handlers; no donor ids, plain not-connected until
+    // a Kick service is bound behind Mt's Kick connection)
+    this.register({
+      id: 6501,
+      name: 'Send Kick Chat Message',
+      category: 'Kick/Chat',
+      description: 'Send a message to Kick chat; fails plainly until Kick is connected',
+      fields: [
+        { name: 'message', type: 'text', label: 'Message', required: true }
+      ],
+      handler: 'handleKickSendMessage'
+    });
+
+    this.register({
+      id: 6502,
+      name: 'Timeout Kick User',
+      category: 'Kick/Moderation',
+      description: 'Timeout a user in Kick chat; fails plainly until Kick is connected',
+      fields: [
+        { name: 'userName', type: 'text', label: 'User Name', required: true, placeholder: '%user%' },
+        { name: 'duration', type: 'number', label: 'Duration (seconds)', required: false, default: 600 }
+      ],
+      handler: 'handleKickTimeoutUser'
+    });
+
+    this.register({
+      id: 6503,
+      name: 'Ban Kick User',
+      category: 'Kick/Moderation',
+      description: 'Ban a user from Kick chat; fails plainly until Kick is connected',
+      fields: [
+        { name: 'userName', type: 'text', label: 'User Name', required: true, placeholder: '%user%' }
+      ],
+      handler: 'handleKickBanUser'
+    });
+
     // ====================
     // NEW: Voice Commands
     // ====================

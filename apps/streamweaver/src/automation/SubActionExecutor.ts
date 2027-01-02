@@ -380,6 +380,15 @@ export class SubActionExecutor {
         result = await YouTubeHandlers.handleYouTubeSendMessage(subAction, context);
       }
 
+      // Kick Handlers (6501-6503; plain not-connected until bound)
+      else if (subAction.type === SubActionType.KICK_SEND_MESSAGE) {
+        result = await KickHandlers.handleKickSendMessage(subAction, context);
+      } else if (subAction.type === SubActionType.KICK_TIMEOUT_USER) {
+        result = await KickHandlers.handleKickTimeoutUser(subAction, context);
+      } else if (subAction.type === SubActionType.KICK_BAN_USER) {
+        result = await KickHandlers.handleKickBanUser(subAction, context);
+      }
+
       // Pokemon Handlers (registry ids 8001-8003; the pack-open and
       // collection handlers already existed behind legacy string
       // types, so the numeric registry ids route to the same code)

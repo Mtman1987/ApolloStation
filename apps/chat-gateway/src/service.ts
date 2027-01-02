@@ -509,6 +509,14 @@ export class SupervisedChatGatewayService {
       consumer.id.startsWith("streamweaver.") || consumer.id === "lounge.commands"
         ? { ...consumer, accepts: (message: Parameters<ChatGatewayConsumerV1["accepts"]>[0]) =>
             !(message.provider === "discord" && parsePublicDiscordTrigger(message, process.env.DISCORD_CLIENT_ID, this.discordPublicAssistant?.cachedAliases() ?? [], { aliasAllowed: message.actor.providerUserId === (process.env.DEV_STORE_DISCORD_USER_ID || "767875979561009173") || message.actor.roles.includes("moderator") }))
+            // One reply per bang trigger: when StreamWeaver owns the
+            // trigger (tenant-installed flow command or the economy
+            // consumer), the Lounge table yields it instead of answering
+            // beside StreamWeaver. Natural Lounge phrasing ("spmt my
+            // points") is not a bang trigger and stays Lounge-owned.
+            && !(consumer.id === "lounge.commands" && this.streamweaver
+              && /^![a-z][a-z0-9_]*\b/i.test(message.text.trim())
+              && this.streamweaver.ownsChatTrigger(message.tenantId, message.text.trim().split(/\s+/)[0] ?? ""))
             && consumer.accepts(message) }
         : consumer);
     this.gateway = new ChatGatewayRuntime(this.chatStore, routedConsumers, senders, observers,async mutation=>{await client.mutateCommlinkLiveChat(mutation.tenantId,mutation);await client.publishEvent(mutation.tenantId,"spmt.chat.message.mutated.v1",{schemaVersion:1,provider:mutation.provider,connectionId:mutation.connectionId,channelId:mutation.channelId,messageId:mutation.messageId,operation:mutation.operation,occurredAt:mutation.occurredAt},`chat-mutation:${mutation.provider}:${mutation.connectionId}:${mutation.channelId}:${mutation.messageId}:${mutation.operation}:${mutation.occurredAt}`);});

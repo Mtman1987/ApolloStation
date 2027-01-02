@@ -528,6 +528,9 @@ export class KickHandlers {
     const message = replaceVariables(subAction.message || '', context);
     
     try {
+      if (!message.trim()) {
+        return { success: false, error: 'Kick message is required for send message.' };
+      }
       console.log(`[Kick] Send message: ${message}`);
       
       if (!this.kickService?.sendMessage) {
@@ -551,6 +554,12 @@ export class KickHandlers {
     const duration = parseInt(replaceVariables(String(subAction.duration || 600), context));
     
     try {
+      if (!userName.trim()) {
+        return { success: false, error: 'Kick userName is required for timeout user.' };
+      }
+      if (!Number.isFinite(duration) || duration <= 0) {
+        return { success: false, error: 'Kick duration must be a positive number of seconds for timeout user.' };
+      }
       console.log(`[Kick] Timeout user ${userName} for ${duration}s`);
       
       if (!this.kickService?.timeoutUser) {
@@ -573,6 +582,9 @@ export class KickHandlers {
     const userName = replaceVariables(subAction.userName || '', context);
     
     try {
+      if (!userName.trim()) {
+        return { success: false, error: 'Kick userName is required for ban user.' };
+      }
       console.log(`[Kick] Ban user: ${userName}`);
       
       if (!this.kickService?.banUser) {

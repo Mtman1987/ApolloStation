@@ -273,7 +273,7 @@ export class StreamWeaverWebControls {
       if (url.pathname === "/api/streamweaver/control/voice/history/clear") { this.runtimeSettings?.clearVoice(context.tenantId,this.actor(context).id); return sendJson(response,200,{cleared:true}); }
       this.requireOwner(context);
       if(url.pathname==="/api/streamweaver/control/research"){if(!this.runtimeSettings)throw new Error("StreamWeaver runtime is not configured");return sendJson(response,200,{research:this.runtimeSettings.saveResearch(context.tenantId,body)});}
-      if(url.pathname==="/api/streamweaver/control/devices/pair"){return sendJson(response,200,await this.deviceApi(request,context,{deviceId:`companion-${randomUUID()}`,name:String(body.name??"").trim().slice(0,100),kind:"companion",capabilities:["obs.scene","media.playback"],ttlSeconds:900},"/v1/devices/bootstrap"));}
+      if(url.pathname==="/api/streamweaver/control/devices/pair"){return sendJson(response,200,await this.deviceApi(request,context,{deviceId:`companion-${randomUUID()}`,name:String(body.name??"").trim().slice(0,100),kind:"companion",capabilities:["obs.scene","obs.stream","media.playback"],ttlSeconds:900},"/v1/devices/bootstrap"));}
       if(url.pathname==="/api/streamweaver/control/devices"){if(!Array.isArray(body.actions))throw new Error("Device actions must be an array");return sendJson(response,200,await this.deviceApi(request,context,{deviceId:identifier(body.deviceId,"deviceId"),appId:"streamweaver",actions:Array.isArray(body.actions)?body.actions:[]}));}
       if(url.pathname==="/api/streamweaver/control/appearance"){
         if(!this.runtimeSettings||!this.client)throw new Error("StreamWeaver runtime is not configured");

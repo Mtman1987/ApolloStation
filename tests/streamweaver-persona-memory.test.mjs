@@ -21,8 +21,10 @@ test("versioned StreamWeaver persona settings migrate once, survive restart, and
     assert.equal(store.get("tenant-invalid"),undefined,"invalid legacy input is rejected before persistence");
     assert.deepEqual(store.importLegacy([personaA,personaB]),[{tenantId:"tenant-a",status:"imported",revision:1},{tenantId:"tenant-b",status:"imported",revision:1}]);
     assert.deepEqual(store.importLegacy([personaA,personaB]),[{tenantId:"tenant-a",status:"already-configured",revision:1},{tenantId:"tenant-b",status:"already-configured",revision:1}]);
-    assert.deepEqual(store.get("tenant-a"),personaA);
-    assert.deepEqual(store.get("tenant-b"),personaB);
+    assert.deepEqual(store.get("tenant-a"),{...personaA,botAccountNames:[],interests:[]});
+    assert.deepEqual(store.get("tenant-b"),{...personaB,botAccountNames:[],interests:[]});
+    assert.deepEqual(store.importLegacy([{...personaA,tenantId:"tenant-c",botAccountNames:["AthenaBot87"],interests:["Space","Games"]}]),[{tenantId:"tenant-c",status:"imported",revision:1}]);
+    assert.deepEqual(store.get("tenant-c"),{...personaA,tenantId:"tenant-c",botAccountNames:["athenabot87"],interests:["space","games"]});
     assert.equal(store.checkpoint().integrity,true);
     store.close();
     store=new StreamWeaverPersonaSettingsStore(path,()=>"2026-08-28T18:05:00.000Z");

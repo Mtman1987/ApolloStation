@@ -41,12 +41,25 @@ export class CompanionObsWebSocket implements CompanionLocalAdapterV1 {
       return{detail:`OBS source ${sourceName} ${payload.visible?"shown":"hidden"} in ${sceneName}`};
     }
     if(command.action==="obs.scene.get"){const r=await this.request("GetCurrentProgramScene");return{detail:String(r.currentProgramSceneName??r.sceneName??"")};}
+    if(command.action==="obs.source.visibility.toggle"){
+      const sceneName=name("sceneName"),sourceName=name("sourceName");
+      const item=await this.request("GetSceneItemId",{sceneName,sourceName});
+      if(!Number.isSafeInteger(item.sceneItemId)||Number(item.sceneItemId)<0)throw new Error("OBS source was not found in this scene");
+      const current=await this.request("GetSceneItemEnabled",{sceneName,sceneItemId:item.sceneItemId});
+      if(typeof current.sceneItemEnabled!=="boolean")throw new Error("OBS source visibility could not be read");
+      await this.request("SetSceneItemEnabled",{sceneName,sceneItemId:item.sceneItemId,sceneItemEnabled:!current.sceneItemEnabled});
+      return{detail:`OBS source ${sourceName} ${current.sceneItemEnabled?"hidden":"shown"} in ${sceneName}`};
+    }
+    if(command.action==="obs.scene.list"){const r=await this.request("GetSceneList");const scenes=Array.isArray(r.scenes)?r.scenes.map(s=>String((s as Record<string,unknown>)?.sceneName??"")).filter(Boolean):[];return{detail:scenes.join(", ")};}
+    if(command.action==="obs.media.file.set"){const inputName=name("sourceName"),filePath=String(payload.filePath??"").trim();if(!filePath||filePath.length>1024||/[\r\n\0]/.test(filePath)||/^[a-z][a-z0-9+.-]*:\/\//i.test(filePath))throw new Error("OBS filePath must be a local file path");await this.request("SetInputSettings",{inputName,inputSettings:{local_file:filePath}});return{detail:`OBS media file updated for ${inputName}`};}
+    if(command.action==="obs.source.filter.set"){const sourceName=name("sourceName"),filterName=name("filterName");if(typeof payload.enabled!=="boolean")throw new Error("OBS enabled must be boolean");await this.request("SetSourceFilterEnabled",{sourceName,filterName,filterEnabled:payload.enabled});return{detail:`OBS filter ${filterName} ${payload.enabled?"enabled":"disabled"} on ${sourceName}`};}
+    if(command.action==="obs.browser.refresh"){const inputName=name("sourceName");await this.request("PressInputPropertiesButton",{inputName,propertyName:"refreshnocache"});return{detail:`OBS browser source ${inputName} refreshed`};}
     if(command.action==="obs.source.text.set"){const inputName=name("sourceName"),text=String(payload.text??"");if(text.length>2000)throw new Error("OBS text is too long");await this.request("SetInputSettings",{inputName,inputSettings:{text}});return{detail:`OBS text updated for ${inputName}`};}
     if(command.action==="obs.browser.url.set"){const inputName=name("sourceName"),url=new URL(String(payload.url??""));if(!["https:","http:"].includes(url.protocol)||url.username||url.password)throw new Error("OBS browser URL must be HTTP(S)");await this.request("SetInputSettings",{inputName,inputSettings:{url:url.toString()}});return{detail:`OBS browser URL updated for ${inputName}`};}
-    const obsOps:Record<string,string>={"obs.record.start":"StartRecord","obs.record.stop":"StopRecord","obs.stream.start":"StartStream","obs.stream.stop":"StopStream"};
+    const obsOps:Record<string,string>={"obs.record.start":"StartRecord","obs.record.stop":"StopRecord","obs.record.pause":"PauseRecord","obs.record.resume":"ResumeRecord","obs.stream.start":"StartStream","obs.stream.stop":"StopStream","obs.virtualcam.start":"StartVirtualCam","obs.virtualcam.stop":"StopVirtualCam"};
     if(obsOps[command.action]){await this.request(obsOps[command.action]!);return{detail:`${command.action} completed`};}
     const inputName=name("inputName");
-    if(command.action==="media.play"||command.action==="media.pause")await this.request("TriggerMediaInputAction",{inputName,mediaAction:command.action==="media.play"?"OBS_WEBSOCKET_MEDIA_INPUT_ACTION_PLAY":"OBS_WEBSOCKET_MEDIA_INPUT_ACTION_PAUSE"});
+    if(command.action==="media.play"||command.action==="media.pause"||command.action==="media.restart"||command.action==="media.stop")await this.request("TriggerMediaInputAction",{inputName,mediaAction:{"media.play":"OBS_WEBSOCKET_MEDIA_INPUT_ACTION_PLAY","media.pause":"OBS_WEBSOCKET_MEDIA_INPUT_ACTION_PAUSE","media.restart":"OBS_WEBSOCKET_MEDIA_INPUT_ACTION_RESTART","media.stop":"OBS_WEBSOCKET_MEDIA_INPUT_ACTION_STOP"}[command.action]});
     else if(command.action==="media.seek"){const mediaCursor=Number(payload.positionMs);if(!Number.isSafeInteger(mediaCursor)||mediaCursor<0)throw new Error("OBS media positionMs must be nonnegative milliseconds");await this.request("SetMediaInputCursor",{inputName,mediaCursor});}
     else if(command.action==="media.volume.set"){const inputVolumeMul=Number(payload.volume);if(!Number.isFinite(inputVolumeMul)||inputVolumeMul<0||inputVolumeMul>1)throw new Error("OBS volume must be from 0 to 1");await this.request("SetInputVolume",{inputName,inputVolumeMul});}
     else if(command.action==="media.mute.set"){if(typeof payload.muted!=="boolean")throw new Error("OBS muted must be boolean");await this.request("SetInputMute",{inputName,inputMuted:payload.muted});}
